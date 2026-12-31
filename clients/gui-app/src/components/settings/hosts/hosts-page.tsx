@@ -31,6 +31,7 @@ import {
   useHostScopeFor,
   useStillLocalHostScope,
   WINDOW_HOST_SELECTION,
+  type HostScope,
   type HostScopeSelection,
   type SettingsHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -241,6 +242,10 @@ interface HostsPageInventoryData {
   > | null;
 }
 
+function hostListsAnswered(scope: HostScope): boolean {
+  return !scope.isLoading && !scope.listsFailed;
+}
+
 function isPersonalEmptyAnswered(input: {
   readonly isPersonalPick: boolean;
   readonly membershipState: "ready" | "loading" | "failed";
@@ -251,8 +256,7 @@ function isPersonalEmptyAnswered(input: {
     input.isPersonalPick &&
     input.membershipState === "ready" &&
     !input.membershipReadFailed &&
-    !input.scope.isLoading &&
-    !input.scope.listsFailed &&
+    hostListsAnswered(input.scope) &&
     input.scope.vanishedSelection === null
   );
 }
@@ -416,7 +420,7 @@ function useHostsPageInventory(
   return {
     pick,
     arrivingHostId: arriving?.hostId ?? null,
-    accountAnswered: !globalScope.isLoading && !globalScope.listsFailed,
+    accountAnswered: hostListsAnswered(globalScope),
     knownNames,
     localHost,
     isPersonalPick,
@@ -424,7 +428,8 @@ function useHostsPageInventory(
     isLocalPick,
     personalEmptyAnswered,
     membershipAnswered:
-      listedHosts !== undefined && !membership.thisComputerUnread,
+      personalEmptyAnswered ||
+      (listedHosts !== undefined && !membership.thisComputerUnread),
     canEdit,
     resolvedEnvironmentId,
     envName,
