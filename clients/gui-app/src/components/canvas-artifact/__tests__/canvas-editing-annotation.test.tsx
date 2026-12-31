@@ -944,8 +944,10 @@ describe("attaching a selected range to a chat", () => {
     };
   }
 
-  it("sends the card without a picture, asking the page nothing, when a new frame takes the board's place while the list closes", async () => {
+  it("sends the page's drawing, and photographs nothing, when a new frame takes the board's place while the list closes", async () => {
     const held = holdSendAtTheList();
+    const drawing = pngBytesWithHeader(11, 10, 64);
+    held.draw.mockResolvedValue(drawingOf(drawing));
 
     await held.sendWith(() => {
       const next = boardFrame();
@@ -954,8 +956,8 @@ describe("attaching a selected range to a chat", () => {
     });
 
     expect(held.captureRegion).not.toHaveBeenCalled();
-    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
-    expect(held.draw).not.toHaveBeenCalled();
+    expect(held.draw).toHaveBeenCalledOnce();
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(drawing);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

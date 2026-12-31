@@ -298,3 +298,190 @@ describe("a send with a window to photograph", () => {
     },
   );
 });
+
+describe("the order in which a send tries for its picture", () => {
+  const DRAWING = pngBytesWithHeader(17, 10, 64);
+
+  /** How the element shows at the press. */
+  type Shows = "well" | "too small" | "not at all";
+  /** What becomes of a photograph: kept, held back by the guard, or never taken. */
+  type Photograph = "kept" | "held back" | "gone as the list leaves";
+
+  const SHOWING: Readonly<Record<Shows, () => MountedTestBoard>> = {
+    well: board,
+    "too small": () => zoomedOut(board()),
+    "not at all": () => pannedAway(board()),
+  };
+
+  /** Sends, and tells what was done in what order and what the card got. */
+  async function stepsOfSend(
+    shows: Shows,
+    isDrawn: boolean,
+    photograph: Photograph,
+  ) {
+    const steps: string[] = [];
+    const mounted = SHOWING[shows]();
+    mounted.draw.mockImplementation(() => {
+      steps.push("page asked");
+      return Promise.resolve(isDrawn ? drawingOf(DRAWING) : null);
+    });
+    captureRegion.mockImplementation(() => {
+      steps.push("photograph");
+      return Promise.resolve(PHOTOGRAPH.buffer.slice(0));
+    });
+    await send({
+      ...press(mounted),
+      guard: {
+        allows: () => {
+          steps.push("guard");
+          return Promise.resolve(photograph !== "held back");
+        },
+        stillAllows: () => true,
+      },
+      awaitPickerClosed: () => {
+        steps.push("list closed");
+        if (photograph === "gone as the list leaves") pannedAway(mounted);
+        return Promise.resolve();
+      },
+    });
+    return { steps, pictures: [...idb.images().values()] };
+  }
+
+  const TAKEN = ["list closed", "photograph", "guard"];
+
+  interface Order {
+    readonly shows: Shows;
+    readonly isDrawn: boolean;
+    readonly photograph: Photograph;
+    readonly steps: readonly string[];
+    readonly pictures: readonly ImageBytes[];
+  }
+
+  it.each<readonly [string, Order]>([
+    [
+      "an element that shows well asks its page nothing where the photograph is kept",
+      {
+        shows: "well",
+        isDrawn: true,
+        photograph: "kept",
+        steps: TAKEN,
+        pictures: [PHOTOGRAPH],
+      },
+    ],
+    [
+      "has its page draw it once the photograph has been held back",
+      {
+        shows: "well",
+        isDrawn: true,
+        photograph: "held back",
+        steps: [...TAKEN, "page asked"],
+        pictures: [DRAWING],
+      },
+    ],
+    [
+      "goes without a picture where that drawing is refused",
+      {
+        shows: "well",
+        isDrawn: false,
+        photograph: "held back",
+        steps: [...TAKEN, "page asked"],
+        pictures: [],
+      },
+    ],
+    [
+      "has its page draw it where nothing is left to photograph",
+      {
+        shows: "well",
+        isDrawn: true,
+        photograph: "gone as the list leaves",
+        steps: ["list closed", "page asked"],
+        pictures: [DRAWING],
+      },
+    ],
+    [
+      "has the drawing asked for at the press, and no photograph",
+      {
+        shows: "too small",
+        isDrawn: true,
+        photograph: "kept",
+        steps: ["page asked", "list closed"],
+        pictures: [DRAWING],
+      },
+    ],
+    [
+      "is photographed where the drawing asked for at the press is refused",
+      {
+        shows: "too small",
+        isDrawn: false,
+        photograph: "kept",
+        steps: ["page asked", ...TAKEN],
+        pictures: [PHOTOGRAPH],
+      },
+    ],
+    [
+      "does not ask a page again that refused at the press",
+      {
+        shows: "too small",
+        isDrawn: false,
+        photograph: "held back",
+        steps: ["page asked", ...TAKEN],
+        pictures: [],
+      },
+    ],
+    [
+      "does not ask it again where nothing is left to photograph either",
+      {
+        shows: "too small",
+        isDrawn: false,
+        photograph: "gone as the list leaves",
+        steps: ["page asked", "list closed"],
+        pictures: [],
+      },
+    ],
+    [
+      "has only the drawing where nothing shows at the press",
+      {
+        shows: "not at all",
+        isDrawn: true,
+        photograph: "kept",
+        steps: ["page asked"],
+        pictures: [DRAWING],
+      },
+    ],
+    [
+      "has nothing where nothing shows at the press and the drawing is refused",
+      {
+        shows: "not at all",
+        isDrawn: false,
+        photograph: "kept",
+        steps: ["page asked"],
+        pictures: [],
+      },
+    ],
+  ])("%s", async (_, { shows, isDrawn, photograph, steps, pictures }) => {
+    await expect(stepsOfSend(shows, isDrawn, photograph)).resolves.toEqual({
+      steps,
+      pictures,
+    });
+  });
+
+  it.each([
+    [
+      "gives nothing",
+      () => Promise.resolve(null),
+      "The selected region could not be captured. Try again.",
+    ],
+    ["fails", () => Promise.reject(new Error("no window")), "no window"],
+  ])(
+    "starts no drawing, and fails the send, where the photograph %s",
+    async (_, photograph, message) => {
+      const mounted = board();
+      captureRegion.mockImplementation(photograph);
+
+      await expect(send(press(mounted))).rejects.toThrow(message);
+
+      expect(mounted.draw).not.toHaveBeenCalled();
+      expect(sentPictures()).toBeUndefined();
+    },
+  );
+});

@@ -1200,6 +1200,75 @@ describe("CanvasArtifactEditor resize", () => {
   });
 });
 
+describe("where the editor says the things of the page on show are", () => {
+  const boardId = `board:${HOME}`;
+  const noteId = "note:note-1";
+
+  /** Mounts the editor, and answers with a read of its places as of then. */
+  function mountForPlaces() {
+    const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+    mountEditorWithEvents(canvasFrameEvents({ onCanvasView }));
+    return () => {
+      const view = onCanvasView.mock.lastCall?.[0];
+      if (!view || view.page === null) throw new Error("no canvas is on show");
+      const { boards, notes } = view.placedOn(view.page);
+      return {
+        board: boards.get(HOME)?.frame,
+        note: notes.get("note-1")?.frame,
+      };
+    };
+  }
+
+  it("is where a drag has them while it lasts", () => {
+    const places = mountForPlaces();
+
+    streamChanges([
+      {
+        type: "position",
+        id: boardId,
+        position: { x: 300, y: 40 },
+        dragging: true,
+      },
+      {
+        type: "position",
+        id: noteId,
+        position: { x: 130, y: 260 },
+        dragging: true,
+      },
+    ]);
+
+    expect(places()).toMatchObject({
+      board: { x: 300, y: 40 },
+      note: { x: 130, y: 260 },
+    });
+  });
+
+  it("is where a resize has them while it lasts", () => {
+    const places = mountForPlaces();
+
+    streamChanges(
+      [
+        { id: boardId, x: 80, y: 50, width: 1000, height: 700 },
+        { id: noteId, x: 90, y: 190, width: 300, height: 240 },
+      ].flatMap(({ id, x, y, width, height }) => [
+        { type: "position" as const, id, position: { x, y } },
+        {
+          type: "dimensions" as const,
+          id,
+          resizing: true,
+          setAttributes: true,
+          dimensions: { width, height },
+        },
+      ]),
+    );
+
+    expect(places()).toEqual({
+      board: { x: 80, y: 50, w: 1000, h: 700 },
+      note: { x: 90, y: 190, w: 300, h: 240 },
+    });
+  });
+});
+
 describe("CanvasArtifactEditor drag in flight", () => {
   const boardId = `board:${HOME}`;
 

@@ -733,6 +733,22 @@ describe("an element's drawing", () => {
     await expect(drawing).resolves.toBeNull();
   });
 
+  it.each<readonly [string, unknown]>([
+    ["no box", undefined],
+    ["a box with no height", { x: BOX.x, y: BOX.y, width: BOX.width }],
+    ["a box with a number that is none", { ...BOX, x: Number.NaN }],
+    ["a box of negative width", { ...BOX, width: -1 }],
+    ["a box of negative height", { ...BOX, height: -1 }],
+  ])("gives none for a picture that comes with %s", async (_, box) => {
+    const { harness, drawing, question } = askToDraw(PICK);
+
+    harness.host.receive(
+      respond(question, { picture: "AAAA", box, nonce: NONCE }),
+    );
+
+    await expect(drawing).resolves.toBeNull();
+  });
+
   it("never writes a picture's answer out as text, as it does every other answer", async () => {
     const { harness, drawing, question } = askToDraw(PICK);
     const picture = counted({ picture: "AAAA", box: BOX, nonce: NONCE });

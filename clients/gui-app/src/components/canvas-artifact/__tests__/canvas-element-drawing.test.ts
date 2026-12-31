@@ -11,9 +11,13 @@ import {
   realBridge,
   type MountedTestBoard,
 } from "./canvas-edit-test-support";
+import { pageView } from "../test-support/page-view";
 
 // What a page draws of a picked element, as a send takes it. The drawing is
 // read and decoded for real; the page's answer is what each test gives.
+
+/** Where the board lies on its canvas. */
+const BOARD_FRAME = { x: 0, y: 0, w: 640, h: 360 };
 
 /** The ways another page takes the place of the pressed element's. */
 const REPLACEMENTS = [
@@ -56,6 +60,7 @@ function pane(): Pane {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   disposeBridges();
   document.body.replaceChildren();
@@ -70,6 +75,40 @@ describe("a drawing its page gives", () => {
     await expect(
       drawPickedElement(mounted.registry, SCRIPT_MADE),
     ).resolves.toEqual(drawing);
+  });
+
+  it.each<readonly [string, number, boolean]>([
+    ["is taken of an element in its board's page", 40, true],
+    ["is none for one that the page says is out of it", 2000, false],
+  ])("%s", async (_, x, isTaken) => {
+    // jsdom paints nothing: here no mark covers anything.
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext = () => ({
+          setTransform: () => undefined,
+          getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+        });
+      },
+    );
+    const mounted = mountedTestBoard(realBridge());
+    const boards = new Map([[BOARD_PATH, { page: "", frame: BOARD_FRAME }]]);
+    mounted.registry.setView(
+      pageView({
+        page: "",
+        placedBoards: boards,
+        placedOn: () => ({ notes: new Map(), boards }),
+      }),
+    );
+    const drawing = pngBytesWithHeader(10, 10, 64);
+    mounted.draw.mockResolvedValue({
+      ...drawingOf(drawing),
+      box: { ...SCRIPT_MADE.element.box, x },
+    });
+
+    await expect(
+      drawPickedElement(mounted.registry, SCRIPT_MADE),
+    ).resolves.toEqual(isTaken ? drawing : null);
   });
 
   /** A header as a PNG has it, under another signature. */
