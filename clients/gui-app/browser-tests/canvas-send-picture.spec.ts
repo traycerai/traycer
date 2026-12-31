@@ -24,12 +24,12 @@ import {
 } from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas or an HTML
-// page, photographs the commented element only where it was picked, as its page
-// says when the photograph is due. Elsewhere, or gone, the card still goes,
-// without a picture: a box does not tell what of it is painted. Nor does one go
-// that was out of its pane at the press, or whose rectangle changed while the
-// page answered. Layout decides all of it: where a board is after a pan or its
-// page after a scroll, and the pixels photographed.
+// page, keeps a photograph of the commented element only where it was picked, as
+// its page says while the photograph is taken. Elsewhere, or gone, the card
+// still goes, without a picture: a box does not tell what of it is painted. None
+// is taken of one out of its pane at the press, or as the list has left. Layout
+// decides all of it: where a board is after a pan or its page after a scroll, and
+// the pixels photographed.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
@@ -73,6 +73,7 @@ interface ProbeWindow extends Window {
       readonly rect: Box;
       readonly base64: string;
     }[];
+    readonly capturesOwed: () => number;
     readonly cards: () => readonly {
       readonly imageHash: string | null;
       readonly board: string | null;
@@ -575,6 +576,19 @@ async function expectSentWithoutPicture(
   });
 }
 
+/** One card went, about this source, without the photograph that was taken. */
+async function expectSentWithPictureDropped(
+  page: Page,
+  source: string,
+): Promise<void> {
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect({ photographs: captures.length, cards }).toEqual({
+    photographs: 1,
+    cards: [{ imageHash: null, board: source }],
+  });
+}
+
 /** How many pixels of a picture have this colour. */
 function countPixels(
   page: Page,
@@ -815,14 +829,27 @@ interface AnswerWindow extends Window {
   __answers?: MessageEvent<unknown>[] | null;
 }
 
+/** `ANSWER_TIMEOUT_MS` in `commented-element-now.ts`. */
+const ANSWER_LIMIT_MS = 500;
+
 /**
- * Lets a test hold back what framed pages answer of where an element is. Before
- * `open`: it has to hear before the app does.
+ * Lets a test hold back what framed pages answer of where an element is, and keep
+ * the app from giving up on it meanwhile. Before `open`: it has to hear before
+ * the app does.
  */
 async function canHoldAnswers(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  await page.addInitScript((limit) => {
     if (window !== window.top) return;
     const app: AnswerWindow = window;
+    const startTimer = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (
+        run: TimerHandler,
+        ms: number | undefined,
+        ...given: unknown[]
+      ): number =>
+        app.__answers && ms === limit ? 0 : startTimer(run, ms, ...given),
+    });
     window.addEventListener(
       "message",
       (event: MessageEvent<{ readonly result?: { box?: unknown } } | null>) => {
@@ -832,7 +859,7 @@ async function canHoldAnswers(page: Page): Promise<void> {
       },
       true,
     );
-  });
+  }, ANSWER_LIMIT_MS);
 }
 
 const holdAnswers = (page: Page): Promise<void> =>
@@ -852,6 +879,34 @@ const hearAnswers = (page: Page): Promise<void> =>
     for (const { data, origin, source } of held)
       dispatchEvent(new MessageEvent("message", { data, origin, source }));
   });
+
+/** Sends, and waits for the send's own question to be held from the app. */
+async function sendWithAnswerHeld(page: Page): Promise<void> {
+  await holdAnswers(page);
+  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED);
+  await send(page);
+  // The box asks anew as the send begins, and the send asks after it.
+  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED + 2);
+}
+
+/**
+ * Sends, and pans the canvas while the app has not heard from the page, with any
+ * photograph that was asked for already taken.
+ */
+async function sendAndPanBeforeHearing(
+  page: Page,
+  by: { readonly right: number; readonly down: number },
+): Promise<void> {
+  await sendWithAnswerHeld(page);
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as ProbeWindow).__sendProbe?.capturesOwed()),
+    )
+    .toBe(0);
+  await panAtOnce(page, by, "now");
+  await waitForRepaint(page);
+  await hearAnswers(page);
+}
 
 /** Writes about the HTML page's element. */
 async function commentOnPageElement(page: Page): Promise<void> {
@@ -929,7 +984,7 @@ for (const surface of SCROLLING_SURFACES) {
 
     await send(page);
 
-    await expectSentWithoutPicture(page, source);
+    await expectSentWithPictureDropped(page, source);
   });
 }
 
@@ -1007,7 +1062,7 @@ test("an element that moves as the Send to list leaves, its box not knowing of i
 
   await pickHelper(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("an element that the board's page removed is sent without a picture", async ({
@@ -1022,7 +1077,7 @@ test("an element that the board's page removed is sent without a picture", async
 
   await send(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("after someone saves the board while the Send to list is up, an element that the new page has elsewhere is sent without a picture", async ({
@@ -1037,7 +1092,7 @@ test("after someone saves the board while the Send to list is up, an element tha
 
   await pickHelper(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("after someone saves the board while the Send to list is up, an element with no id is sent without a picture", async ({
@@ -1050,7 +1105,7 @@ test("after someone saves the board while the Send to list is up, an element wit
 
   await pickHelper(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("a page saved by another while the photograph is out leaves the card without a picture", async ({
@@ -1063,12 +1118,7 @@ test("a page saved by another while the photograph is out leaves the card withou
 
   await send(page);
 
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect({ photographs: captures.length, cards }).toEqual({
-    photographs: 1,
-    cards: [{ imageHash: null, board: "boards/first.html" }],
-  });
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("a new page that the old one still covers gives the card no picture", async ({
@@ -1096,7 +1146,7 @@ test("a new page that the old one still covers gives the card no picture", async
 
   await send(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("an HTML tab that goes behind before the app hears where the element is gives the card no picture", async ({
@@ -1104,19 +1154,12 @@ test("an HTML tab that goes behind before the app hears where the element is giv
 }) => {
   await canHoldAnswers(page);
   await commentOnPageElement(page);
-  await holdAnswers(page);
-  // Each of those who ask is owed an answer, so the next one is the send's.
-  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED);
 
-  await send(page);
-
-  // Soon enough that the send has not given up on its answer.
-  await expect
-    .poll(() => answersHeld(page), { intervals: [10] })
-    .toBeGreaterThan(ANSWERS_OWED);
+  await sendWithAnswerHeld(page);
   await switchTab(page);
   await hearAnswers(page);
-  await expectSentWithoutPicture(page, "index.html");
+
+  await expectSentWithPictureDropped(page, "index.html");
 });
 
 test("an HTML tab that goes behind while the photograph is out leaves the card without a picture", async ({
@@ -1127,12 +1170,7 @@ test("an HTML tab that goes behind while the photograph is out leaves the card w
 
   await send(page);
 
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect({ photographs: captures.length, cards }).toEqual({
-    photographs: 1,
-    cards: [{ imageHash: null, board: "index.html" }],
-  });
+  await expectSentWithPictureDropped(page, "index.html");
 });
 
 /** Writes about the hollow shape, pressing on its outline. */
@@ -1160,7 +1198,7 @@ test("a hollow shape of which the pane shows only the inside is sent without a p
 
   await send(page);
 
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectSentWithPictureDropped(page, "boards/first.html");
 });
 
 test("an element made transparent in its place is photographed as it was picked", async ({
@@ -1251,27 +1289,67 @@ test("a hollow shape out of its pane at the press, its inside panned back as the
   expect(after.y).toBeCloseTo(pane.y - inside, 0);
 });
 
-test("an element in its place on a canvas that pans before the app hears from its page is sent without a picture", async ({
+// The photograph is taken as `main` takes it, not once the page has answered.
+test("an element in its place on a canvas that pans before the app hears from its page is sent with the photograph from before the pan", async ({
   page,
 }) => {
   await canHoldAnswers(page);
   await commentOnScrollingBoard(page);
-  const before = (await elementNow(page, "first")).element;
-  await holdAnswers(page);
-  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED);
+  const { element, scale } = await elementNow(page, "first");
 
-  await send(page);
+  await sendAndPanBeforeHearing(page, { right: 80, down: 40 });
 
-  // Soon enough that the send has not given up on its answer.
-  await expect
-    .poll(() => answersHeld(page), { intervals: [10] })
-    .toBeGreaterThan(ANSWERS_OWED);
-  await panAtOnce(page, { right: 80, down: 40 }, "now");
-  await waitForRepaint(page);
-  await hearAnswers(page);
-  await expectSentWithoutPicture(page, "boards/first.html");
+  await expectPictureWhereItIs(page, element, scale);
   expect((await elementNow(page, "first")).element.x).toBeCloseTo(
-    before.x + 80,
+    element.x + 80,
     0,
   );
+});
+
+test("a hollow shape whose outline a pan takes out of the pane before the app hears from its page is sent with the outline in its picture", async ({
+  page,
+}) => {
+  await canHoldAnswers(page);
+  await commentOnHollowShape(page);
+  const unzoomed = (await elementNow(page, "first")).scale;
+  // A pinch over the canvas, after which the board is wider than the pane.
+  await page.mouse.move(600, 100);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -240);
+  await page.keyboard.up("Control");
+  await expect
+    .poll(async () => (await elementNow(page, "first")).scale)
+    .toBeGreaterThan(unzoomed * 2);
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  const { element, scale } = await elementNow(page, "first");
+  // The outline reaches 10px of its page past the shape's edge: 4px of the
+  // screen's are left inside the pane, and none of its top side. The board covers
+  // the pane's width, so the picture's rectangle is the same after the next pan.
+  const inPane = {
+    x: pane.x - 10 * scale + 4,
+    y: pane.y - 34 * scale,
+  };
+  await panAtOnce(
+    page,
+    { right: inPane.x - element.x, down: inPane.y - element.y },
+    "now",
+  );
+  await expect
+    .poll(async () => (await elementNow(page, "first")).element.x)
+    .toBeCloseTo(inPane.x, 0);
+  await waitForRepaint(page);
+
+  await sendAndPanBeforeHearing(page, { right: -8, down: 0 });
+
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect(captures).toHaveLength(1);
+  const [{ rect, base64 }] = captures;
+  expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
+  expect({ x: Math.round(rect.x), width: Math.round(rect.width) }).toEqual({
+    x: pane.x,
+    width: pane.width,
+  });
+  // 4px wide, and hundreds tall.
+  expect(await countPixels(page, base64, ELEMENT_COLOUR)).toBeGreaterThan(1000);
 });

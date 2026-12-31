@@ -17,7 +17,6 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { sameCanvasBox } from "./canvas-selection-refresh";
 import {
   useCanvasSelectionStore,
   type CanvasSelection,
@@ -89,11 +88,11 @@ export interface WindowCaptureBridge {
   captureRegion(rect: WindowCaptureRect): Promise<ArrayBuffer | null>;
 }
 
-/** What can take a picture away, and never adds one. */
+/** Says whether a photograph is kept. It never changes what is photographed. */
 export interface PhotographGuard {
-  /** Asked right before the photograph. */
+  /** Asked as the photograph is taken. */
   readonly allows: () => Promise<boolean>;
-  /** Asked with the photograph taken, which something newer can have got into. */
+  /** Asked with the photograph back, which something newer can have got into. */
   readonly stillAllows: () => boolean;
 }
 
@@ -144,20 +143,17 @@ export async function captureCanvasRegionWithoutChrome(
     await nextPresentedFrame();
     const rect = captureRect();
     if (rect === null) return null;
-    if (guard !== null) {
-      const isAllowed = await guard.allows();
-      // The board can move meanwhile, and this is of what was here or of nothing.
-      const rectNow = captureRect();
-      if (!isAllowed || rectNow === null || !sameCanvasBox(rect, rectNow))
-        return null;
-    }
-    // The rectangle ends at the pane, and what is past it can be another
-    // person's: not even a part of a pixel of that may be in the picture.
-    const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
+    const [crop, isAllowed] = await Promise.all([
+      // The rectangle ends at the pane, and what is past it can be another
+      // person's: not even a part of a pixel of that may be in the picture.
+      bridge.captureRegion({ ...rect, edges: "inside" }),
+      // Not waited for first: by the answer something else can be in there.
+      guard === null || guard.allows(),
+    ]);
     if (crop === null)
       throw new Error("The selected region could not be captured. Try again.");
-    if (crop.byteLength === 0 || guard?.stillAllows() === false) return null;
-    return crop;
+    const isKept = isAllowed && guard?.stillAllows() !== false;
+    return isKept && crop.byteLength > 0 ? crop : null;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }

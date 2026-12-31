@@ -125,8 +125,10 @@ interface Capture {
 interface SendProbe {
   /** Answers one request for a mounted board file, as a native handler would. */
   readonly serve: (url: string) => Promise<ServedFile>;
-  /** Every picture the app has asked the window for. */
+  /** Every picture the window has handed over. */
   readonly captures: () => readonly Capture[];
+  /** How many the app has asked for and not yet been handed. */
+  readonly capturesOwed: () => number;
   /** Someone else saves the first board, with one of `SAVED_PAGES`. */
   readonly saveByAnother: (page: keyof typeof SAVED_PAGES) => void;
   /** The cards in the bot's message box, and the board each is about. */
@@ -408,11 +410,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   });
 
 const captures: Capture[] = [];
+let capturesAsked = 0;
 Object.assign(window, {
   runnerHost: {
     platform: {
       window: {
         captureRegion: async (rect: CanvasBox) => {
+          capturesAsked += 1;
           const base64 = (await probeWindow.__photograph?.(rect)) ?? "";
           captures.push({ rect, base64 });
           return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
@@ -449,6 +453,7 @@ probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
   saveByAnother,
   captures: () => captures,
+  capturesOwed: () => capturesAsked - captures.length,
   cards: () =>
     (
       useComposerDraftStore.getState().drafts[
