@@ -12,6 +12,8 @@ import {
   type MountedTestBoard,
 } from "./canvas-edit-test-support";
 import { pageView } from "../test-support/page-view";
+import type { PlacedNote } from "../canvas-model";
+import { CANVAS_STRETCHED_ATTRIBUTE } from "../canvas-wheel";
 
 // What a page draws of a picked element, as a send takes it. The drawing is
 // read and decoded for real; the page's answer is what each test gives.
@@ -58,6 +60,33 @@ function pane(): Pane {
   };
 }
 
+/** A mounted board on a canvas page that holds these marks, none of them painted. */
+function boardOnCanvas(
+  notes: ReadonlyMap<string, PlacedNote>,
+): MountedTestBoard {
+  // jsdom paints nothing: here no mark covers anything.
+  vi.stubGlobal(
+    "OffscreenCanvas",
+    class {
+      getContext = () => ({
+        scale: () => undefined,
+        translate: () => undefined,
+        getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      });
+    },
+  );
+  const mounted = mountedTestBoard(realBridge());
+  const boards = new Map([[BOARD_PATH, { page: "", frame: BOARD_FRAME }]]);
+  mounted.registry.setView(
+    pageView({
+      page: "",
+      placedBoards: boards,
+      placedOn: () => ({ notes, boards }),
+    }),
+  );
+  return mounted;
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -81,26 +110,7 @@ describe("a drawing its page gives", () => {
     ["is taken of an element in its board's page", 40, true],
     ["is none for one that the page says is out of it", 2000, false],
   ])("%s", async (_, x, isTaken) => {
-    // jsdom paints nothing: here no mark covers anything.
-    vi.stubGlobal(
-      "OffscreenCanvas",
-      class {
-        getContext = () => ({
-          scale: () => undefined,
-          translate: () => undefined,
-          getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-        });
-      },
-    );
-    const mounted = mountedTestBoard(realBridge());
-    const boards = new Map([[BOARD_PATH, { page: "", frame: BOARD_FRAME }]]);
-    mounted.registry.setView(
-      pageView({
-        page: "",
-        placedBoards: boards,
-        placedOn: () => ({ notes: new Map(), boards }),
-      }),
-    );
+    const mounted = boardOnCanvas(new Map());
     const drawing = pngBytesWithHeader(10, 10, 64);
     mounted.draw.mockResolvedValue({
       ...drawingOf(drawing),
@@ -185,5 +195,41 @@ describe("a page replaced after its drawing was asked for", () => {
     decoded.resolve({ width: 10, height: 10, close: () => undefined });
 
     await expect(drawn).resolves.toBeNull();
+  });
+});
+
+describe("a canvas that a zoom stretched when the drawing was asked for", () => {
+  // Outlined with no width, it shows no ink: a mark to the zoom's rule that
+  // nothing paints, as jsdom has nothing to paint ink with.
+  const marks = new Map<string, PlacedNote>([
+    [
+      "mark",
+      { note: { type: "rect", size: 0 }, frame: { x: 0, y: 0, w: 10, h: 10 } },
+    ],
+  ]);
+
+  it.each([
+    ["gives its drawing once the stretch is over", true],
+    ["gives none while the stretched pixels are still shown", false],
+  ])("%s", async (_, isOver) => {
+    const mounted = boardOnCanvas(marks);
+    const layer = document.createElement("div");
+    document.body.append(layer);
+    layer.append(mounted.frame);
+    layer.style.transform = "scale(2)";
+    layer.style.willChange = "transform";
+    layer.setAttribute(CANVAS_STRETCHED_ATTRIBUTE, "");
+    const answer = Promise.withResolvers<DrawnElement | null>();
+    mounted.draw.mockReturnValue(answer.promise);
+    const drawn = drawPickedElement(mounted.registry, SCRIPT_MADE);
+
+    // The camera drops the transform at once, and the attribute frames later.
+    layer.style.transform = "";
+    layer.style.willChange = "";
+    if (isOver) layer.removeAttribute(CANVAS_STRETCHED_ATTRIBUTE);
+    const drawing = pngBytesWithHeader(10, 10, 64);
+    answer.resolve(drawingOf(drawing));
+
+    await expect(drawn).resolves.toEqual(isOver ? drawing : null);
   });
 });
