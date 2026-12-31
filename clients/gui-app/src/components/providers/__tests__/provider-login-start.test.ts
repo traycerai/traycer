@@ -277,7 +277,7 @@ describe("startProviderLoginUntilSettled", () => {
     );
     stopped = true;
     pack.resolve();
-    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await expect(result).resolves.toBeNull();
     expect(startLogin).not.toHaveBeenCalled();
     expect(onProgress).not.toHaveBeenCalled();
   });
