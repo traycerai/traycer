@@ -30,7 +30,7 @@ export function CommentGroupCard(
       aria-haspopup={props.action === null ? "dialog" : undefined}
       onMouseDown={(event) => event.preventDefault()}
       onClick={props.onOpen}
-      className="flex min-h-14 min-w-[min(100%,15rem)] flex-1 cursor-pointer items-center gap-2.5 rounded-xl bg-foreground/5 p-2 pe-2.5 text-start outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex min-h-14 min-w-[min(100%,15rem)] flex-1 cursor-pointer items-center gap-2.5 rounded-xl bg-foreground/5 p-2 pe-2.5 text-start outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
       <span className="flex shrink-0" aria-hidden>
         {props.records.slice(0, FAN.length).map((record, index) => (

@@ -181,6 +181,14 @@ const QUOTES: Readonly<Record<string, ReadonlyArray<JsonContent>>> = {
     prQuote("src/petal.tsx:31", "Dead code since the last change."),
     BLANK,
   ],
+  chats: [
+    "I moved the sun behind the hill and kept the old colours.",
+    "The petals now load with the field.",
+    "The build is green.",
+  ].flatMap((text) => [
+    buildQuoteBlockquote({ text, fenceLanguage: null }),
+    BLANK,
+  ]),
   artifact: buildArtifactQuoteBlocks({
     artifactKind: "spec",
     artifactId: "artifact-plan",

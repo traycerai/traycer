@@ -44,25 +44,25 @@ export function QuoteCard(props: {
   const { node, renderNodes } = props;
   const pr = prQuoteParts(node);
   return (
-    <blockquote className="relative my-0.5 flex min-h-11 min-w-0 flex-col justify-center rounded-xl bg-foreground/5 py-2 ps-12 pe-3 text-ui-sm leading-snug wrap-anywhere after:order-2">
+    <blockquote className="relative my-0.5 flex min-h-11 min-w-0 flex-col justify-center rounded-xl bg-foreground/5 py-2 ps-12 pe-3 text-ui-sm leading-snug wrap-anywhere">
       <span className={cn(ICON_TILE, "absolute start-2.5 top-2")} aria-hidden>
         <QuoteIcon node={node} pr={pr} />
       </span>
-      {pr === null || pr.source.length === 0 ? null : (
-        <div className="order-1 flex min-w-0 flex-wrap gap-x-2 text-ui-xs text-foreground/75">
-          {renderNodes(pr.source, "source")}
-        </div>
-      )}
       <div className="flex min-w-0 flex-col">
         {renderNodes(pr === null ? (node.content ?? []) : pr.body, "body")}
       </div>
+      {pr === null || pr.source.length === 0 ? null : (
+        <div className="flex min-w-0 flex-wrap gap-x-2 text-ui-xs text-foreground/75">
+          {renderNodes(pr.source, "source")}
+        </div>
+      )}
     </blockquote>
   );
 }
 
-/** Pull request quotes sent one after another, as one card a press opens. */
+/** Quotes sent one after another, as one card a press opens. */
 export function QuoteGroupCard(props: {
-  readonly quotes: ReadonlyArray<PrQuoteParts>;
+  readonly quotes: ReadonlyArray<JsonContent>;
   /** The quotes themselves, drawn while the card is open. */
   readonly children: ReactNode;
 }): ReactNode {
@@ -71,10 +71,11 @@ export function QuoteGroupCard(props: {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = message?.expanded ?? ownOpen;
   const setOpen = message?.setExpanded ?? setOwnOpen;
-  const slugs = new Set(quotes.map((quote) => quote.slug));
-  const from =
-    slugs.size === 1 ? quotes[0].slug : `${slugs.size} pull requests`;
-  const preview = quotes.flatMap((quote) => quote.body.map(plainText)).at(0);
+  const prs = quotes.map(prQuoteParts);
+  const preview = quotes
+    .flatMap((quote, index) => prs[index]?.body ?? quote.content ?? [])
+    .map(plainText)
+    .find((line) => line.trim().length > 0);
   return (
     <div className="my-0.5 flex min-w-0 flex-col gap-1">
       <button
@@ -85,11 +86,11 @@ export function QuoteGroupCard(props: {
         className="flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-xl bg-foreground/5 px-2.5 py-2 text-start leading-snug outline-none transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className={ICON_TILE} aria-hidden>
-          <GitPullRequest className="size-3.5" />
+          <QuoteIcon {...groupKind(quotes, prs)} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-ui-sm font-semibold">
-            {quotes.length} quotes from {from}
+            {groupTitle(prs)}
           </span>
           {open || preview === undefined ? null : (
             <span className="truncate text-ui-xs text-foreground/75">
@@ -108,6 +109,33 @@ export function QuoteGroupCard(props: {
       {open ? props.children : null}
     </div>
   );
+}
+
+function groupTitle(prs: ReadonlyArray<PrQuoteParts | null>): string {
+  const count = `${prs.length} quotes`;
+  const slugs = new Set(prs.map((pr) => pr?.slug ?? null));
+  if (slugs.has(null)) return count;
+  const [slug] = slugs;
+  return slugs.size === 1
+    ? `${count} from ${slug}`
+    : `${count} from ${slugs.size} pull requests`;
+}
+
+/** What the group's icon stands for: its quotes' kind, or a plain quote. */
+function groupKind(
+  quotes: ReadonlyArray<JsonContent>,
+  prs: ReadonlyArray<PrQuoteParts | null>,
+): { readonly node: JsonContent; readonly pr: PrQuoteParts | null } {
+  const kinds = new Set(
+    quotes.map((quote, index) =>
+      prs[index] === null
+        ? `${quote.type}:${String(quote.attrs?.sourceType === "terminal")}`
+        : "pull-request",
+    ),
+  );
+  return kinds.size === 1
+    ? { node: quotes[0], pr: prs[0] }
+    : { node: { type: "blockquote" }, pr: null };
 }
 
 function plainText(node: JsonContent): string {

@@ -136,17 +136,6 @@ describe("AttachmentStrip", () => {
 
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
-
-  it("folds images past six into one tile that opens the list", () => {
-    render(<Box images={9} records={[]} />);
-    expect(
-      screen.getAllByRole("button", { name: /^Open Image#/ }),
-    ).toHaveLength(5);
-    fireEvent.click(screen.getByRole("button", { name: "Show 4 more images" }));
-    expect(
-      screen.getAllByRole("button", { name: /^Open Image#/ }),
-    ).toHaveLength(9);
-  });
 });
 
 const FETCHER = {

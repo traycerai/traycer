@@ -8,7 +8,6 @@ import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import {
   AttachmentImageTile,
   AttachmentPicture,
-  MoreImagesTile,
 } from "@/components/chat/attachments/attachment-image-tile";
 import {
   AttachmentReader,
@@ -31,7 +30,6 @@ import {
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
-import { shownImageTiles } from "@/lib/composer/shown-image-tiles";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
 import {
   useCardFind,
@@ -188,7 +186,6 @@ function SentShelf({
   // was), so a viewer opened from a focused tile returns focus to the set,
   // and any other open leaves it to the dialog's own return.
   const openedFromRef = useRef<HTMLElement | null>(null);
-  const tiles = shownImageTiles(images.length);
   const openAt = (shownKey: string): void => {
     const focused = document.activeElement;
     openedFromRef.current =
@@ -209,19 +206,13 @@ function SentShelf({
           align === "start" ? "justify-start" : "justify-end",
         )}
       >
-        {images.slice(0, tiles).map((image) => (
+        {images.map((image) => (
           <SentImageTile
             key={image.key}
             image={image}
             onOpen={() => openAt(image.key)}
           />
         ))}
-        {images.length > tiles ? (
-          <MoreImagesTile
-            count={images.length - tiles}
-            onOpen={() => openAt(images[tiles].key)}
-          />
-        ) : null}
         {annotations === null ? null : (
           <SentComments annotations={annotations} onOpen={openAt} />
         )}

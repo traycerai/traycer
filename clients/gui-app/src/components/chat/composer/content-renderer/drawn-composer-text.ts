@@ -6,6 +6,7 @@ import {
 } from "@/lib/composer/tiptap-json-content";
 import { unavailableAttachmentFileName } from "@/lib/composer/composer-display-plain-text";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
+import { prQuoteParts } from "@/lib/pr/pr-quote";
 import { SearchableLines } from "@/lib/find-engine/searchable-text";
 
 /**
@@ -25,7 +26,9 @@ function addNode(node: JsonContent, lines: SearchableLines): void {
     lines.add(words);
     return;
   }
-  const children = node.content ?? [];
+  const quote = prQuoteParts(node);
+  const children =
+    quote === null ? (node.content ?? []) : [...quote.body, ...quote.source];
   const addChildren = (): void => {
     for (const child of children) addNode(child, lines);
   };

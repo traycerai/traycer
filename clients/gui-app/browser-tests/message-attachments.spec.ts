@@ -63,6 +63,18 @@ test("a comment card stands as tall as the pictures beside it, above the words",
 });
 
 for (const where of ["box", "sent"] as const) {
+  test(`nine pictures share one row: ${where}`, async ({ page }) => {
+    const open = where === "box" ? openBox : openSent;
+    await open(page, "images=9");
+    const tiles = page.locator("[data-attachment-image-tile]");
+    await expect(tiles).toHaveCount(9);
+
+    expect((await boxOf(tiles.last())).y).toBeCloseTo(
+      (await boxOf(tiles.first())).y,
+      0,
+    );
+  });
+
   test(`one comment stands beside the picture: ${where}`, async ({ page }) => {
     const open = where === "box" ? openBox : openSent;
     await open(page, "images=1&comments=1&pages=1");
@@ -78,6 +90,25 @@ test.describe("on a phone", () => {
   test.use({ viewport: PHONE, hasTouch: true });
 
   for (const where of ["box", "sent"] as const) {
+    test(`every picture is reachable: ${where}`, async ({ page }) => {
+      const open = where === "box" ? openBox : openSent;
+      await open(page, "images=30");
+      await expect(page.locator("[data-attachment-image-tile]")).toHaveCount(
+        30,
+      );
+
+      await expectNoSidewaysOverflow(page);
+      const last = page.locator("[data-attachment-image-tile]").last();
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport();
+      if (where === "box") {
+        const shelf = page.locator("[data-composer-attachment-strip]");
+        expect((await boxOf(shelf)).height).toBeLessThanOrEqual(
+          PHONE.height * 0.4 + 1,
+        );
+      }
+    });
+
     test(`many attachments fit the width: ${where}`, async ({ page }) => {
       const open = where === "box" ? openBox : openSent;
       await open(page, "images=9&comments=12&pages=3&quotes=prs,terminal");
@@ -113,7 +144,22 @@ test("a sent group opens every comment beside its picture", async ({
   await group(page).click();
 
   const reader = page.getByRole("dialog");
-  await expect(reader.locator("img").first()).toBeVisible();
+  const picture = reader.locator("img").first();
+  await expect(picture).toBeVisible();
   const entries = reader.getByLabel("Attachments").getByRole("button");
   await expect(entries).toHaveCount(3);
+  for (const [index, words] of [
+    "The petals should fade out softly at the edge, not stop dead",
+    "Too much space above this heading",
+    "Use the same green as the button",
+  ].entries()) {
+    const entry = entries.nth(index);
+    await entry.click();
+    await expect(entry).toHaveAttribute("aria-current", "true");
+    await expect(entry).toContainText(words);
+    await expect(picture).toHaveAttribute(
+      "src",
+      (await entry.locator("img").getAttribute("src")) ?? "",
+    );
+  }
 });

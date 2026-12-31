@@ -110,21 +110,3 @@ export function AttachmentImageTile(props: {
     </div>
   );
 }
-
-/** Stands for the images a shelf has no tile for. */
-export function MoreImagesTile(props: {
-  readonly count: number;
-  readonly onOpen: () => void;
-}): ReactNode {
-  return (
-    <button
-      type="button"
-      aria-label={`Show ${props.count} more images`}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={props.onOpen}
-      className="flex size-14 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-border/70 bg-foreground/5 text-ui-sm font-semibold text-foreground outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      +{props.count}
-    </button>
-  );
-}

@@ -135,7 +135,7 @@ export function ExpandedImageDialogContent(props: {
         className={cn(
           props.aside !== null && [
             "flex min-w-0 flex-col gap-3 [--image-stage-height:min(55vh,52rem)]",
-            "md:grid md:grid-cols-[minmax(0,1fr)_minmax(13rem,19rem)] md:[--image-stage-height:min(84vh,52rem)]",
+            "md:grid md:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] md:[--image-stage-height:min(84vh,52rem)]",
           ],
         )}
       >

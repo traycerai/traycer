@@ -33,6 +33,31 @@ export function attachmentRemovalStands(
   );
 }
 
+/**
+ * The document the removal started from. An image that stayed keeps what the
+ * box holds of it now, as its bytes can be stored between removal and undo.
+ */
+export function contentBeforeRemoval(
+  removal: AttachmentRemoval,
+  content: JsonContent,
+): JsonContent {
+  const kept = new Map<unknown, JsonContent>();
+  const collect = (node: JsonContent): void => {
+    if (node.type === "imageAttachment") kept.set(node.attrs?.id, node);
+    node.content?.forEach(collect);
+  };
+  collect(content);
+  const restore = (node: JsonContent): JsonContent => {
+    if (node.type === "imageAttachment") {
+      return kept.get(node.attrs?.id) ?? node;
+    }
+    return node.content === undefined
+      ? node
+      : { ...node, content: node.content.map(restore) };
+  };
+  return restore(removal.content);
+}
+
 function imageIds(content: JsonContent): ReadonlyArray<string> {
   return collectImageAtoms(content).map((atom) => atom.id);
 }

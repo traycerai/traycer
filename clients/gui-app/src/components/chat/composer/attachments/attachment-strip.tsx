@@ -9,7 +9,6 @@ import {
 } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { MoreImagesTile } from "@/components/chat/attachments/attachment-image-tile";
 import { AttachmentList } from "@/components/chat/attachments/attachment-list";
 import {
   AttachmentReader,
@@ -24,8 +23,10 @@ import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/brow
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
 import {
   attachmentRemovalStands,
+  contentBeforeRemoval,
   type AttachmentRemoval,
 } from "@/lib/composer/attachment-removal";
+import { cn } from "@/lib/utils";
 import {
   collectImageAtoms,
   type ComposerImageAtom,
@@ -35,7 +36,6 @@ import {
   fallbackImageAttachmentDisplayLabel,
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
-import { shownImageTiles } from "@/lib/composer/shown-image-tiles";
 import { holdRemovedAttachmentBytes } from "@/lib/composer/removed-attachment-bytes";
 
 import {
@@ -144,7 +144,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
 
   function undoRemoval(undone: Removal): void {
     if (undone.removedImageIds.size > 0) {
-      props.onRestoreContent(undone.content);
+      props.onRestoreContent(contentBeforeRemoval(undone, content));
     }
     undone.restoreRecords();
     setRemoval(null);
@@ -181,7 +181,11 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       <div
         ref={shelfRef}
         data-composer-attachment-strip=""
-        className="flex min-w-0 flex-1 flex-wrap gap-2"
+        className={cn(
+          "flex min-w-0 flex-1 flex-wrap gap-2",
+          !listOpen &&
+            "max-h-[min(40vh,20rem)] overflow-y-auto overscroll-y-contain",
+        )}
       >
         {listOpen ? (
           <AttachmentList
@@ -217,17 +221,9 @@ export function AttachmentStrip(props: AttachmentStripProps) {
           />
         ) : (
           <>
-            {atoms
-              .slice(0, shownImageTiles(atoms.length))
-              .map((atom) =>
-                imageTile(atom, () => props.onRemoveImage(atom.id)),
-              )}
-            {atoms.length > shownImageTiles(atoms.length) ? (
-              <MoreImagesTile
-                count={atoms.length - shownImageTiles(atoms.length)}
-                onOpen={() => setListOpen(true)}
-              />
-            ) : null}
+            {atoms.map((atom) =>
+              imageTile(atom, () => props.onRemoveImage(atom.id)),
+            )}
             {comments === null ? null : (
               <ShelfComments
                 comments={comments}

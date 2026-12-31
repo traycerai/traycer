@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { ComposerContentRenderer } from "../composer-content-renderer";
 import {
@@ -58,6 +59,34 @@ describe("blockquote submit round-trip", () => {
     expect(container.textContent).toContain("my reply");
   });
 });
+
+describe("quotes that follow each other", () => {
+  it("stay apart where the writer answers each", () => {
+    render(
+      <ComposerContentRenderer
+        content={{
+          type: "doc",
+          content: [
+            quoteOf("First point"),
+            { type: "paragraph", content: [{ type: "text", text: "Agreed" }] },
+            quoteOf("Second point"),
+          ],
+        }}
+        variant="message"
+        className={undefined}
+        testId={undefined}
+      />,
+    );
+
+    expect(screen.getByText("First point")).toBeDefined();
+    expect(screen.getByText("Second point")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /quotes/ })).toBeNull();
+  });
+});
+
+function quoteOf(text: string): JsonContent {
+  return buildQuoteBlockquote({ text, fenceLanguage: null });
+}
 
 describe("code marks with dropped-path facts", () => {
   it("renders the same inline code markup with and without the facts", () => {
