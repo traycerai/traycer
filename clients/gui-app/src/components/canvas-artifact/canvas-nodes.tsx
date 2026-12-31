@@ -473,7 +473,6 @@ function CanvasNoteBox({
   return (
     <>
       <div
-        data-canvas-note-box=""
         className={cn(
           "relative h-full w-full",
           actions.commentMode && "cursor-crosshair",
