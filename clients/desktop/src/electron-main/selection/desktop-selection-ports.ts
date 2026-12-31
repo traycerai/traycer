@@ -1758,7 +1758,8 @@ export interface DesktopLocalHostOutageSignalOptions {
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   mutationKind:
-    NonNullable<HostControllerStatus["mutation"]>["kind"] | undefined;
+    | NonNullable<HostControllerStatus["mutation"]>["kind"]
+    | undefined;
   mutationStarted: string | undefined;
   lastClear: number | undefined;
   afterClear: (() => void) | undefined;
