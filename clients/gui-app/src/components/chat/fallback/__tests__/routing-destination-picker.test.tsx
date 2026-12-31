@@ -1295,6 +1295,21 @@ describe("RoutingDestinationPicker", () => {
         });
       });
 
+      it("replaces a refusal with the warning for the newly picked destination", async () => {
+        await mountFailedAt(ULTRA_FAILED, []);
+        fireEvent.click(option(/GPT-6-Astra/));
+        kit.mutationResult = { outcome: "rung_unavailable", detail: null };
+        fireEvent.click(footerConfirm());
+        expect(statusLines()).toContain("Couldn't switch just now.");
+
+        fireEvent.click(option(/GPT-6-Sol/));
+
+        expect(statusLines()).toContain(
+          "Ultrafast isn't available on GPT-6-Sol. No Speed tier is selected.",
+        );
+        expect(statusLines()).not.toContain("Couldn't switch just now.");
+      });
+
       it("says availability could not be confirmed when the target model read is unavailable", async () => {
         kit.modelsQueryUnavailableFor = "codex";
         await mountFailedAt(ULTRA_FAILED, []);

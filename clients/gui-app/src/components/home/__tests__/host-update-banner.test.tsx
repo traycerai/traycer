@@ -429,6 +429,7 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
   });
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useLocalUpdateCardDrawn.setState(false);
   });
 
@@ -952,6 +953,19 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     const queryClient = renderBanner(makeHost(management));
     await waitForHostControllerStatusReady(management, queryClient);
     expect(queryHostUpdateBanner()).toBeNull();
+  });
+
+  it("shows a snoozed offer at its deadline without remounting", async () => {
+    renderBanner(makeHost(makeManagement({ status: READY_STATUS })));
+    await findHostUpdateBanner();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: /Remind me later/i }));
+    await act(() =>
+      vi.advanceTimersByTimeAsync(HOST_UPDATE_BANNER_SNOOZE_MS - 1),
+    );
+    expect(queryHostUpdateBanner()).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(queryHostUpdateBanner()).not.toBeNull();
   });
 
   it("re-appears when the snooze entry has expired (snoozeUntil < now)", async () => {

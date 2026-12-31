@@ -209,7 +209,7 @@ export function atomsOf(text: string): ReadonlyArray<Atom> {
         : namesOf(value, inNumber, digitsBefore, around),
     };
     before = groups?.inNumber;
-    digitsBefore = isDigits ? value : "";
+    digitsBefore = isDigits && !atom.isFraction ? value : "";
     return atom;
   });
 }
