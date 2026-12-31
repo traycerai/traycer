@@ -831,16 +831,7 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
 });
 
 /**
- * The actual user-visible failure, composed end to end.
- *
- * The isolated tests all passed while this was broken, which is the point of
- * putting it here: the mapper collapsed `unknown` into a non-dialable entry,
- * `hostTransportKey` refused anything non-dialable, THIS registry released the
- * handle on the changed key, and `chat-tile` rendered its loading state
- * forever — while `useHostReachability` one layer up had just decided the same
- * host was reachable. Every layer was individually defensible.
- *
- * So the entry is built by the REAL mapper from a REAL registry row, and the
+ * Use the real mapper on a registry row so the
  * only thing that changes between the two renders is the cloud's connectivity
  * verdict. A synthetic literal would not do: it carries no `remoteStatus`, so
  * `hostUnavailability` falls to "offline" and the case under test cannot be
@@ -961,12 +952,8 @@ describe("a live chat session survives a degraded liveness read", () => {
   });
 
   it("keeps the handle when the cloud CONFIRMS the host is offline but a ready session is open", async () => {
-    // The single transport-survival rule, from the registry's side: a ready
-    // live session keeps the transport alive under ANY verdict, including a
-    // confirmed `offline` refusal - confirmed refusals gate NEW dials only.
-    // Without this the registry released the very handle the session was
-    // still using (`use-host-reachability.test.tsx` pins the hook's side of
-    // the same rule).
+    // The cloud's offline verdict gates new dials. A ready session
+    // keeps its transport.
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1096,9 +1083,7 @@ describe("a live chat session survives a degraded liveness read", () => {
  * A local host restart keeps the chat's store. The scope is the chat's
  * identity (host id, kind and owner identity), so neither the websocket URL
  * nor the host version is part of it, and the handle is held while the host is
- * coming back. Before this, every restart disposed the store and its
- * transcript: the scope moved with the port, and the booting entry's null URL
- * released the handle outright.
+ * coming back.
  */
 describe("useChatSessionHandle through a local host restart (G1)", () => {
   afterEach(() => {

@@ -295,12 +295,8 @@ describe("FileEditRuntimeRegistry", () => {
     expect(attachment.runtime.store.getState().status).toBe("offline");
     expect(journal.entries.size).toBe(1);
 
-    // The user, seeing the offline error, edits the draft back to what they
-    // read from disk before attempting the change. Without the ambiguous-
-    // offline fix, this content now matches `baselineContent` again, so
-    // `isDirty` would flip to false: the recovery journal would be deleted
-    // and a subsequent `retry()` would no-op (`canStartSave()` requires
-    // `isDirty`), silently abandoning reconciliation.
+    // Even a draft reverted to baseline after an offline error must stay
+    // dirty so the journal survives and retry() can reconcile it.
     attachment.runtime.setDraft("surface-a", "base");
     expect(attachment.runtime.store.getState()).toMatchObject({
       status: "offline",

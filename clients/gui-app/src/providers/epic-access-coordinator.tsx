@@ -94,20 +94,15 @@ import type {
 } from "@/stores/epics/open-epic/store";
 
 /**
- * App-level coordinator that force-closes an epic tab when the user loses
- * access to it, and redirects to the landing page when the closed tab was the
- * one being viewed. It is the single reactor to three "this epic is gone"
- * signals:
+ * Mount inside the router. Watch live sessions in the registry's MRU
+ * window, including background tabs. Evicted sessions are checked on open.
+ * Announce lost access for background tabs too. Navigate to landing only
+ * for an active task. A downgrade to viewer keeps the tab open read-only.
  *
- *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session. A
- *    team computer also says so of a task its team cannot open, so there the
- *    toast first asks whether the person can.
- *  - **Delete** - a remote `epicDeleted` frame → `epicDeleted` on the session.
- *  - **Unavailable on open** - a `snapshotFetchError` with the `NOT_FOUND`
- *    protocol code (deleted/removed room discovered when the
- *    session reconnects or is opened offline). Because that signal cannot tell
- *    a delete apart from a revoke, it gets a neutral "no longer available"
- *    toast rather than asserting either cause.
+ * deadEpicReason checks epicDeleted, accessLost and opening verdicts
+ * from aheadTakenBack. A team computer's refusal can require checking
+ * the person's own access. Keep NOT_FOUND snapshot errors neutral
+ * because they cannot distinguish deletion from revocation.
  *
  * It also undoes one: a session whose stream the host closed `FORBIDDEN`
  * re-opens once that epic's chat-records read succeeds again after failing,
@@ -190,13 +185,9 @@ export function EpicAccessCoordinator() {
       window.clearTimeout(timer);
       createGraceTimers.delete(epicId);
     };
-    // An epic whose stream the host closed `FORBIDDEN` (access lost while it
-    // was open). The client never reopens that stream on its own, so a
-    // re-granted epic would hold the removal-time error until Retry. Its
-    // chat-records read keeps polling the same host, and the host answering
-    // it again after a failure is the proof access is back: on that first
-    // failure-to-success switch the session re-opens once. A real revoke never
-    // answers, and nothing new polls.
+    // The client does not reopen FORBIDDEN streams on its own. Watch the
+    // existing chat-records poll for a failure followed by success on the
+    // same query before trying once, without adding another poll.
     const forbiddenWatches = new Map<string, () => void>();
     const disarmForbiddenRecovery = (epicId: string): void => {
       const unsubscribe = forbiddenWatches.get(epicId);
@@ -510,13 +501,8 @@ export function EpicAccessCoordinator() {
 
     // Toast only - no layout/source mutation, and no settings: each caller
     // clears a deleted epic's composer settings in its deletion's scope.
-    // Kept separate from the mutation so a genuine multi-epic batch (see
-    // `applyDeletedEpicNotification`) can announce each epic individually
-    // while still routing the mutation through ONE coordinated
-    // `handleEpicAccessLoss` call. Two sequential single-epic calls would
-    // placeholder each side of a shared split independently, leaving BOTH
-    // sides stuck as `unavailable` instead of collapsing the group - only a
-    // single call carrying every lost epicId resolves both sides at once.
+    // Announce each task separately but close the batch together. Closing
+    // each half of a split alone leaves two unavailable placeholders.
     const announceEpicLoss = (
       epicId: string,
       reason: DeadEpicReason,
@@ -772,12 +758,8 @@ export function EpicAccessCoordinator() {
           false,
         );
       }
-      // One coordinated call over the WHOLE notification batch - not a loop
-      // of single-epic calls - so a pair of Epics that are both sides of the
-      // same split (or that duplicate a ref across groups) collapse in one
-      // coordinator transaction instead of firing a separate transaction
-      // (and a separate persistence flush) per epic for what is semantically
-      // one event.
+      // Pass the whole batch so the coordinator can collapse shared splits
+      // and duplicate references in one layout transaction.
       for (const epicId of lostIds) dropPendingPoolCheck(epicId);
       tabCommandCoordinator.handleEpicAccessLoss(lostIds, notification.userId);
       if (anyWasActive) {
@@ -897,11 +879,9 @@ export function EpicAccessCoordinator() {
       // re-entrantly inside the emit that triggered it.
       queueMicrotask(() => {
         if (disposed || moveOwnsAccess(epicId)) return;
-        // Re-derive at fire time: the tab may have been closed by the user, the
-        // session released, or a TRANSIENT `unavailable` error cleared on a
-        // successful reconnect between scheduling and now. Acting on the stale
-        // captured reason would force-close a tab that recovered (or toast for
-        // one already gone). Drop the latch so a fresh signal re-evaluates.
+        // Recheck after deferral. The tab may have closed, the session
+        // departed or a reconnect cleared the error. Release the latch so
+        // a later signal can still trigger evaluation.
         const current = registry.peek(epicId);
         const currentState = current === null ? null : current.store.getState();
         const reason =
@@ -921,21 +901,13 @@ export function EpicAccessCoordinator() {
           handled.delete(epicId);
           return;
         }
-        // Create-race grace: an `unavailable` (cloud NOT_FOUND) on an epic
-        // this renderer created SECONDS AGO is far more likely the create
-        // host's background cloud connect still in flight than a real
-        // delete, so spend the bounded retry schedule re-subscribing before
-        // believing it. The latch is dropped so the retry's own failure (a
-        // fresh `snapshotFetchError`) re-enters this evaluation and takes
-        // the next slot; past the last slot, the eject below runs as usual.
+        // A recent create can return NOT_FOUND until its host connects to
+        // the cloud. Drop the latch between bounded retries so each fresh
+        // failure can spend the next slot, then close as usual.
         //
-        // Scoped to the race window, not the session: `requestFreshSnapshot`
-        // is DESTRUCTIVE (it clears the unsynced queue and replaces the
-        // replica), and an epic created hours ago has had every chance to
-        // accumulate work a transient NOT_FOUND must not silently erase.
-        // `holdsUnsyncedWork` is the second half of that guarantee - inside
-        // the window there is nothing to lose yet, and if there somehow is,
-        // the ordinary announced close runs instead of a silent discard.
+        // Limit retries to the create race and check for local work because
+        // requestFreshSnapshot replaces the replica and clears its queue.
+        // Otherwise use the announced close instead of silently losing edits.
         if (
           reason.kind === "unavailable" &&
           wasEpicCreatedRecentlyThisSession(epicId) &&

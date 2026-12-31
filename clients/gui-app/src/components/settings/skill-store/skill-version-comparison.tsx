@@ -199,7 +199,6 @@ function shownWhole(
   return change.entryFile?.after ?? null;
 }
 
-/** The files of a skill that only gets other places. */
 function MovedSkill(props: {
   readonly environmentId: string;
   readonly skillId: string;
@@ -236,11 +235,6 @@ function MovedSkill(props: {
   );
 }
 
-/**
- * What the later version does besides its files: a move, as chips or a
- * sentence, a rename or a removal; that nothing changed; or, for a move alone
- * whose files are not shown, that none did.
- */
 function BesidesFiles(props: {
   readonly change: VersionChange;
   readonly movedAs: "sentence" | "chips";
@@ -316,7 +310,6 @@ export function MovedChips(props: {
   );
 }
 
-/** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
 function SkillFileSwitcher(props: {
   readonly files: readonly ChangedSkillFile[];
   /** Not every file offered changed, so those that did say so. */
@@ -366,7 +359,6 @@ function ChangedFileMark(props: {
   );
 }
 
-/** The file as both sides have it; null for one that changed. */
 function sameOnBothSides({
   before,
   after,
@@ -447,7 +439,6 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
   );
 }
 
-/** A file that is not text: this line is all there is to draw. */
 function NoPreview(props: { readonly onSettled: OnSettled }): ReactNode {
   useReportSettled(props.onSettled, "drawn");
   return <p className="text-muted-foreground">{NO_PREVIEW}</p>;

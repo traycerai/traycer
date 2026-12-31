@@ -47,13 +47,9 @@ import { mentionQueryKeys } from "@/lib/query-keys";
 // is being opened and closed. A cache-only call is cheap but not free.
 const CATALOG_STALE_TIME_MS = 60_000;
 
-// Session warmth lives in the QUERY ENTRY, not in a parallel store. The menu's
-// observers unmount when the picker closes, and TanStack's default 5-minute
-// `gcTime` would evict the rows root search ranks before the next open - the
-// gap a session-lived row store used to paper over, at the price of being a
-// second copy of server data that outlived the resolution that wrote it. A
-// long-lived entry keeps one copy, still keyed by (host, scope, section), so a
-// scope that drifts re-keys instead of serving another scope's rows.
+// Keep a catalog per host, scope and section for 30 minutes after its last
+// observer leaves. Root search can reuse the rows on reopen without mixing
+// scopes.
 const CATALOG_GC_TIME_MS = 30 * 60_000;
 
 export interface GithubMentionScope {
@@ -102,7 +98,6 @@ export interface GithubMentionCatalogResult {
    * against a cold cache, before any row has arrived.
    */
   readonly repositories: ReadonlyArray<GithubMentionRepository>;
-  /** Null until the host has answered at all - "scope not yet known". */
   readonly scopeResolved: boolean;
   readonly freshnessAt: number | null;
   /**
@@ -129,16 +124,6 @@ export interface GithubMentionCatalogResult {
   readonly isLoading: boolean;
   /** Something is in flight behind rows that are already on screen. */
   readonly isChecking: boolean;
-  /**
-   * True when `rows`/`repositories` are TanStack's placeholder - the PREVIOUS
-   * scope's answer, held while this scope's read lands.
-   *
-   * Rendering them is the documented intent ("rows stay on screen while a newer
-   * read lands"). RECORDING them is not: the session store is keyed by the
-   * current scope, so writing a placeholder into it would persist another
-   * scope's rows past the window the placeholder covers. Render stale, do not
-   * record stale.
-   */
   readonly isPlaceholder: boolean;
   readonly refreshManually: () => Promise<void>;
 }
@@ -209,8 +194,6 @@ export function useGithubMentionCatalog(
       enabled: enabled && scope.workspacePaths.length > 0,
       staleTime: CATALOG_STALE_TIME_MS,
       gcTime: CATALOG_GC_TIME_MS,
-      // Rows stay on screen while a newer read lands, so re-opening the menu
-      // never blanks a list the user was reading.
       placeholderData: keepPreviousData,
     },
   });

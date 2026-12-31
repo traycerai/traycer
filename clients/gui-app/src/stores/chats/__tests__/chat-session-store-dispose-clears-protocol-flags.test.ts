@@ -9,21 +9,9 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 /**
- * The three per-stream capability flags must all read `false` on a DISPOSED
- * store.
- *
- * Each is computed in one place - `onConnectionStatus` - and each is true only
- * while `status === "open"`. `dispose()` calls `closeStreamClient()`, which
- * retires the stream guard BEFORE `client.close()`, so that callback never
- * runs on this path and nothing recomputes them. A store held past disposal
- * therefore keeps advertising capabilities of a stream it no longer has, and
- * `chat-tile` reads these to decide whether Cmd+Enter steers, whether a send
- * may go hash-only, and whether an interview delivery can be retried.
- *
- * `retry()` already clears all three together; this pins that `dispose()`
- * agrees with it. Written after only `draftBlobBridgeSupported` was cleared
- * here - the epic that added it cleared its own flag explicitly and left the
- * two older ones, which is why this asserts the SET rather than one member.
+ * Disposal retires the stream guard before closing the client, suppressing
+ * the callback that recomputes capabilities. Clear them as retry does so
+ * tiles cannot steer, send by hash or retry delivery on a dead stream.
  */
 
 const EPIC_ID = "epic-dispose-flags";
@@ -35,7 +23,6 @@ interface Harness {
   callbacks(): ChatStreamCallbacks;
 }
 
-/** Every capability answers TRUE, so a surviving `true` can only be staleness. */
 function createHarness(): Harness {
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -79,17 +66,7 @@ function createHarness(): Harness {
   };
 }
 
-/**
- * Every per-stream capability the state exposes, read by NAME PATTERN rather
- * than listed.
- *
- * Listing them is what let this defect recur. The suite first pinned three
- * flags; `auto` permission mode then added a fourth, cleared it in `retry()`
- * and not in `dispose()`, and a test naming the other three had nothing to say
- * about it. Deriving the set means the NEXT capability is covered the day it
- * lands, which is the invariant that actually matters here: the two teardown
- * paths agree, whatever the set happens to be.
- */
+/** Discover flags by suffix so new capabilities get both teardown checks. */
 function capabilityFlags(
   state: ChatSessionState,
 ): Record<string, boolean | null> {
@@ -112,8 +89,6 @@ describe("chat session store - dispose clears every per-stream capability flag",
     const harness = createHarness();
     harness.callbacks().onConnectionStatus("open", null, null, null);
 
-    // Precondition: every capability is advertised, so a survivor below can
-    // only be staleness and not a flag that was never set.
     const open = capabilityFlags(harness.handle.store.getState());
     expect(Object.keys(open).length).toBeGreaterThanOrEqual(4);
     expect(Object.values(open).every((value) => value === true)).toBe(true);
@@ -131,10 +106,6 @@ describe("chat session store - dispose clears every per-stream capability flag",
   });
 
   it("agrees with retry(), flag for flag, whatever the set is", () => {
-    // Two paths tear the stream down and both must answer identically. This
-    // compares the DERIVED set rather than named members, because the defect it
-    // guards is a new capability joining one path and not the other - which has
-    // happened twice now, once in each direction.
     const harness = createHarness();
     harness.callbacks().onConnectionStatus("open", null, null, null);
     harness.handle.store.getState().retry();

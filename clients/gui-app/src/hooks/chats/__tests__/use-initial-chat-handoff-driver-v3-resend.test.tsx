@@ -229,10 +229,8 @@ const SCOPE: InitialChatHandoffScope = {
 };
 
 /**
- * A host that acknowledges every `drafts.putBlob`. Both members are typed
- * against `DraftBlobClient` and neither is cast: the upload rides
- * `requestWithOptions` (it needs the idempotency key and the large-body
- * budget), and a fake carrying only `request` would type-check against nothing.
+ * Acknowledge every `drafts.putBlob` via `requestWithOptions` because
+ * uploads need the idempotency key and large-body budget.
  */
 const ACKING_BLOB_CLIENT: DraftBlobClient = {
   request: () => Promise.reject(new Error("unexpected request call")),
@@ -432,20 +430,9 @@ function mountDriver(
   handle: ChatSessionStoreHandle,
   isQueueEditOpen: () => boolean,
 ): void {
-  // Constructed ONCE per mount, outside the render callback, and that placement
-  // is load-bearing rather than tidiness. `useSeededSendContent` lists this
-  // getter in an effect dependency array and that effect calls `setResolved` on
-  // both arms, so an identity that changes per render is an unbounded
-  // render -> effect -> setState -> render loop: it allocated past 4.5 GB and
-  // killed the vitest worker, which EXITS 0, so this file reported nothing at
-  // all for several passes rather than failing.
-  //
-  // The mounter's is `useCallback(() => …, [handle.store])`
-  // (`chat-tile.tsx`'s `getDraftBlobBridgeSupported`), i.e. one identity for the
-  // life of the mount. Matching it means matching BOTH halves: reading from the
-  // store at resend time, and being stable across renders. The previous comment
-  // here claimed to be "exactly the getter the mounter passes" while matching
-  // only the first half, which is why the line read as correct.
+  // Match the tile's stable getter and read the store at resend time.
+  // A fresh identity retriggers the useSeededSend effect, whose setResolved
+  // can loop until the worker dies without reporting a test failure.
   const getDraftBlobBridgeSupported = (): boolean =>
     handle.store.getState().draftBlobBridgeSupported;
   const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
@@ -456,8 +443,6 @@ function mountDriver(
       draftTarget,
       scope: SCOPE,
       profileUserId: USER_ID,
-      // Read from the store at the moment of the resend, never a boolean
-      // captured at mount.
       supplyFiles: supplyWithNoComputer,
       getDraftBlobBridgeSupported,
       isQueueEditOpen,
@@ -991,17 +976,9 @@ describe("initial-chat-handoff driver: a handoff finishes only as the account th
 });
 
 /**
- * The resend's OWN gate. It is no longer a negotiated minor this hook reads for
- * itself: `chat.subscribe@1.12` moved the capability onto the live stream
- * (`ChatStreamClient.draftBlobBridgeSupported()`), which the chat tile hands in
- * as a getter, and the second condition is the host's confirmed custody of the
- * digest for THIS account.
- *
- * Every case below asserts the DISPATCHED CONTENT'S image node, because that is
- * the only thing that separates the two implementations. "A resend happened" is
- * true in all three, and an assertion that stopped there would keep passing if
- * the arm were deleted again - which is exactly how it came back missing from
- * the merge.
+ * Hash-only resend requires live stream bridge support and confirmation
+ * that the host holds the digest for this account. Check the dispatched
+ * image encoding because either path sends the message.
  */
 describe("initial-chat-handoff driver: hash-first resend", () => {
   it("ships the resend HASH-ONLY when the bridge is supported and the digest is host-held", async () => {
@@ -2756,7 +2733,6 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     ]);
   }
 
-  /** `text` with `file` attached. */
   function textWithFile(text: string, file: DeviceFile): JsonContent {
     return {
       type: "doc",

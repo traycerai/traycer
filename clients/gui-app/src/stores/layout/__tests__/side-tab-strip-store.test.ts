@@ -200,7 +200,6 @@ describe("dragCollapsed (F9)", () => {
     act(() => {
       useSideTabStripStore.getState().setDragCollapsed(null);
     });
-    // Falls back to the stored `collapsed`, written above.
     expect(result.current).toBe(true);
   });
 });

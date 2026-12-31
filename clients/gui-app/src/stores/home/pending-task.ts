@@ -25,7 +25,6 @@ export interface PendingTaskView {
   readonly deliveryError?: string;
 }
 
-/** The ids a Send's task is created and shown under. */
 export interface TaskLaunchIds {
   readonly epicId: string;
   readonly chatId: string;
@@ -50,7 +49,6 @@ export interface TaskReservation extends TaskLaunchIds {
   readonly state: "reserved" | "adopted";
 }
 
-/** A reserved task: its ids and the account and host its record is under. */
 export interface ReservedTask {
   readonly ids: TaskLaunchIds;
   readonly hostId: string;
@@ -100,7 +98,6 @@ export interface TaskReservationStores {
   readonly releaseTab: (tab: EpicViewTab) => void;
 }
 
-/** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
   readonly stopDeadline?: number | null;
   /** The draft's document, as the attempt will carry it. */
@@ -125,7 +122,6 @@ export const pendingTasks = createStore<ReadonlyMap<string, PendingTask>>(
   () => new Map(),
 );
 
-/** Each draft's task reservation, by draft id. */
 const taskReservations = createStore<ReadonlyMap<string, TaskReservation>>(
   () => new Map(),
 );
@@ -173,7 +169,6 @@ function reservationForTab(
   return null;
 }
 
-/** The task the draft's pending Send shows in its tab, or `null`. */
 export function useDraftTaskReservation(
   draftId: string | null,
 ): TaskReservation | null {
@@ -184,7 +179,6 @@ export function useDraftTaskReservation(
   });
 }
 
-/** Every draft whose tab shows its pending task, by draft id. */
 export function useDraftTaskReservations(): ReadonlyMap<
   string,
   TaskReservation
@@ -254,7 +248,6 @@ function createPendingIn(
  */
 const heldTexts = new Map<string, JsonContent>();
 
-/** Keeps the box's text while the task's create is pending. */
 export function holdPendingTaskText(
   epicId: string,
   content: JsonContent,
@@ -270,7 +263,6 @@ export function pendingTaskText(epicId: string): JsonContent | null {
 /** Where the caret is in each held text, by epic id, kept with the text. */
 const heldSelections = new Map<string, DraftSelection>();
 
-/** Keeps where the caret is in the box's text while the create is pending. */
 export function holdPendingTaskSelection(
   epicId: string,
   selection: DraftSelection,
@@ -278,7 +270,6 @@ export function holdPendingTaskSelection(
   if (isTaskCreatePending(epicId)) heldSelections.set(epicId, selection);
 }
 
-/** Where the caret was in `pendingTaskText`. */
 export function pendingTaskSelection(epicId: string): DraftSelection | null {
   return heldSelections.get(epicId) ?? null;
 }
@@ -797,10 +788,9 @@ export class PendingTask {
   }
 
   /**
-   * The Send ends without its task: its tab shows the draft again, holding
-   * what was typed in the task meanwhile. When the task may exist (a create
-   * went out and was not refused) its record stays, minus the queue; when it
-   * certainly does not, the record goes and its ids are free for a retry.
+   * Return the tab to the draft and restore any text takeBack releases.
+   * A possible task keeps its record. A matching opening can keep its
+   * queue across a lost reply. Discard the record if no task was made.
    */
   private giveBack(taskMayExist: boolean): void {
     const reservation = this.reservation;

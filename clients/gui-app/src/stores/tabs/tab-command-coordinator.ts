@@ -1282,18 +1282,9 @@ export class TabCommandCoordinator {
     const ref: TabRef = { kind: "epic", id: target.tabId };
     return this.activationForRef(layout, ref, () => {
       resolveTabEpicIdentity(target.tabId, target.sourceEpicId, target.epicId);
-      // The gate below keeps a failed resolution write-free (no
-      // openTabOrder/activeTabId change), and the read-back after it catches
-      // a listener that raced this same resolution to a different epicId
-      // during `execute`'s synchronous `notify()` (which runs before
-      // `applySources` - see `execute` below): this closure can't return a
-      // value (`resolveMigratedEpicActivation` already returned the
-      // `ResolvedCoordinatedActivation` object bundling it), so a mismatch
-      // throws instead, riding `execute`'s existing catch/record/rethrow
-      // path (the same one a `replaceLayoutForTransaction` failure takes) to
-      // carry the failure out through `activateTab` - before
-      // `replaceLayoutForTransaction` ever runs, so layout/focus stay
-      // untouched.
+      // A synchronous notify listener can change the epic before applySources.
+      // Gate the write and check again afterward. This callback cannot return
+      // a failure, so throw before replacing layout or changing focus.
       useEpicCanvasStore.setState((state) => {
         const current = state.tabsById[target.tabId];
         if (current === undefined || current.epicId !== target.epicId) {
@@ -1785,10 +1776,8 @@ export class TabCommandCoordinator {
       projectSourceCompatibility: true,
       applySources: () => {
         this.applyExpectedSourceMutation(() => {
-          // A successor that did not materialise must not have the strip
-          // item re-keyed onto it: throwing here rides `execute`'s
-          // catch/record/rethrow path before `replaceLayoutForTransaction`
-          // runs, so the layout and the previous draft stay untouched.
+          // Throw before layout replacement to keep the old draft and strip
+          // intact if the successor cannot be installed.
           if (!command.installNext()) {
             throw new Error(
               "Tab command draft re-key could not install the successor",
@@ -1842,13 +1831,9 @@ export class TabCommandCoordinator {
       projectSourceCompatibility: true,
       applySources: () => {
         this.applyExpectedSourceMutation(() => {
-          // The pre-checks above ran before `execute`'s first `notify()`; a
-          // synchronous listener re-entering during it can still make the
-          // fork refuse (source removed, successor id taken). A silent
-          // `false` here would re-key the layout onto a row that does not
-          // exist and retire the source underneath it, so the refusal
-          // throws, riding `execute`'s catch/record/rethrow path before
-          // `replaceLayoutForTransaction` runs: layout and source untouched.
+          // A synchronous notify listener can remove the source or claim the
+          // successor id after validation. Throw before layout replacement
+          // so a refused fork cannot retire its source.
           const forked = useLandingDraftStore
             .getState()
             .forkDraft(
@@ -2162,13 +2147,8 @@ export class TabCommandCoordinator {
     // whether any tab for them is currently open (a chat can leave a
     // durable entry behind long after its own tab closed).
     //
-    // (item 2): ONE batched call, not a `forEach`
-    // of the singular per-epic evict - the canvas close sweep below writes
-    // durable state back for whichever of these epics still had open tiles,
-    // so every epic in this access-loss batch must still be fenced by the
-    // time that sweep runs. A `forEach` of independent per-epic tombstones
-    // could FIFO-evict epic 0's fresh fence to make room for epic 500's,
-    // inside this same batch, before the sweep ever reaches epic 0.
+    // Fence the whole batch before the close sweep writes durable state.
+    // Separate FIFO entries could evict early fences during this same batch.
     evictChatTabPersistenceForEpics(epicIds);
     const canvas = useEpicCanvasStore.getState();
     const affected = flattenLayoutRefs(currentLayout()).flatMap<TabRef>(

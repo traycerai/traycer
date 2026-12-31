@@ -79,14 +79,6 @@ function useCanReviewMessages(pick: EnvironmentPick): boolean {
   );
 }
 
-/**
- * The sidebar carries the scope model.
- *
- * Getting started leads, followed by Application, Account and Environment.
- * Environment is headed by the Environment switcher, with Hosts (`Host` on a
- * Local computer) and the configuration's pages beneath it. See
- * `settings-sections.ts` for the grouping itself.
- */
 export function SettingsSidebar(props: SettingsSidebarProps) {
   const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const query = useSettingsSearchStore((state) => state.query);

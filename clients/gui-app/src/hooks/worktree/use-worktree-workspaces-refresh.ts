@@ -55,9 +55,8 @@ export interface WorktreeWorkspacesRefresh {
   /**
    * True when the last user-driven refresh settled with a non-cancelled
    * error. The footer renders "Couldn't verify — Retry" instead of the idle
-   * stamp; cleared on the next refresh attempt. Coordinator cancellations
-   * (host swap) never set this — but a real failure of the one-hop
-   * post-swap force does.
+   * stamp until the next attempt. Cancellations stay silent. A failed
+   * follow-up on a different host still sets this flag.
    */
   readonly verifyFailed: boolean;
   /**
@@ -108,11 +107,7 @@ export function useWorktreeWorkspacesRefresh(args: {
   useLayoutEffect(() => {
     latestClientRef.current = client;
   }, [client]);
-  // Footer failure state: set on a real (non-cancelled) settle error; cleared
-  // when the user retries. Distinct from the toast path, which still fires.
   const [verifyFailed, setVerifyFailed] = useState(false);
-  // Bumped per user-driven attempt so the footer can key its deadline to the
-  // attempt identity rather than the bare isPending boolean.
   const [refreshGeneration, setRefreshGeneration] = useState(0);
   // The scope as of the latest COMMIT, for comparison against the scope a
   // completing request captured - see `onSuccess`. Synced in an effect rather
@@ -224,19 +219,8 @@ export function useWorktreeWorkspacesRefresh(args: {
         return context;
       },
       onError: async (error, variables, context) => {
-        // A host swap no longer lands here. It used to: `HostClient.bind`
-        // snapshotted the outgoing host's in-flight jobs and settled them
-        // `authority-superseded`, which the GUI boundary normalized to a
-        // TanStack cancellation, so a swap arrived as an error. P4.2 deleted
-        // the slot and with it that supersede - nothing rebinds, so a request
-        // pinned to its host simply finishes, and `onSuccess` is where a move
-        // is noticed now.
-        //
-        // This branch stays for the cancellations that are still real: every
-        // coordinator control-flow reason arrives this way and none is a
-        // failure (superseded, waiter-cancelled, coordinator-disposed), so the
-        // whole class is silent rather than toasting "Couldn't refresh folder
-        // details." at a user who did nothing wrong.
+        // Coordinator cancellations are control flow. Stay silent and check
+        // whether the host on screen needs a follow-up.
         if (error instanceof CancelledError) {
           await forceAgainstLiveHost(
             context?.hostId ?? null,
@@ -255,17 +239,9 @@ export function useWorktreeWorkspacesRefresh(args: {
           workspacesQueryKey(context.hostId, context.workspacePaths),
           response,
         );
-        // The scope can move while the forced read is in flight, in EITHER
-        // coordinate - the paths (a folder added or removed) or the host (the
-        // compact landing surface follows the active host, and a rebind can
-        // land mid-request).
-        //
-        // Reaching `onSuccess` at all is the NARROWER host-swap window: the
-        // response beat the abort, or the request began after the transition
-        // snapshot. The wider one is a cancellation, handled in `onError`.
-        // Either way the follow-up carries the branch invalidation for the
-        // host now on screen, so returning here avoids invalidating under the
-        // host that left.
+        // The picker may change hosts or paths while the pinned read runs.
+        // If we force the new host, let that request invalidate its own
+        // branches and skip invalidation for the host that left.
         if (
           await forceAgainstLiveHost(context.hostId, variables.isHostFollowUp)
         ) {
@@ -295,20 +271,9 @@ export function useWorktreeWorkspacesRefresh(args: {
         // Traycer sitting in the new-worktree source picker until the list
         // refetches.
         //
-        // AWAITED, but `refetchType: "active"` only - and the two halves of
-        // that are what the earlier design got half right. Its concern was real: awaiting
-        // INACTIVE entries (the list usually lives in an unmounted nested
-        // form) held "Checking…" open across serial relay round-trips nobody
-        // was looking at. But the fix it reached for was dropping the await
-        // entirely, and an active-only invalidation never fetches an inactive
-        // entry in the first place - so the cost it avoided was already gone
-        // and not awaiting bought nothing for it.
-        //
-        // What it cost instead was the VISIBLE list. Refresh reported done
-        // while the mounted picker still showed cached branches, so the very
-        // thing that sends someone to Refresh - a branch deleted outside
-        // Traycer - was still on screen and still selectable at the moment the
-        // spinner cleared.
+        // Await the active branch refetch so a visible picker can drop stale
+        // branches before the spinner clears. Skip inactive lists to avoid
+        // waiting on relay reads for closed pickers.
         await queryClient.invalidateQueries({
           queryKey: queryKeys.hostMethodScope(
             context.hostId,
@@ -338,15 +303,9 @@ export function useWorktreeWorkspacesRefresh(args: {
         isHostFollowUp: false,
       });
     } catch (error) {
-      // A host swap SUPERSEDES this request rather than failing it, and
-      // `onError` has already handed the work to the host now on screen.
-      // `mutateAsync` rejects all the same, so without this every caller sees
-      // an ordinary host switch as a failed refresh - and the intent-edge
-      // callers that fire this without awaiting would raise an unhandled
-      // rejection. Real failures still reject, having toasted, and mark the
-      // footer failure state so the idle stamp does not silently return.
-      // A one-hop force that then fails sets verifyFailed inside
-      // `forceAgainstLiveHost` — do not clear it here on CancelledError.
+      // Swallow cancellations so fire-and-forget callers avoid unhandled
+      // rejections. Keep any failure recorded by forceAgainstLiveHost.
+      // Other errors have already toasted and must also reach the footer.
       if (error instanceof CancelledError) return;
       setVerifyFailed(true);
       throw error;

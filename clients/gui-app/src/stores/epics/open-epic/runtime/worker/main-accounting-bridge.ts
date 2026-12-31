@@ -28,15 +28,13 @@
  * everything it holds is pinned - and the accountant does NOT read the
  * protected breakdown to tell the two apart. It reads a flag the evicting tier
  * raises for itself, so this bridge raises it (`noteHotDocEvictionDeferred`)
- * from inside the `evict` closure. Without that, every deferred eviction was
- * counted as a REFUSED one and `evictionsDeferred` stayed zero forever. The
+ * from inside `evict` so deferred work is not counted as refused. The
  * breakdown is still carried rather than defaulted to empty because it is the
  * honest last-known value, not because it encodes the distinction.
  *
  * `bytesReclaimed` accrues nothing for this plane: the bytes arrive later, as
  * settlements, and attributing them back to the eviction that caused them is a
- * separate design. Out of scope here, and stated so it is not read as an
- * oversight.
+ * separate design.
  */
 import type {
   RuntimeAccountingSnapshot,
@@ -176,10 +174,8 @@ export function createMainAccountingBridge(options: {
                 // `deferredBytes` says the same thing to the BOOK, which the
                 // side-channel flag above cannot reach: the flag is raised on
                 // the accountant, and `HotDocBudgetBook.evict` loops over every
-                // epic's tier reading only this outcome. It saw a zero, left
-                // its running total untouched, and asked the next epic for the
-                // same full overage - so a 1 MiB overage with five open epics
-                // dispatched five demotions of 1 MiB each.
+                // epic's tier reading only this outcome. Include deferred
+                // bytes so it doesn't request the full overage from each.
                 return {
                   deferredBytes: overBytes,
                   reclaimedBytes: 0,

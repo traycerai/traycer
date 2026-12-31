@@ -34,12 +34,7 @@ export interface ListedTask {
   readonly hostId: string | null;
 }
 
-/**
- * `taskId` as one computer reads it (`ListedTask`). The task list's rows,
- * which another computer's listing may have supplied, never stand for it:
- * the read, the check that the computer can change a kind, and the write all
- * name the same computer.
- */
+/** Check kind changes on the same computer that reads and writes the task. */
 export function useListedTask(taskId: string): ListedTask {
   const sessionHostId = useTaskSessionHostId(taskId);
   const client = useHostClientForHostId(sessionHostId);

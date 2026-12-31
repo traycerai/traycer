@@ -73,7 +73,6 @@ function committed(
   };
 }
 
-/** Renames from the pin's row as the queue admits it: begun, then stamped. */
 function stampRename(rig: Rig, title: string, commandId: string): void {
   const start = rig.overlay.begin(renameTo(title));
   if (start === null) throw new Error("the overlay refused the write");
@@ -81,7 +80,6 @@ function stampRename(rig: Rig, title: string, commandId: string): void {
   rig.settle();
 }
 
-/** The queue's commit of the rename `stampRename` stamped. */
 function commit(rig: Rig, title: string, commandId: string): void {
   rig.overlay.followCommands([committed(renameTo(title), commandId)]);
   rig.settle();
@@ -93,14 +91,12 @@ function pinShows(rig: Rig, title: string, createdAt: number): void {
   rig.settle();
 }
 
-/** The title a reader of the pin draws. */
 function drawnOnPin(rig: Rig): string {
   const pinned = rig.port.pinnedRow(ARTIFACT);
   if (pinned === null) throw new Error("the pin has no answer");
   return drawnIndexArtifact(pinned.artifact, rig.overlay.writes()).title;
 }
 
-/** The title a reader of a level row listing `title` draws. */
 function drawnOnLevelRow(rig: Rig, title: string): string {
   return drawnIndexArtifact(
     entryOf(ARTIFACT, { title }).artifact,

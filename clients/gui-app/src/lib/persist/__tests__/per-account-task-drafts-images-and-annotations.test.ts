@@ -325,7 +325,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       newChatCaptureAnnHash,
     ];
 
-    // 1. Sign out -> in-memory draft stores empty -> reconcile must keep all 4 A hashes and reclaim orphan.
+    // 1. Sign-out empties the in-memory stores but leaves A's images rooted.
     authMod.useAuthStore.getState().setSignedOut();
     gcMod.markLandingDraftsReady();
     await gcMod.reconcile();
@@ -337,7 +337,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     }
     expect(keysAfterSignOut).not.toContain(orphanHash);
 
-    // 2. Switch to Account B with B's own text-only draft -> reconcile must still keep all 4 A hashes.
+    // 2. B's text-only draft must not displace A's image roots.
     signInVerified(authMod.useAuthStore, ACCT_B, EMAIL_B);
     composerMod.useComposerDraftStore
       .getState()

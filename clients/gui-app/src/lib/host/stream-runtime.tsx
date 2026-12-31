@@ -67,12 +67,8 @@ export interface HostStreamProviderProps {
  * directory row's endpoint fields move while its id does not, so the live
  * `endpoint()` provider re-dials the new address on the SAME client instead of
  * the client being rebuilt-and-closed (which churns every consumer and can
- * strand an in-flight subscribe). This used to be spelled as `HostClient.bind`
- * taking its `sameHostId` path; P4.2 deleted both, and the identity key is now
- * the only thing deciding rebuild-vs-re-dial. The client is rebuilt only
- * on a genuine identity change (host swap / sign-out / user switch / a
- * same-host remote public-key rotation, R-1); a same-identity endpoint move
- * drives an immediate re-dial nudge, not a rebuild.
+ * strand an in-flight subscribe). A new dialable endpoint nudges the same
+ * client to re-dial immediately.
  *
  * The per-tab durable streams (chat / terminal) and the epic stream OWN their
  * transports via `openDurableStreamTransport`; this provider serves only the
@@ -89,11 +85,6 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // WINDOW's stream client follows whichever settings panel is open. A scoped
   // surface that needs a pinned stream has its own seam for it
   // (`useScopedStreamBinding`) and must not reach for this one.
-  //
-  // This provider used to read the SPINE, whose answers came from the active
-  // slot; P4.2 deleted the slot, so every question below ("which host", "what
-  // is its transport", "who owns it") resolves the selection layer's effective
-  // host through the same id-pinned requester any other app-wide consumer uses.
   const effectiveHostId = useEffectiveHostId();
   const appHostClient = useMemo(
     () => resolveAppWideHostClient(binding, effectiveHostId),
@@ -102,23 +93,8 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   const readiness = useReactiveHostReadiness(appHostClient);
   const transportKey = useReactiveHostTransportKey(appHostClient);
   const hostVersion = useReactiveHostVersion(appHostClient);
-  // Identity = the machine host + the signed-in user (plus, for a remote
-  // host, its public key + relay attach identity - R-1). Stable across a
-  // host restart (hostId is the device id; only the endpoint URL moves), so
-  // the effect below keeps the SAME client rather than rebuilding on every
-  // `transportKey` change. `null` until both are known - the "host
-  // communication may start" gate, equivalent to the old `readiness.isReady`.
-  // The BOUND HOST IDENTITY is the whole gate. It used to be composed with
-  // `useSurfaceReadiness("default-host")`, which made the app-wide stream
-  // client exist only while the default-host surface reported ready - and
-  // that inverted the dependency it was supposed to protect. The stream's
-  // ready boundary lets HostClient retry failed reads. Waiting for a ready
-  // surface would disable the mechanism that can restore readiness
-  // for exactly as long as readiness is broken. A host that restarts, or a
-  // compat probe that failed mid-dial, then needs a manual Retry to come
-  // back. The client is built from the identity the client is bound to; the
-  // effect below still refuses to build one without a bound host and a live
-  // request context, which is the real precondition.
+  // Require a bound host and live context. Waiting for surface readiness
+  // would block the stream whose recovery lets HostClient retry reads.
   const identityKey = useReactiveOwnerIdentityKey(appHostClient);
   // Beside the identity, not in it: a host that falls below the version floor
   // tears the client down, and rising back builds as on a first mount.
@@ -146,32 +122,15 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // initializer rather than `useRef(create())`, which would rebuild and
   // discard the closure on every render.
   //
-  // The rebuild policy now lives in the connection registry's reconnect engine
-  // (redesign P4.1) instead of a module this provider
-  // owned. The PACER is still per-owner - the streak measures "rebuilding THIS
-  // client keeps failing", and this provider keeps ONE client that retargets
-  // across hosts rather than one client per host, so a per-host pacer would
-  // split a single client's streak in half. Cross-endpoint carry-over is
-  // handled where it always was, by `markBuilt`'s identity comparison.
+  // Keep one pacer across builds. markBuilt resets the streak when
+  // the client's transport identity changes.
   const [rebuildBackoff] = useState(() =>
     processReconnectEngine().createRebuildPacer(),
   );
 
-  // Builds AND owns the client's lifecycle inside this ONE effect, rather
-  // than a `useMemo` (as this provider did before S1's session cache) - see
-  // `useHostClientFor`'s identically-shaped effect
-  // (`hooks/host/use-host-client-for.ts`) for the full "why": a discarded
-  // `useMemo` invocation (StrictMode dev double-invoke, or a discarded
-  // concurrent render in prod) used to be harmless (each built its own
-  // independent, unstarted client that GC reclaimed); under the shared
-  // `(hostId, userId)` session cache (S1) a discarded
-  // acquire instead holds a live, never-released reference on the ONE shared
-  // session, so the session's refCount would never return to zero. This
-  // effect's cleanup is guaranteed to run for exactly the committed acquire,
-  // so it supersedes both the old `useMemo` AND
-  // `useCloseWsStreamClientOnReplace` (which only protected against closing a
-  // STABLE memoized client too eagerly - moot now that the client is built
-  // and closed by this same effect).
+  // Acquire the shared session in an effect with matching cleanup. React
+  // can discard a memoized render without releasing its reference, even
+  // in production.
   useEffect(() => {
     if (viewerGeneration !== currentViewerGeneration()) return;
     if (binding === null) {
@@ -199,9 +158,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
       userId: requestContextUserId,
       // The app-wide epic stream: snapshot-shaped, replay-safe.
       proactiveWakeEligible: true,
-      // Never eager-start: this acquire is guaranteed exactly one matching
-      // release (unlike the old memo-based build), but the connect-on-first-
-      // subscribe laziness is an independent, unchanged behavior.
+      // Connect on first subscription.
       autoStart: false,
       watchHostTokens: true,
     });
@@ -238,14 +195,6 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     );
     // The client and the host it dials are published in ONE value, so no
     // consumer can observe the new host beside the old client.
-    //
-    // `target.hostId`, NOT `readiness.hostId`: the latter is this render's
-    // answer, while `target` was read from the live `HostClient` inside this
-    // effect. A host swap landing between commit and this passive effect makes
-    // those two different machines, and the client below is built from
-    // `target` — so publishing the render-time name would ship
-    // `{ client for B, hostId: A }` until a later render corrected it. The name
-    // has to come from the same read as the thing it names.
     // A lease over this client, for a consumer that outlives the binding: an
     // import or migration started on the window's own host subscribes on
     // this transport and keeps running after the window points elsewhere.
@@ -505,11 +454,7 @@ function useRedialWaitingStreamOnVersionChange(
 }
 
 /**
- * One arm, same rationale as `useReactiveHostReadiness` (redesign P4.2): a
- * transport move is a ROW change, so the registry reports it whether or not
- * anything re-points. The slot arm this used to carry alongside it is gone
- * with the slot - the registry was already delivering the same wake, which is
- * what made removing it a deletion rather than a migration.
+ * A transport move changes a registry row even if the selection stays put.
  */
 function useReactiveHostTransportKey<Registry extends VersionedRpcRegistry>(
   client: HostClient<Registry> | null,

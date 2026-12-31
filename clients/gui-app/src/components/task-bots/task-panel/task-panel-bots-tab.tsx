@@ -989,7 +989,6 @@ interface LiveBotSection extends RowSection {
   readonly blocks: ReadonlyArray<BotRowBlock>;
 }
 
-/** One of them, with its part of what the section's {@link RowSection} reads. */
 interface LiveBotBlock extends BotRowBlock, RowSection {}
 
 const NO_SECTION: ArchivedSection = {
@@ -1168,7 +1167,6 @@ function sharedSection<Key extends object, Section>(
   return section;
 }
 
-/** Where every row of a list draws: its task, its view tab and the host. */
 interface RowPlace {
   readonly epicId: string;
   readonly tabId: string;
@@ -1236,7 +1234,6 @@ function withShownThreads(
   return filtered;
 }
 
-/** What a live bot's rows are drawn from, beside the bot itself. */
 interface LiveBotInput extends RowPlace {
   readonly filtered: boolean;
   readonly workers: PanelWorkers | null;
@@ -2444,7 +2441,6 @@ function useBotMenuTrigger(
   };
 }
 
-/** Whether the person may change the bot: its owner, on a task they can edit. */
 function useMayManageBot(bot: TaskChatRow, setAside: boolean): boolean {
   const canEditTask = isEditableRole(useEpicPermissionRole());
   return bot.ownedByViewer && canEditTask && !setAside;
@@ -2502,7 +2498,6 @@ function ArchivedThreadsRow(props: {
   );
 }
 
-/** A thread row's tone: bold at full strength for an unread reply, else muted. */
 function threadToneClass(unread: boolean): string {
   return unread
     ? cn(UNREAD_NAME_CLASS, "text-foreground")
@@ -3128,7 +3123,6 @@ const THREAD_ROW_ELBOW_CLASS =
 const THREAD_FIRST_CLASS =
   "before:-top-0.75 before:h-[calc(50%+0.1875rem)] pointer-coarse:before:-top-0.75 pointer-coarse:before:h-[calc(50%+0.1875rem)]";
 
-/** A thread row's elbow, the first under its parent's or a later one. */
 function threadElbowClass(startsAtParent: boolean): string {
   return cn(THREAD_ROW_ELBOW_CLASS, startsAtParent && THREAD_FIRST_CLASS);
 }
@@ -3149,7 +3143,6 @@ const THREAD_LEVEL_SPACING = 6.75;
 const THREAD_RAIL_CLASS =
   "pointer-events-none absolute start-(--thread-rail) top-[calc(1px-1.5rem)] h-[calc(50%+1.5rem-0.5px)] pointer-coarse:top-[calc(1px-2rem)] pointer-coarse:h-[calc(50%+2rem-0.5px)] border-s-[1.5px] border-border";
 
-/** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =
   "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 

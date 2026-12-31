@@ -232,14 +232,13 @@ function buildTestChatHandle(epicId: string, chatId: string, hostId: string) {
     userId: null,
     onAuthError: null,
     onProviderAuthError: null,
-    // Required since #1815's syncing bar; this fixture never redials.
+    // This fixture never redials.
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: noopChatStreamClientFactory,
   });
 }
 
-/** Minimal valid `PendingChatAction`, matching `chat-queue-reconciler.test.ts`'s own fixture. */
 function pendingChatActionFixture(clientActionId: string): PendingChatAction {
   return {
     wireContent: null,
@@ -284,7 +283,6 @@ function pendingChatActionFixture(clientActionId: string): PendingChatAction {
   };
 }
 
-/** The `activeTurn` shape `hasActiveChatWork` reads, matching the chats' own fixture. */
 function markChatActiveTurn(handle: ChatSessionStoreHandle): void {
   handle.store.setState({
     runStatus: "running",
@@ -307,12 +305,8 @@ function markChatActiveTurn(handle: ChatSessionStoreHandle): void {
 
 // ── Chat-plane fixtures for the finer-grained `hasUnsettledChatWork` states ─
 //
-// Pins 6-9 below (transcript-record-fingerprint-memo) drive the REAL chat
-// session store through the same host-frame callbacks a live
-// `chat.subscribe` connection would deliver - `onActionAck`, `onMessageAccepted`,
-// `onRestoreStarted`/`onRestoreCompleted` - rather than poking store fields
-// directly, so each state is reached exactly as `hasUnsettledChatWork` sees it
-// reached in production.
+// Deliver host frames to the real chat store so acknowledgements, accepted
+// messages and restores reach the same states as a live subscription.
 
 const SEND_CONTENT: JsonContent = {
   type: "doc",
@@ -471,12 +465,8 @@ function lastOwnerActionFrame(
   return frame;
 }
 
-/**
- * The two ack helpers take an options object rather than a positional list.
- * `rejectLastChatAction` needs one field more than `acceptLastChatAction` and
- * tripped `max-params` at five; giving only that one a bag would leave two
- * sibling helpers with different call shapes, which reads as an accident.
- */
+// Both ack helpers use options to stay within max-params even with the
+// extra field needed for rejection.
 interface LastChatActionAck {
   readonly frames: readonly ChatOwnerFrame[];
   readonly callbacks: () => ChatStreamCallbacks;
@@ -677,11 +667,8 @@ function completeChatRestore(
 // ── Chat-plane fixtures for the P1/P2 regression pins (transcript-record-
 // fingerprint-memo) ─────────────────────────────────────────────────────────
 //
-// These drive `pruneAcceptedActions`, `acceptedActionIsUnsettled` and the
-// queue reconciler's own queueCancel retirement through the same real host
-// frames as pins 6-9 above - a live `queueChanged`, a reconnect `snapshot`
-// with a caller-chosen queue, and the real `pauseQueue`/`queueCancel`/
-// `restoreCheckpoint` action creators - never a `setState` poke.
+// Exercise pruning and queue cancellation through live queue changes,
+// reconnect snapshots and real action creators.
 
 /**
  * Like {@link emitOwnerChatSnapshot}, but lets the caller choose the
@@ -811,7 +798,6 @@ function emitOwnerWindowedChatSnapshot(
   });
 }
 
-/** A live `queueChanged` frame carrying an arbitrary authoritative queue. */
 function emitChatQueueChanged(
   callbacks: () => ChatStreamCallbacks,
   epicId: string,
@@ -851,7 +837,6 @@ function queuedPromptItemFixture(
   };
 }
 
-/** The same row, held - what the host's `pauseQueue` turns it into. */
 function pausedPromptItemFixture(
   queueItemId: string,
   messageId: string,
@@ -1097,13 +1082,9 @@ describe("epic-parking - eligibility (C1, prune's own gates)", () => {
 
 // ── B1: the retention-pool / warm-session key ───────────────────────────────
 //
-// The fix's whole reason to exist: a tab pushed out of the retention pool
-// (`TopLevelTabHost`'s `retainedTopLevelSurfaces` cap) is hidden by
-// definition, and its provider's `releaseMounted` drops demand to zero while
-// its session stays WARM with `epic.subscribe` still open. The old
-// mounted-surface key had no entry for that population at all. These pins
-// build that exact shape - `acquireMounted` then `releaseMounted`, with the
-// canvas tab left open throughout - and prove the OPEN-TAB key reaches it.
+// Evicting a tab from the retention pool can drop mounted demand to zero
+// while epic.subscribe stays warm. Leave the canvas tab open through
+// acquireMounted and releaseMounted so the open-tab check must reach it.
 
 function chatRef(instanceId: string): EpicNodeRef {
   return {
@@ -1236,7 +1217,6 @@ describe("epic-parking - B1: retention-pool / warm-session key", () => {
     vi.advanceTimersByTime(PARK_HIDDEN_EPIC_AFTER_MS);
 
     expect(isEpicParked(EPIC)).toBe(true);
-    // The session is released: disposed, and gone from the registry.
     expect(epicHandle.disposed).toBe(true);
     expect(__getOpenEpicRegistryForTests().get(EPIC)).toBeNull();
     // The chat lease is gone - `chat-session-registry.ts`'s module-scope
@@ -1442,7 +1422,6 @@ describe("epic-parking - B2: cross-window visibility", () => {
     await vi.advanceTimersByTimeAsync(0);
     openEpicTab(TAB, EPIC);
     try {
-      // A foreign window (not "window-a") reports this epic visible.
       emit([{ windowId: "window-b", epicIds: [EPIC] }]);
       await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
       expect(isEpicParked(EPIC)).toBe(false);
@@ -1475,12 +1454,8 @@ describe("epic-parking - B2: cross-window visibility", () => {
     }
   });
 
-  // The OUTBOUND leg. Everything else in this describe drives the channel's
-  // inbound half, so cutting `subscribeEpicSurfaceVisibility(report)` out of
-  // `installCrossWindowEpicVisibility` reddened nothing - and that cut is
-  // exactly what makes every OTHER window blind to this one, which is the
-  // failure the channel exists to prevent. Nobody can pin it from the far
-  // side, because there is only one renderer in a test.
+  // This fixture has one renderer. Check outbound reports directly because
+  // incoming events cannot prove that other windows see local changes.
   it("pushes this window's own roll-up at install and on every local visibility edge", async () => {
     const EPIC_A = "epic-cross-window-report-a";
     const EPIC_B = "epic-cross-window-report-b";
@@ -1596,8 +1571,6 @@ describe("epic-parking - B2: cross-window visibility", () => {
       resolveSnapshot([{ windowId: "window-b", epicIds: [EPIC] }]);
       await vi.advanceTimersByTimeAsync(0);
 
-      // The live answer must win: the epic is not visible anywhere, so it
-      // still parks on schedule.
       await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
       expect(isEpicParked(EPIC)).toBe(true);
     } finally {
@@ -1610,15 +1583,9 @@ describe("epic-parking - B2: cross-window visibility", () => {
 // ── transcript-record-fingerprint-memo Fix 2: window (document) visibility
 // joins the parking signal ───────────────────────────────────────────────────
 //
-// `isEpicVisibleAnywhere` (`lib/epics/epic-parking.ts`) now reads
-// `isDocumentVisible() && isEpicSurfaceVisible(epicId)` for THIS window's arm,
-// ORed with the cross-window arm unchanged. Before this, a minimized window or
-// a backgrounded browser tab left its front pane reporting itself visible
-// forever - `activity.visible` is pane PLACEMENT and cannot see the window -
-// so the park clock never started. These pins drive the real
-// `document.visibilityState` + a real `visibilitychange` dispatch
-// (`lib/dom/document-visibility.ts` is not mocked), exactly the path
-// production takes.
+// Pane placement alone cannot detect a hidden window or background tab.
+// Exercise document.visibilityState and visibilitychange without mocking
+// the visibility module. Other windows keep their own visibility claims.
 
 function setDocumentVisibilityState(state: "visible" | "hidden"): void {
   Object.defineProperty(document, "visibilityState", {
@@ -1712,10 +1679,6 @@ describe("epic-parking - document hidden but the epic is visible in another wind
     setDocumentVisibilityState("visible");
   });
 
-  // The failure message states the regression by name: `isEpicVisibleAnywhere`
-  // ORs the cross-window arm with `isDocumentVisible() && isEpicSurfaceVisible`
-  // rather than gating the whole expression on this window's document, exactly
-  // so a hidden window cannot un-surface an epic a SECOND window is showing.
   it("does not park an epic another window is showing, even though this window's document is hidden (folding documentVisible across the whole OR would park a still-visible-elsewhere epic)", async () => {
     const EPIC = "epic-doc-hidden-visible-elsewhere";
     const TAB = "tab-doc-hidden-visible-elsewhere";
@@ -1727,8 +1690,6 @@ describe("epic-parking - document hidden but the epic is visible in another wind
     await vi.advanceTimersByTimeAsync(0);
     openEpicTab(TAB, EPIC);
     try {
-      // A foreign window reports this epic visible, while THIS window's own
-      // document is hidden and it has placed no pane of its own.
       emit([{ windowId: "window-b", epicIds: [EPIC] }]);
       await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
       expect(isEpicParked(EPIC)).toBe(false);
@@ -1742,15 +1703,9 @@ describe("epic-parking - document hidden but the epic is visible in another wind
 // ── canPark/park now consult the chat plane, and a
 // missing OpenEpicSessionRegistry entry no longer short-circuits to "yes" ──
 //
-// Before this fix, `canPark` read only the epic store (`holdsNothingToLose`)
-// and the agent-activity plane (`epicIsBusy`); `park`/`canPark` both answered
-// `true` the instant an epic had no live open-epic session, skipping every
-// gate. Parking then force-disposes every chat under the epic through
-// `ChatSessionRegistry.disposeForEpic`, so either gap destroyed a chat
-// holding unacknowledged work. These pins drive the REAL production wiring
-// (`setEpicChatWorkProbe` / `unsettledWorkForEpic`, installed at import time
-// by `lib/registries/chat-session-registry.ts`, which this file already
-// imports for `__getChatSessionRegistryForTests`), not a fake probe.
+// Parking disposes every chat, so check for unacknowledged work even
+// without an open-epic session. Importing the chat registry installs the
+// real unsettled-work probe.
 describe("epic-parking - chat plane gating & missing-entry safeguard (Codex review pins 1-4)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1921,7 +1876,6 @@ describe("epic-parking - chat plane gating & missing-entry safeguard (Codex revi
 
     openEpicTab(TAB, EPIC);
     try {
-      // Sanity: genuinely no open-epic session for this epic.
       expect(__getOpenEpicRegistryForTests().get(EPIC)).toBeNull();
 
       setEpicSurfaceVisibility(EPIC, "view-pin3a", false);
@@ -1982,8 +1936,8 @@ describe("epic-parking - chat plane gating & missing-entry safeguard (Codex revi
   // would ever announce the plane reopening. Failing closed while the plane is
   // blind is deliberate; staying deferred forever afterwards is the bug.
   //
-  // Falsified by cutting `subscribeAgentActivity(...)` in `epic-parking.ts`:
-  // before this pin existed that cut reddened NOTHING across 538 tests.
+  // When the activity store can answer again, subscribeAgentActivity must
+  // trigger a retry even without a visibility change.
   it("retries a park deferred by a blind activity plane once the plane answers again, with no visibility edge and no timer (pin 3d)", () => {
     __resetAgentActivityStoreForTests();
     const EPIC = "epic-park-plane-recovers-pin3d";
@@ -2096,10 +2050,7 @@ describe("epic-parking - chat plane gating & missing-entry safeguard (Codex revi
 // silent for an epic with no session entry - exactly the population whose
 // park was refused for CHAT work. `retryDeferredEpicParks`, wired from
 // `lib/registries/chat-session-registry.ts`'s `registry.subscribe(() => ...)`,
-// is the only thing that ever re-attempts that park. Falsify by cutting that
-// one wiring line; predicted result: this test reddens, because nothing then
-// calls `retryDeferredEpicParks` when the chat plane changes and the epic
-// stays parked=false forever.
+// must retry when chat work settles even without a visibility change.
 describe("epic-parking - retryDeferredEpicParks wiring (Codex review pin 5)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -2170,10 +2121,8 @@ describe("epic-parking - retryDeferredEpicParks wiring (Codex review pin 5)", ()
 // ── transcript-record-fingerprint-memo: `hasUnsettledChatWork` reads an
 // ACKNOWLEDGEMENT as a SETTLEMENT ──────────────────────────────────────────
 //
-// Before this fix, `hasUnsettledChatWork` fell straight through to
-// `pendingActions`, which empties the moment the host says it RECEIVED a
-// frame - the start of the interesting part for a send, not the end. Three
-// states were live but invisible to it:
+// A host acknowledgement can empty pendingActions before work settles.
+// These three states must block parking until the work settles.
 //
 //   1. `failedSendRestoration !== null` - a rejected send's prompt, the only
 //      copy until a driver writes it into the composer draft store.
@@ -2181,16 +2130,6 @@ describe("epic-parking - retryDeferredEpicParks wiring (Codex review pin 5)", ()
 //      === false`, its restore content still only local.
 //   3. an unfinished checkpoint restore - `restore.kind === "in-flight" |
 //      "progressing"`.
-//
-// Each pin below asserts the CORRECT contract - work of this shape blocks a
-// park, and settling it (never merely acknowledging it) lifts the block -
-// never the defect it replaced. Falsifying by reverting
-// `hasUnsettledChatWork` to the pre-fix two-line body (`hasActiveChatWork` +
-// a bare `pendingActions` length check) should redden every POSITIVE arm
-// (6a, 7a, 8a) - none of the three states touches `pendingActions`, so the
-// old predicate reads all of them as settled - while every NEGATIVE arm (6b,
-// 7b, 8b) stays green, since the old predicate already allowed parking once
-// `pendingActions` was empty.
 describe("epic-parking - fine-grained chat settlement states (pins 6-9)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -2571,15 +2510,8 @@ describe("epic-parking - fine-grained chat settlement states (pins 6-9)", () => 
   // `restoreCompleted` frame. `completed` persists in the slot for toast/dialog
   // consumers, so it must read as finished, not merely "an entry exists".
   //
-  // Extended (transcript-record-fingerprint-memo, P2): the original version of
-  // this pin only drove `restoreStarted`/`restoreCompleted` frames - it never
-  // dispatched a real `restoreCheckpoint` action, so it never had the
-  // ACCEPTED record `acceptedActionIsUnsettled`'s `restoreCheckpoint` arm is
-  // about. Now it does: the action is dispatched and ACKed first (an accepted
-  // record with `confirmedByHost: false` forever, since that field is a
-  // send-only fact), which must hold the park on its own before the restore
-  // even starts, and the record is still retained - not pruned away - when
-  // completion finally parks despite it.
+  // An accepted restore blocks parking before it starts. confirmedByHost
+  // tracks sends only. Completion retires the accepted restore record.
   it("parks once the checkpoint restore completes (pin 8b)", () => {
     const EPIC = "epic-park-chat-restore-completed-pin8b";
     const TAB = "tab-park-chat-restore-completed-pin8b";
@@ -3125,8 +3057,7 @@ describe("epic-parking - fine-grained chat settlement states (pins 6-9)", () => 
       vi.advanceTimersByTime(PARK_HIDDEN_EPIC_AFTER_MS);
       expect(isEpicParked(EPIC)).toBe(false);
 
-      // The transport drops and comes back while the host is still restoring:
-      // the snapshot carries the durable START but no outcome yet.
+      // The reconnect snapshot has an empty queue and no restore events.
       chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
       emitOwnerChatSnapshotWithQueue({
         callbacks: chat.callbacks,

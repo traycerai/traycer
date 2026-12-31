@@ -1678,7 +1678,6 @@ function useWindowClosing(input: {
   };
 }
 
-/** The window's tab. */
 function useWindowTab(
   initialTab: string | null,
   opening: () => "profile" | "channels" | null,
@@ -2464,7 +2463,6 @@ function DescriptionField(props: {
   );
 }
 
-/** The length from which the description field shows its count. */
 const DESCRIPTION_COUNT_FROM = 400;
 
 /** What the last write did not land, on the tab it was made on. */
@@ -2532,7 +2530,6 @@ function closeSettingsOf(
   if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
-/** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 const DESCRIPTION_FIELD = "Description";

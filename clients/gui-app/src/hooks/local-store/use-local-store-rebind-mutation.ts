@@ -31,20 +31,8 @@ export type LocalStoreRebindMutationResult = UseMutationResult<
 /**
  * The GUI repair route for a fail-closed local store refusal.
  *
- * Takes the host to repair as an ARGUMENT rather than reading one. It used to
- * read `useEpicSessionHostId()`, which was right while the only caller was
- * `SnapshotErrorBanner` - `LOCAL_STORE_UNAVAILABLE` is a snapshot-load failure,
- * so that banner renders in place of the whole `TileCanvas` body, no tile
- * renderer and therefore no `<TabHostProvider>` mounts underneath it, and
- * reading `useTabHostClient()` there reached the throwing `useTabHostId()` and
- * crashed the one screen whose entire job is to offer the recovery.
- *
- * The session host stops being the answer the moment a caller has no session.
- * A refused CREATE is exactly that case - the create is what failed, so there
- * is nothing to be inside - and `use(EpicSessionContext)` returns `null` there.
- * That resolved no directory entry, so a null client, so an INERT mutation: a
- * Repair button that spins and does nothing, which is worse than no button.
- *
+ * The snapshot error banner has no tab provider, and a refused create
+ * has no session. Reading those contexts can throw or leave Repair inert.
  * So the host travels from whoever knows which machine refused. The banner
  * passes its session host; a create-refusal surface passes the PLACEMENT host
  * the create was dispatched on, which is the store that refused and not
@@ -91,14 +79,8 @@ export function useLocalStoreRebindMutation(
         // But the reason it is already healthy is that a rebind happened: an
         // earlier fence retry, or another window, which invalidated only its
         // OWN `QueryClient`. This window's caches were filled by the abandoned
-        // store and nothing has told it so. Skipping invalidation here left
-        // History's infinite-lived first page, its retained tails, task
-        // contexts and notification indicators answering from that store while
-        // the panel reported the repair as done.
-        //
-        // `refused` stays the only successful arm that skips: nothing was
-        // rebound, by this window or any other, so the caches in hand are as
-        // good (or bad) as they were before the click.
+        // store and can still show its history, task contexts and indicators.
+        // Only `refused` skips invalidation because no rebind took place.
         if (response.status === "refused") return;
         // The "Show more" tails live OUTSIDE TanStack Query, in the pages
         // store, and `useCloudEpicTasksQuery` keeps concatenating them with

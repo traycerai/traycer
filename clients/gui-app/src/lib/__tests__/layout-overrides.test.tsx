@@ -98,7 +98,6 @@ describe("layout override seam", () => {
         under({ values: { mic: { shown: "hidden" } } }),
       ),
     ).toBe(false);
-    // The store is untouched: an override is a drawing, never a write.
     expect(useLayoutStore.getState().overrides.mic).toBeUndefined();
   });
 
@@ -173,10 +172,8 @@ describe("layout override seam", () => {
   });
 
   it("merges the arrangement field by field", () => {
-    // One field per read, because that is the only way the seam is read now:
-    // a whole-arrangement hook made every consumer of one edge rerender on any
-    // other field's write. Nesting still merges, and a field
-    // nobody overrode still comes through by identity from the store.
+    // Subscribe per field so unrelated store writes don't trigger renders.
+    // Merge nested overrides and preserve untouched store values by identity.
     const nested = (children: ReactNode): ReactNode => (
       <LayoutOverrideProvider value={{ arrangement: { minimapSide: "left" } }}>
         <LayoutOverrideProvider
@@ -219,8 +216,6 @@ describe("layout override seam", () => {
 
       expect(renders).toBe(before);
 
-      // …and it still rerenders for its OWN region, or the hook would be
-      // useless.
       act(() => {
         useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" });
       });
@@ -292,7 +287,6 @@ describe("layout override seam", () => {
 
       expect(result.className).toBe("[--md-block-measure:none]");
       expect(result.maxWidth).toBe("min(1024px, calc(100vw - 24px))");
-      // The store is untouched: an override is a drawing, never a write.
       expect(useLayoutStore.getState().arrangement.readingWidth).toBe(
         "comfortable",
       );

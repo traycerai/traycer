@@ -513,11 +513,7 @@ describe("cloud-draft-image-recovery - transfer lifetime (F2)", () => {
     expect(requestedHashes).toHaveLength(4);
     expect(maxInFlight).toBe(4);
 
-    // Cross the caller's own 10s bound. Under the old design this was also
-    // the bound on the TRANSFER, so the flight would have been abandoned
-    // here and a fifth/sixth request dispatched while the first four were
-    // still (deliberately) held open. Under the fix, nothing changes: the
-    // eager pass never asked for a bounded view in the first place.
+    // The eager pass keeps all four slots occupied across caller timeouts.
     await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS + 1);
     expect(requestedHashes).toHaveLength(4);
     expect(maxInFlight).toBe(4);
@@ -570,9 +566,7 @@ describe("cloud-draft-image-recovery - transfer lifetime (F2)", () => {
     await flushFakeTimers(5);
     expect(calls).toHaveLength(1);
 
-    // Cross the caller's bound while the reply is still withheld. Under the
-    // pre-fix design this deleted `inFlightByHash` outright, so the reply
-    // arriving afterward would have nowhere to verify or store into.
+    // A caller timeout must leave the transfer alive to store the late reply.
     await vi.advanceTimersByTimeAsync(CALLER_READ_TIMEOUT_MS + 1);
     await expect(callerPromise).resolves.toBeNull();
 

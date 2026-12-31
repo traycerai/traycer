@@ -1741,9 +1741,8 @@ describe("an environment-owned `own` row, through the record table", () => {
     signedInAs("synthetic-editor");
     const list18 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_8);
     const list19 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_9);
-    // These literals are the exact captured listAt(8) and listAt(9) answers
-    // from the real pool producer, parsed through the shared 1.8/1.9 wire
-    // response schema (both minors use the same row shape).
+    // The real pool producer supplied the listAt(8) and listAt(9) rows.
+    // The adapter adds ownerEpoch 0 and parses each in a 1.13 snapshot.
     const handle = newSession();
     try {
       const store = handle.store;

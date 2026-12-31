@@ -74,13 +74,7 @@ const resolveSessionHostClient = vi.hoisted(
  * THIS is the seam the whole file pins: the transport is opened by the fake
  * itself (counted here), never by a stream client.
  *
- * The fake was hand-rolled here, and the sibling `epic-session-provider.test.tsx`
- * had a stub that THREW instead - safe only because every one of its tests
- * overrode the stream factory and the provider short-circuited before the opener
- * ran. That override is gone, so every provider suite needs an opener that
- * ANSWERS, and they share this one rather than growing six copies of it. The
- * adapter-verdict reasoning that used to sit on `getMethodSupport` here moved
- * with it, to the member it describes.
+ * Provider suites share a working opener because each session needs one.
  */
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
@@ -409,16 +403,8 @@ describe("<EpicSessionProvider /> transport ownership", () => {
     expect(secondRecord.closeCount).toBe(1);
   });
 
-  // RETIRED AND REPLACED: this used to be "opens NOTHING when the stream
-  // factory is overridden for tests". Its subject no longer exists - the
-  // stream-factory override was deleted, because a factory built on MAIN
-  // cannot cross `postMessage` to a runtime living in the worker, and the
-  // provider branch serving it could only ever reach a throw.
-  //
-  // What replaces it is the property the deletion makes universal, and it is
-  // the stronger claim: there is no longer ANY path that opens a session
-  // without a transport, so "exactly one per session" holds unconditionally
-  // rather than "one, unless a test said otherwise".
+  // A factory built on the main thread cannot cross postMessage to the
+  // worker runtime.
   it("opens exactly one transport per session, with no opt-out path", async () => {
     const { handle } = await mountSession(
       "epic-transport-test",

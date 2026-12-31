@@ -857,11 +857,8 @@ describe("HostCompatibilityProvider startup consumers", () => {
         .gcTime,
     ).toBe(Infinity);
 
-    // Switch to B: post-slot, an in-app host switch is the app-wide POINTER
-    // moving (redesign P4.2 deleted `HostClient.bind` and the active slot it
-    // mutated), so it is simulated the same way the real selection-authority
-    // bridge would land it - by writing a fresh kernel snapshot into the
-    // store `useHostClient()` derives from.
+    // Simulate the selection bridge switching to B by updating the kernel
+    // snapshot that useHostClient() reads.
     act(() => {
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
@@ -906,15 +903,8 @@ describe("HostCompatibilityProvider startup consumers", () => {
    * host's `host.status` probe entry on a re-point, and the held verdict
    * keeps rendering while that refetch is in flight.
    *
-   * WHY THE EXISTING `verdict for A survives bind A→B→A` CASE ABOVE CANNOT BE
-   * REUSED FOR THIS - measured, not assumed. Mutating the production hook's
-   * `invalidateQueries` call to `resetQueries` left that case green, twice
-   * (once immediately, once re-run after a 2s gap to rule out a same-second
-   * transform-cache staleness false survival). The reason: its mock
-   * `host.status` handler resolves inside the same `act()` flush the pointer
-   * move runs in, so any refetch it triggers completes before a post-`act`
-   * assertion can ever observe an intermediate state - `reset` and
-   * `invalidate` are indistinguishable once the settle already happened. This
+   * A refetch that settles in the same act() as the switch hides the
+   * difference between reset and invalidation. This
    * case makes the incoming host's SECOND refetch (the B→A leg, where A
    * already holds a verdict from its opening probe) resolve on a promise the
    * test controls, so "compatible, no checking, while pending" is asserted

@@ -62,7 +62,6 @@ const PRESS_FAILED = {
   "test-failed": "Test failed",
 } as const;
 
-/** What a failed press says, with the reason where nothing answered. */
 export function webhookFailure(words: string, offline: boolean): string {
   return offline ? `${words} · no connection` : words;
 }
@@ -107,7 +106,7 @@ interface WebhookStatusFacts {
   readonly computer: string | null;
 }
 
-/** The one line a webhook says about itself: the first that applies. */
+/** The first applicable status wins. */
 export function webhookStatus(
   webhook: ConnectorWebhook,
   facts: WebhookStatusFacts,

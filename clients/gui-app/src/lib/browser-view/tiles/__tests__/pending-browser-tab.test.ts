@@ -181,7 +181,6 @@ describe("preparePendingBrowserTile", () => {
     useEpicCanvasStore.getState().openTileInTab(TAB_A, node);
     observe();
 
-    // A second epic surface mounted alongside it.
     useEpicCanvasStore.getState().openTileInTab(
       TAB_B,
       makeBrowserSessionTileRef({
@@ -211,8 +210,7 @@ describe("preparePendingBrowserTile", () => {
       sessionsValue(openTab),
       "about:blank",
     );
-    // Never placed into the canvas - the tile the request is bound to does
-    // not exist, exactly what a failed placement looks like to `observe()`.
+    // Simulate failed placement by leaving the requested tile off the canvas.
 
     expect(observe()).toBe(false);
 

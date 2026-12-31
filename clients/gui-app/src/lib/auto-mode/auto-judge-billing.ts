@@ -55,9 +55,7 @@ const TRAYCER_JUDGE_HARNESS_ID = "traycer";
  * Named separately from {@link AutoJudgeBilling} because {@link
  * autoJudgeBillingFor} can only ever produce these two - it reads a harness id
  * and nothing else - while the RUN-level union below adds two kinds that depend
- * on facts that function never sees. Callers narrowing on "not traycer, so it
- * has a label" are correct against this type and were silently broken by each
- * widening of the union; saying so here is what keeps them correct.
+ * on facts that function never sees.
  */
 export type AutoJudgeSelectionBilling =
   | { readonly kind: "traycer" }
@@ -313,9 +311,6 @@ export function autoJudgeBillingFor(
  * classifier bypasses Traycer's judge and the account policy entirely
  * (`isProviderJudgedExecution` on the host reads the provider's `autoJudge`
  * alone), so the host-wide selection describes a call that will not be made.
- * Deriving the composer's disclosure from that selection alone is how the Auto
- * row came to promise Traycer credits - or another vendor's account - for a
- * command the provider was about to review for free.
  *
  * Takes the decided boolean rather than the provider row, so the precedence
  * rule is one branch here and the LOOKUP is
@@ -351,21 +346,13 @@ export function autoJudgeBillingForRun(input: {
    * `profileId` against `providers.list` (`judgeProfileUnavailable`), and the
    * model slug against that harness's own catalog (`judgeModelUnavailable`).
    *
-   * ONE channel rather than a flag per cause, because the user-visible answer
-   * is identical for every cause - a second arm would be a second way to say
-   * one thing. It arrives here and is folded in once, where the precedence
-   * already lives.
+   * Both causes produce the same disclosure, so one flag covers them.
    */
   readonly judgeRecordUnrunnable: boolean;
 }): AutoJudgeBilling | null {
   const { runHarnessId, isProviderNative, target, judgeRecordUnrunnable } =
     input;
-  // Precedence, and the order is the whole content of this function.
-  //
-  // Provider-native FIRST: that provider's classifier decides inside the agent
-  // and Traycer's judge is bypassed, so a blocker on Traycer's judge describes
-  // a call that was not going to happen either way. Reporting "blocked" there
-  // would tell a user nothing reviews their commands when something does.
+  // Provider-native review bypasses Traycer's judge and its blockers.
   if (isProviderNative && runHarnessId !== null) {
     return {
       kind: "provider-native",
@@ -377,10 +364,6 @@ export function autoJudgeBillingForRun(input: {
   // readable and still name a harness - which is exactly why it must not be
   // billed: every command escalates to the human and no pocket is touched.
   if (target.kind === "none") return BLOCKED_BILLING;
-  // Then the client-side equivalent, AFTER the provider-native arm for exactly
-  // the same reason the host's blocker is: a provider running its own
-  // classifier does not consult Traycer's stored judge, so a vanished profile
-  // on that record describes a call that was never going to happen.
   if (judgeRecordUnrunnable) return BLOCKED_BILLING;
   if (target.kind === "unknown") return null;
   const modelLabel = input.judgeModelLabel ?? target.modelSlug;
@@ -481,8 +464,7 @@ export function autoJudgeEffortLabel(input: {
  * predates `providers.list@9.1` - read as `false`, which is the same direction
  * `providerAutoJudgeFor` takes and for the same reason: telling a user their
  * commands are reviewed by a classifier that is not in the loop is the worse
- * error. It means the disclosure is briefly the pre-fold one on a cold cache,
- * which is what it said before this existed.
+ * error. On a cold cache the disclosure can briefly omit the preference.
  */
 export function providerRunsItsOwnJudge(input: {
   readonly harnessId: GuiHarnessId | null;
@@ -500,11 +482,6 @@ export function providerRunsItsOwnJudge(input: {
   // the capability - the override survives a host downgrade, a provider losing
   // the feature, or a build that never had it - and the host resolves the pair,
   // falling back to its own judge when the capability is gone.
-  //
-  // Trusting the override alone also made this disagree with our OWN Settings
-  // surface: `ProviderAutoJudgeSection` renders the switch only for a row with
-  // `nativeAutoJudge`, so such a provider shows the read-only "Traycer's judge"
-  // line there while the composer claimed its classifier reviews for free.
   // Absent capability reads `false`, matching every other unknown on this path.
   if (!harnessHasNativeAutoJudge(harnessId, harnesses)) return false;
   const providerId = guiHarnessIdToProviderId(harnessId);
@@ -519,13 +496,9 @@ export function providerRunsItsOwnJudge(input: {
 /**
  * Whether this harness currently has a classifier of its own to delegate to.
  *
- * Extracted from {@link providerRunsItsOwnJudge} rather than restated, because
- * a second caller now needs the SAME question for a different purpose: it is
- * the condition under which the stored preference matters at all, and therefore
- * the condition under which a `providers.list` line too old to report that
- * preference makes the answer UNKNOWN rather than `false`. Two copies of it
- * would let the disclosure and its own unknown-check disagree about which
- * harnesses they are talking about.
+ * Only a capable harness needs the preference. If an older providers.list
+ * omits it, the result for that harness is unknown. Share the capability
+ * check so the disclosure and the unknown check agree.
  */
 export function harnessHasNativeAutoJudge(
   harnessId: GuiHarnessId | null,

@@ -74,7 +74,6 @@ describe("appHostCredentialMintFlow single-flight policy", () => {
     resolveRunner(provisionedOutcome());
 
     const results = await Promise.all([a, b, c]);
-    // Single delivery: exactly one joiner receives the credential.
     expect(results.filter((r) => r.kind === "provisioned")).toHaveLength(1);
     // Joiners now get `pending-elsewhere`: a credential WAS minted for this
     // host, so nothing they asked for failed and they must not spend their one
@@ -118,11 +117,8 @@ describe("appHostCredentialMintFlow single-flight policy", () => {
   });
 
   it("tells a joiner that did not win what is LEFT of the winner's claim", async () => {
-    // The THIRD `pending-elsewhere` producer - the per-caller claim gate,
-    // distinct from the stale-ask branch and the ladder. The tests above
-    // exercise it but only count `kind`, so a regression returning 0 (spin
-    // before delivery could land) or the full TTL (idle a host through a
-    // claim already partly spent) passed all of them.
+    // At the per-caller claim gate a zero wait risks spinning before delivery,
+    // while a full TTL ignores time already spent waiting.
     //
     // The wait matters most exactly here: if the winner closes before
     // delivering, the transport drops the credential and nothing else wakes
@@ -248,7 +244,7 @@ describe("appHostCredentialMintFlow single-flight policy", () => {
   });
 
   it("does not memoize a settled outcome — a later call for the same host re-invokes the runner", async () => {
-    // Provisioning is no longer step-up gated and there is no decline memo:
+    // Without a decline memo or step-up gate,
     // an attempt that already settled must not stop a later transport from
     // trying again (e.g. a transient network error on first connect should
     // not strand a host on the client lease for the rest of the app run).
@@ -358,10 +354,8 @@ describe("appHostCredentialMintFlow adoption claim", () => {
   });
 
   it("allows the next mint once the claim's TTL has passed", async () => {
-    // The claim must not become a latch. This used to be driven by an `active`
-    // report; that release is gone (see `noteHostCredentialState`) because the
-    // report carries nothing to correlate it with, so the TTL is now the only
-    // thing that ends a claim.
+    // Within a generation, expiry ends the claim. An active report cannot
+    // identify the credential it acknowledges.
     const runner = vi.fn(() => Promise.resolve(provisionedOutcome()));
     setHostCredentialMintRunner(runner);
     const realNow = Date.now;
@@ -502,14 +496,8 @@ describe("appHostCredentialMintFlow adoption claim", () => {
     // The half of the stale-`active` problem that IS closable here: a claim is
     // only ever honoured for the generation it was taken under, so nothing
     // from a previous account can block the current one's mint.
-    //
-    // The other half is NOT fixed and cannot be from this module -
-    // `onHostCredentialState(hostId, state)` carries no provenance, so a
-    // delayed `active` produced before a burn/account-switch is
-    // indistinguishable from a fresh one and will still release a current
-    // claim. Closing that needs the report to carry which credential it is
-    // about, across the shared-transport boundary. Recorded here rather than
-    // asserted away.
+    // An active report can arrive late across transports and carries no
+    // credential identity, so it cannot safely release a current claim.
     const runner = vi.fn(() => Promise.resolve(provisionedOutcome()));
     setHostCredentialMintRunner(runner);
 
@@ -607,13 +595,10 @@ describe("appHostCredentialMintFlow mint escalation ladder", () => {
       const hostId = "host-ladder";
       vi.setSystemTime(0);
 
-      // 1st mint: completedMints becomes 1, and the ladder demands nothing
-      // extra for the very next attempt (`completedMints <= 1 -> 0` wait).
+      // After one mint the ladder adds no wait beyond the 60s adoption claim.
       await appHostCredentialMintFlow({ hostId, reason: "missing" });
       expect(runner).toHaveBeenCalledTimes(1);
 
-      // Past the 60s adoption claim, and the ladder still imposes no extra
-      // wait of its own - straight through to the runner.
       vi.setSystemTime(60_001);
       await appHostCredentialMintFlow({ hostId, reason: "missing" });
       expect(runner).toHaveBeenCalledTimes(2);
@@ -658,14 +643,8 @@ describe("appHostCredentialMintFlow mint escalation ladder", () => {
   });
 
   it("a ~3-minute flap cadence still climbs every reachable rung rather than resetting", async () => {
-    // Contrast with the OLD design: a threshold that scaled with the current
-    // wait (`max(wait, 60s) * 2`) could be out-waited by a sufficiently slow
-    // flap, silently resetting completedMints back to zero on every cycle and
-    // pinning the ladder at rung one forever. The fixed 30-minute decay
-    // window cannot be farmed the same way by a cadence this fast - none of
-    // these gaps (at most 4 minutes) come anywhere near 30 minutes, so no
-    // decay fires and every completed mint climbs the ladder exactly on
-    // schedule.
+    // Scaling decay with the wait lets slow flaps reset the ladder at rung one.
+    // Even the longest gap (480,001 ms) stays inside the 30-minute window.
     const runner = vi.fn(() => Promise.resolve(provisionedOutcome()));
     setHostCredentialMintRunner(runner);
     vi.useFakeTimers();
@@ -689,8 +668,6 @@ describe("appHostCredentialMintFlow mint escalation ladder", () => {
         calls += 1;
         expect(runner).toHaveBeenCalledTimes(calls);
       }
-      // completedMints is now 5, having climbed every rung without ever
-      // being reset back to 1 by the interim gaps.
     } finally {
       vi.useRealTimers();
     }
@@ -793,15 +770,12 @@ describe("appHostCredentialMintFlow mint escalation ladder", () => {
       vi.setSystemTime(60_001);
       await appHostCredentialMintFlow({ hostId, reason: "missing" });
       expect(runner).toHaveBeenCalledTimes(2);
-      // completedMints is now 2: an un-reset ladder would demand a further
-      // 120s (on top of the 60s adoption claim) before the next mint.
+      // After two mints the 120s wait overlaps the 60s adoption claim.
 
       resetHostCredentialProvisioning();
       setHostCredentialMintRunner(runner);
 
-      // Barely past the 60s adoption claim the reset mint itself set - if the
-      // ladder had survived the reset this would still be well short of its
-      // 120s wait and resolve `pending-elsewhere` with no runner call.
+      // Reset must clear both waits. Only 1 ms has passed since the mint.
       vi.setSystemTime(60_001 + 1);
       await appHostCredentialMintFlow({ hostId, reason: "missing" });
       expect(runner).toHaveBeenCalledTimes(3);

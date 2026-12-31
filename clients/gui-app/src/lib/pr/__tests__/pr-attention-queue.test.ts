@@ -422,8 +422,6 @@ describe("queue hero copy", () => {
 
 describe("stripInlineMarkdown", () => {
   it("removes the emphasis markers CodeRabbit wraps its headline in", () => {
-    // The queue draws this line as plain text, so the markdown arrived intact
-    // and rendered as literal asterisks around the only sentence on the card.
     expect(stripInlineMarkdown("**Actionable comments posted: 1**")).toBe(
       "Actionable comments posted: 1",
     );
@@ -448,7 +446,6 @@ describe("stripInlineMarkdown", () => {
     expect(stripInlineMarkdown("The cap is not enforced offline.")).toBe(
       "The cap is not enforced offline.",
     );
-    // An underscore inside an identifier is not emphasis.
     expect(stripInlineMarkdown("check build_prod before merging")).toBe(
       "check build_prod before merging",
     );
@@ -484,8 +481,7 @@ describe("prAttentionRowText", () => {
   });
 
   it("leads a review with what it SAID, and attributes it underneath", () => {
-    // The two kinds put different things in `title`: for a review it is the
-    // reviewer, so rendering both alike put a login where the work should be.
+    // A review's title holds the reviewer's login.
     expect(
       prAttentionRowText({
         ...base,

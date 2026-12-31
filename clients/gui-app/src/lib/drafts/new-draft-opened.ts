@@ -13,7 +13,6 @@ let listener: NewDraftOpenedListener | null = null;
 
 const unheard: string[] = [];
 
-/** Report that a window just opened onto new draft `draftId`. */
 export function noteNewDraftOpened(draftId: string): void {
   if (listener === null) {
     unheard.push(draftId);

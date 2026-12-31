@@ -1,12 +1,7 @@
 /**
- * An IndexedDB failure escaped the draft resolver
- * BEFORE the host fallback ran. `readLocalDraftImageBytes` catches the first
- * `getImageBytes` rejection correctly, but `readDraftBlobs` (inside the host
- * leg) repeats that same local read a SECOND time, outside its own transport
- * try/catch - so a persistently failing IndexedDB let that second rejection
- * escape the whole resolver before any `drafts.readBlob` request was sent.
- * All three submit continuations `void` this promise, so the failure mode was
- * an unhandled rejection that silently abandoned the send.
+ * Both the resolver and `readDraftBlobs` read IndexedDB. Both must catch
+ * failures so the host can still supply the image. The three submit callers
+ * discard the promise with `void`, so a rejection silently abandons the send.
  *
  * A separate file from `resolve-draft-image-bytes.test.ts` because this is
  * the one case in the suite that needs `getImageBytes` MOCKED to always
@@ -47,10 +42,7 @@ beforeEach(() => {
   storeMocks.getImageBytes.mockRejectedValue(
     new Error("IndexedDB unavailable"),
   );
-  // Signed in, as production always is when a host blob read can happen: a
-  // host client exists only for an established account, and the transport's
-  // write-back fence now requires an auth state allowed to serve the read.
-  // Leaving this out modelled a state production cannot produce.
+  // Host write-back checks both the account ID and its authorization.
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "owner-1", username: "owner-1" },

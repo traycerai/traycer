@@ -380,11 +380,8 @@ function hasBareModifier(event: KeyboardEvent): boolean {
  *
  * Derived from `code` through the shared `normalizeCode`, like the renderer's
  * matcher (`lib/keybindings/chord.ts`) and the native guest's
- * (`browser-view-chords.ts`). It was the third matcher of that set and the one
- * left on `event.key`, which is the character a layout produces rather than the
- * place it was pressed: on AZERTY the physical `KeyW` reports `key: "z"`, so an
- * armed screencast sent the configured close chord to the remote page and
- * closed the row on whichever key happened to produce a `w`. The app registry
+ * (`browser-view-chords.ts`). On AZERTY, physical `KeyW` reports `key: "z"`,
+ * so matching by character could leak the close chord. The app registry
  * cannot cover for it either, because browser-scoped commands are excluded
  * while a tile is armed.
  *
@@ -430,9 +427,8 @@ export function isScreencastPasteChord(event: KeyboardEvent): boolean {
  * `object-contain` letterboxing both display planes use - null when the
  * surface has no area yet.
  *
- * Shared by the two directions this mapping runs in: pointer input out
- * (below) and the agent ghost cursor back in (`agent-cursor-overlay.tsx`).
- * They must stay exact inverses, so they read the same box.
+ * Match the cursor overlay's painted box so the mappings are inverses
+ * for points inside the frame.
  */
 function containFit(
   box: { readonly width: number; readonly height: number },

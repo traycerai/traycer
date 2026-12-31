@@ -173,10 +173,6 @@ interface EpicTerminalRefBase {
    * override that exemption. The legacy tile may attach to a live setup
    * terminal but must never recreate it. Another setup run belongs to the
    * agent's setup controls, not a terminal recovery attempt.
-   *
-   * Optional rather than required: making it required would force every
-   * existing terminal-ref construction site to state `origin: "shell"` for no
-   * behavioural gain, and absent already means the same thing.
    */
   readonly origin?: "shell" | "provider-login" | "setup";
   /**
@@ -239,9 +235,8 @@ export interface LegacyEpicTerminalRef extends EpicTerminalRefBase {
 export interface HostEpicTerminalRef extends EpicTerminalRefBase {
   readonly authority: "host";
   readonly legacyFallback: LegacyEpicTerminalEvidence;
-  /** Absent by construction; declared only so union consumers can narrow. */
+  /** Both fields are absent and declared for union narrowing. */
   readonly titleSource?: undefined;
-  /** Absent by construction; declared only so union consumers can narrow. */
   readonly cwd?: undefined;
 }
 
@@ -286,10 +281,7 @@ export function isLegacyEpicTerminalRef(
   return ref.authority === undefined;
 }
 
-/**
- * Host-spawned sessions that must never enter `terminal.plain.importLegacy`.
- * They stay on the legacy tile path even against a capable host.
- */
+/** Fallback for legacy sessions missing `lifecycleOwner`. */
 export function isImportExemptEpicTerminalOrigin(
   origin: EpicTerminalRef["origin"],
 ): boolean {
@@ -550,26 +542,10 @@ export interface ManagedCommandOutputTileRef {
 }
 
 /**
- * Persisted view state of a comm-graph tile: the canvas viewport and which
- * renderer draws it.
- *
- * Node positions are deliberately NOT persisted - the graph is auto-laid-out
- * from the epic's live agent set on every data change, so a stored position
- * would go stale the moment an agent is created, archived, or reparented.
- * Zoom/pan is the user's own framing of that layout and is worth keeping.
- *
- * `mode` picks between the two renderings of the SAME projection: the React
- * Flow node graph and the pixel-art office floor. Both read one cursor, one
- * event array and one agent set, so switching cannot show two different
- * stories. The FRAMING is the one thing they do not share: these fields mean
- * flow units in `graph` and sprite pixels in `office`, so a camera chosen in
- * one says nothing about the other.
- *
- * The camera split settles that by giving each renderer its own: this shape is the GRAPH's
- * camera, and the office keeps {@link CommGraphTileViewState.officeCamera}
- * beside it. Neither is reset by a mode switch - a detour through the graph
- * and back is not a statement about how the office was framed, and the
- * reset that used to stand in for ownership is what lost it.
+ * Persist framing separately for graph (flow units) and office (sprite
+ * pixels) so switching modes preserves both cameras. The renderers share
+ * a cursor, events and agents, but pan and zoom aren't interchangeable.
+ * Node positions would go stale when agents change, so lay them out anew.
  */
 export interface CommGraphTileCamera {
   readonly x: number;
@@ -593,34 +569,14 @@ export interface CommGraphTileViewState extends CommGraphTileCamera {
   /** Legacy Auto metadata retained for record compatibility. */
   readonly officeAutoGeneration: number | null;
   /**
-   * WHICH VIEW the saved camera was framed under, or `null` for a camera
-   * nobody framed.
-   *
-   * Pan and zoom mean "this much of THAT office", and the view underneath can
-   * change without the tile being on screen to notice: the Settings default is
-   * usually changed from Settings, with the epic closed, and the tile that
-   * follows it reopens over coordinates that addressed a different floor. The
-   * two office fields above say what to DRAW; this one says what the camera is
-   * ABOUT, which is the only way a mount can tell a framing worth keeping from
-   * one pointing into empty space.
+   * The view used to frame the camera, or null if unstamped. Compare on
+   * mount because Settings can change the default while a tile is closed.
    */
   readonly officeCameraView: OfficeViewId | null;
   /**
-   * THE OFFICE'S OWN CAMERA, about {@link officeCameraView}, or `null` where
-   * nobody has framed the office.
-   *
-   * `x`, `y` and `zoom` on this same object are the GRAPH's, and always were
-   * in `graph` mode - the two renderers simply used to take turns holding one
-   * set of numbers, which only worked because every mode switch wiped them.
-   * The camera split ends the sharing: a detour through the Graph and back
-   * now returns the office to exactly where it was, because the graph never
-   * had anywhere to write that would disturb it.
-   *
-   * `null` is what the office canvas reads as "fit yourself", so it is also
-   * what every writer that invalidates a framing stores - a view pick that
-   * lands somewhere new, or a Settings default that moves under a tile. The tile PROJECTS this into
-   * `x`, `y`, `zoom` before building the office canvas, which is why that
-   * canvas still reads a plain camera and knows nothing about this field.
+   * Top-level x, y and zoom belong to the graph. For the office canvas,
+   * project this camera into those fields. Store null to fit the office
+   * when the view changes, including via the Settings default.
    */
   readonly officeCamera: CommGraphTileCamera | null;
 }
@@ -632,13 +588,9 @@ export interface CommGraphTileViewState extends CommGraphTileCamera {
  * epic-scoped id, following the `git-diff` precedent: reopening the graph for
  * the same epic dedups onto the same tile rather than stacking duplicates.
  *
- * NO HOST BINDING. Every other tile kind is bound to one `hostId` for life
- * because its content lives on exactly one host. The communication graph is the
- * exception: an epic's agents can live on several hosts, each holding its own
- * disjoint slice of the event log, so the tile opens one subscription PER host
- * and merges them. `hostId` is therefore the same inert placeholder the blank
- * tile carries (the field is structural - `renderTile` wraps every tile in a
- * `TabHostProvider`) and the tile body must never read `useTabHostId()`.
+ * The graph combines a shared cloud feed with environment history.
+ * `hostId` is a placeholder for `TabHostProvider`. The tile body
+ * must never read `useTabHostId()`.
  */
 export interface CommGraphTileRef {
   readonly id: string;
@@ -698,22 +650,14 @@ export interface DashboardTileRef {
  *
  * ## The identity is the cloud row, not the chat id
  *
- * `chatId` is host-minted and is NOT unique under a task - two hosts can mint
- * the same one, and after a fork they demonstrably do. So this ref carries the
- * whole `(taskId, ownerUserId, chatId)` triple the cloud read is addressed by,
- * and `id` is derived from all three. That is what lets a published copy and a
- * live session sharing a chat id both be open in one tab: `findOpenArtifactInTab`
- * matches on `id` alone, so two rows that differ only in owning host would
- * otherwise resolve to each other's tile.
+ * Forks can share a chat ID. Prefix the cloud key `(taskId, ownerUserId,
+ * chatId)` so ID-only lookups distinguish a published copy from a live chat.
  *
  * ## `hostId` is the READING host, not the owner
  *
- * The cloud read is a byte pipe: any host the device can reach serves it, which
- * is precisely what makes an offline owner readable at all. So this binds the
- * tab's own host like every other tile - the tab-host-for-life rule is
- * untouched - and `ownerHostId` is carried separately as the thing the locked
- * composer names. Opening this is not "opening a chat on another host"; nothing
- * here is bound to the owner.
+ * The tab stays bound to its own host, which can serve a cloud copy even
+ * when the owner is offline. `ownerHostId` names the owner in the locked
+ * composer.
  */
 export interface PublishedChatTileRef {
   readonly id: string;
@@ -1094,19 +1038,8 @@ export type {
 } from "./tile-tree";
 
 /**
- * Per-epic canvas snapshot over the N-ary split tree (see `tile-tree.ts`).
- *
- * - `root === null` means no layout: the rendered canvas seeds an empty root
- *   pane for it.
- * - `activePaneId` is the globally-focused pane id; sidebar opens land
- *   here, the active tab inside it gets the top accent indicator.
- * - `tilesByInstanceId` holds every open tab's payload, keyed by the tab's
- *   `instanceId`. The tree itself stores only instanceIds, so tile metadata
- *   churn (rename, diff view state) never produces a new tree object and
- *   layout subscribers don't re-render for it. Invariant: the key set
- *   exactly matches the instanceIds reachable from `root`.
- * - `sizesByGroupId` holds each group's normalized child fractions, kept
- *   out of the tree so a ratio drag commits without touching `root`.
+ * Keys must exactly match the instance IDs reachable from `root`. Store
+ * payloads separately so metadata changes do not rerender layout subscribers.
  */
 export type TilesByInstanceId = Readonly<
   Record<string, EpicCanvasTileRef | undefined>
@@ -1122,6 +1055,11 @@ export interface MobileSecondaryTile {
   readonly transient: boolean;
 }
 
+/**
+ * A null root seeds an empty pane. Sidebar opens target the focused pane,
+ * whose active tab gets the accent. Keep normalized group sizes separate so
+ * dragging a divider leaves the tree intact.
+ */
 export interface EpicCanvasState {
   readonly root: TileLayoutNode | null;
   readonly activePaneId: string | null;
@@ -1130,12 +1068,9 @@ export interface EpicCanvasState {
 }
 
 /**
- * Consolidated header-tab record for an Epic view. `tabId` is the header-tab
- * identity; `epicId` points at the shared Y.Doc-backed Epic data. The canvas
- * snapshot is stored OUT of this record (in the store's `canvasByTabId` map,
- * keyed by `tabId`) so that canvas mutations don't churn this record's identity
- * - header-strip / command-palette consumers that read only tab metadata must
- * not re-render on every tile open/switch.
+ * `tabId` identifies the header tab, `epicId` the shared Y.Doc data.
+ * Store canvas snapshots in `canvasByTabId` so tile changes don't force
+ * the header strip or command palette to rerender.
  */
 export interface EpicViewTab {
   readonly tabId: string;

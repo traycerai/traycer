@@ -552,7 +552,6 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     }
     const now = chat.open.find(({ key }) => key === held.card.key);
     if (now === undefined) {
-      // No more of it is heard.
       if (held.speechId !== null) deps.speech().cutShort(held.speechId);
       held.speechId = null;
       deps.onSettledElsewhere();

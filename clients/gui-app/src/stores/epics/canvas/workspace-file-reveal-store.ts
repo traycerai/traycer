@@ -4,9 +4,8 @@ import { create } from "zustand";
  * A transient "scroll to + highlight this line" request for a workspace-file
  * preview tile.
  *
- * The `nonce` is a monotonic counter so a repeat request - the SAME line
- * re-clicked, or a different line on an already-open tab - still re-fires the
- * reveal effect even though the `{ line, col }` values may be unchanged.
+ * A repeated request increments the nonce while the entry is pending so
+ * even the same line and column trigger a reveal. New entries start at 1.
  */
 export interface WorkspaceFileRevealTarget {
   /** 1-based line to scroll into view and highlight. */
@@ -19,15 +18,9 @@ export interface WorkspaceFileRevealTarget {
 
 interface WorkspaceFileRevealState {
   /**
-   * Keyed by a composite `<viewTabId>\u0000<contentId>` (see `revealKey`), NOT
-   * by content id alone. A preview of the same file can be open in more than
-   * one Epic view tab at once; `openTile` dedups on the content id WITHIN a
-   * tab, so `(viewTabId, contentId)` names exactly one tile. Keying on the
-   * content id alone made a `:line` click in one tab scroll/highlight every
-   * open preview of that file across tabs (CL-6). The content id is itself the
-   * `WorkspaceFileRef.id` (`workspace-file:<host>:<workspace>:<file>`), NEVER
-   * the click-time `instanceId`: `openTile` discards the click-time instance,
-   * so the tile that renders only knows its content id and its `viewTabId`.
+   * openTile reuses an existing preview within a view, discarding the
+   * click-time instance id. Pair the content id with the view tab id so
+   * other previews of the same file stay put.
    */
   readonly targetsByKey: Readonly<
     Record<string, WorkspaceFileRevealTarget | undefined>
@@ -35,12 +28,8 @@ interface WorkspaceFileRevealState {
 }
 
 /**
- * Hard cap on live reveal entries. The happy path consumes its entry on reveal,
- * but the dead-tile / error / null-content states never mount the
- * consuming preview, so a stranded entry can survive until the tile clears it.
- * This bounds the worst case - a flood of clicks landing on failing tiles -
- * regardless of any single clear path firing (CL-5). Far above any
- * realistic count of simultaneously-pending reveals.
+ * Failed previews may never mount to consume requests. Bound the map even
+ * if their cleanup never runs.
  */
 const MAX_REVEAL_TARGETS = 64;
 
@@ -64,9 +53,7 @@ export const useWorkspaceFileRevealStore = create<WorkspaceFileRevealState>(
  * by the time the (possibly new) tile mounts and reads it. The line is
  * transient and never persisted - it is consumed on reveal and gone on reload.
  *
- * `viewTabId` is the Epic view tab the file opens into (the same id passed to
- * `openTilePreviewInTab`); it scopes the entry to the one tile that should
- * react, not every open preview of the file.
+ * Use the same viewTabId as openTilePreviewInTab.
  */
 export function setWorkspaceFileRevealTarget(
   viewTabId: string,
@@ -89,12 +76,8 @@ export function setWorkspaceFileRevealTarget(
 }
 
 /**
- * Drops the reveal entry for a `(viewTabId, contentId)` pair. The tile CONSUMES
- * its target this way after scrolling; the dead-tile / error / null-content
- * states clear it the same way when they settle without mounting the consuming
- * preview, so a failing click leaves no residual entry. Clearing both bounds the
- * map and prevents a tab-switch remount from re-scrolling to a stale line. A
- * fresh click writes a new entry with a bumped nonce.
+ * Clear after scrolling or when a dead tile, error or empty result prevents
+ * the preview from mounting. Otherwise remounting can replay a stale reveal.
  */
 export function clearWorkspaceFileRevealTarget(
   viewTabId: string,
@@ -108,11 +91,7 @@ export function clearWorkspaceFileRevealTarget(
   });
 }
 
-/**
- * Per-tile selector hook: subscribes a `WorkspaceFileTile` to just its own
- * reveal target by `(viewTabId, contentId)`, so unrelated reveal requests - for
- * the same file in another tab, or any other file - don't re-render it.
- */
+/** Subscribe to this tile alone so unrelated reveals skip re-rendering. */
 export function useWorkspaceFileRevealTarget(
   viewTabId: string,
   contentId: string,

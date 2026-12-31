@@ -35,11 +35,8 @@ export interface AppRouterContext {
   queryClient: QueryClient;
   getAuthSnapshot: () => AuthState;
   /**
-   * The app-wide host client, already pinned to the effective host. A loader
-   * that needs the host ID reads it off this client rather than from a second
-   * accessor: the pair used to be two independent reads of the active slot,
-   * which could disagree across a move mid-loader, and the ID half was the
-   * privileged identity P4.2 deleted.
+   * Read the effective host ID from this pinned client. A separate lookup
+   * could disagree with it if the host changes mid-loader.
    */
   getHostClient: () => HostClient<HostRpcRegistry> | null;
 }

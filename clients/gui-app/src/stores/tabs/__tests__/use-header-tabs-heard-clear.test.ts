@@ -1,10 +1,5 @@
-/**
- * A draft tab in a desktop window that hears another window's Clear local app
- * state. Owner ruling: every other open window switches to the cleared state
- * at once, the same as the window that acted. That window reloads with no
- * landing draft, so no draft tab is restored; this window drops its draft
- * tab at once, and `TopLevelTabHost` mounts no surface (no composer) for it.
- */
+// Clearing local state reloads the acting window without a draft.
+// Other windows must immediately drop the tab and its composer too.
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
