@@ -169,7 +169,7 @@
     "@tiptap/react": "3.35.3",
     "@tiptap/starter-kit": "3.35.3",
     "@tiptap/suggestion": "3.35.3",
-    "@tiptap/y-tiptap": "3.0.9",
+    "@tiptap/y-tiptap": "3.3.3",
     "@types/culori": "^4.0.1",
     "@types/hast": "^3.0.5",
     "@types/node": "^26.6.12",
