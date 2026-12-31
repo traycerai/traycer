@@ -4,10 +4,8 @@ import { tmpdir } from "node:os";
 import {
   mkdirSync,
   rmSync,
-  lstatSync,
   symlinkSync,
   writeFileSync,
-  readdirSync,
   mkdtempSync,
 } from "node:fs";
 import {
@@ -18,13 +16,6 @@ import {
   withDataRootPaths,
 } from "../../../../protocol/src/config/data-root";
 import { captureStartupGateEvidence } from "../../../../protocol/src/config/data-bootstrap-records";
-import {
-  createdRootIdentity,
-  removeEmptyCreatedRoot,
-  ensurePrivateBootstrapDir,
-  preparePrivateDataRoot,
-} from "../../../../protocol/src/config/data-root-target";
-import { acquireMigrationCoordinatorLock } from "../../../../protocol/src/config/data-migration-admission";
 const state = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async (load) => ({
   ...(await load()),
@@ -122,65 +113,22 @@ it("checks the actual home again after restoring the caller", () => {
   state.home = outside;
   expect(traycerDataRoot).toThrow(refusal);
 });
-it.each([
-  [
-    "admission",
-    () =>
-      acquireMigrationCoordinatorLock({
-        bootstrapDir: join(outside, "lock"),
-        probe: { ownStartIdentity: async () => null },
-      }),
-  ],
-  [
-    "bootstrap creation",
-    () =>
-      ensurePrivateBootstrapDir({
-        bootstrapDir: join(outside, "bootstrap"),
-        platform,
-      }),
-  ],
-  [
-    "migration",
-    () =>
-      preparePrivateDataRoot({
-        requested: join(outside, "dest"),
-        platform,
-        protectedRoots: [],
-        commands: {
-          probeVolume: async () => ({
-            driveType: "Fixed",
-            fileSystem: "NTFS",
-            reparseInPath: false,
-          }),
-          applyPrivateAcl: async () => ({
-            ownerSid: "owner",
-            currentUserSid: "owner",
-            protectedFromInheritance: true,
-            rules: [{ sid: "owner", allow: true, inherited: false }],
-            childProbes: [[]],
-          }),
-        },
-      }),
-  ],
-])("refuses %s before creation", async (_kind, attempt) => {
-  await expect(attempt()).rejects.toThrow(refusal);
-  expect(readdirSync(outside)).toEqual([]);
-});
-it("refuses cleanup even with a matching directory identity outside the run", async () => {
-  const dir = join(outside, "retained");
-  mkdirSync(dir);
-  const root = createdRootIdentity(dir, lstatSync(dir, { bigint: true }));
-  try {
-    await expect(removeEmptyCreatedRoot(root)).rejects.toThrow(refusal);
-    expect(readdirSync(outside)).toEqual(["retained"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+it.each(["/", "///", "/missing"])(
+  "refuses a dangling scoped link followed by %s",
+  (suffix) => {
+    const home = fixture();
+    const alias = join(home, "alias");
+    symlinkSync(join(home, "missing"), alias, "junction");
+    expect(() => withDataRootPaths(alias + suffix, traycerDataRoot)).toThrow(
+      refusal,
+    );
+  },
+);
 it("keeps an inward alias and missing descendants usable", () => {
   const home = fixture();
   const alias = join(home, "alias");
   symlinkSync(fixture(), alias, "junction");
+  expect(withDataRootPaths(alias + "/", traycerDataRoot)).toBe(alias + "/");
   const leaf = join(alias, "missing");
   expect(withDataRootPaths(leaf, traycerDataRoot)).toBe(leaf);
   const moved = fixture();

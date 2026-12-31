@@ -1,4 +1,3 @@
-import { checkWorkerPath } from "./worker-path";
 import { execFile } from "node:child_process";
 import type { BigIntStats, Stats } from "node:fs";
 import {
@@ -69,7 +68,6 @@ export function createdRootIdentity(
 export async function removeEmptyCreatedRoot(
   root: CapturedRoot,
 ): Promise<void> {
-  checkWorkerPath(root.path);
   try {
     const stats = await lstat(root.path, { bigint: true });
     if (
@@ -167,7 +165,7 @@ export async function preparePrivateDataRoot(input: {
 }): Promise<DataRootTargetResult> {
   const check = validateDataRootSelection(input.requested, input.platform);
   if (!check.ok) return refuse("invalid-path", check.reason);
-  const target = checkWorkerPath(check.root);
+  const target = check.root;
   for (const protectedRoot of input.protectedRoots) {
     if (dataRootPathsOverlap(target, protectedRoot, input.platform)) {
       return refuse(
@@ -308,7 +306,7 @@ export async function ensurePrivateBootstrapDir(input: {
   readonly platform: DataRootPlatform;
   readonly commands: WindowsDataRootCommands;
 }): Promise<DataRootTargetResult> {
-  const dir = checkWorkerPath(input.bootstrapDir);
+  const dir = input.bootstrapDir;
   let created = false;
   try {
     await mkdir(dir, { mode: 0o700 });

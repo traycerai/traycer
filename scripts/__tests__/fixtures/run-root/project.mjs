@@ -6,7 +6,6 @@ export default {
     sequence: { setupFiles: "list" },
     setupFiles: [
       resolve(import.meta.dirname, "../../../test-worker-environment.ts"),
-      resolve(import.meta.dirname, "../../../bind-run-root.ts"),
     ],
   },
 };

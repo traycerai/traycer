@@ -294,7 +294,6 @@ async function releaseLockIfOwned(path: string, nonce: string): Promise<void> {
 
 /** Ensure the bootstrap folder exists as a plain folder; never follows links. */
 async function ensureBootstrapDirExists(bootstrapDir: string): Promise<void> {
-  checkWorkerPath(bootstrapDir);
   try {
     await mkdir(bootstrapDir, { mode: 0o700 });
   } catch (error) {
@@ -740,9 +739,7 @@ export async function surveyAdmittedProcesses(input: {
   // The surveying process's own entry (the coordinator's CLI invocation) is
   // the authority doing the draining, not a writer to drain.
   const ownEntryId = currentAdmission?.entryId ?? null;
-  for (const entryId of listAdmissionEntryIds(
-    checkWorkerPath(input.bootstrapDir),
-  )) {
+  for (const entryId of listAdmissionEntryIds(input.bootstrapDir)) {
     if (entryId === ownEntryId) continue;
     const path = admissionEntryPath(input.bootstrapDir, entryId);
     const entry = readAdmissionEntry(path);
@@ -962,10 +959,7 @@ export async function authorizeMaintenanceRequest(input: {
 }): Promise<MaintenanceAuthorization> {
   const { request } = input;
   const lock = readLockFileSync(
-    join(
-      checkWorkerPath(input.bootstrapDir),
-      MIGRATION_COORDINATOR_LOCK_FILENAME,
-    ),
+    join(input.bootstrapDir, MIGRATION_COORDINATOR_LOCK_FILENAME),
   );
   if (
     lock.kind !== "held" ||

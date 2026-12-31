@@ -123,7 +123,7 @@ export function journalBasename(id: MigrationId): string {
 }
 
 function recordPath(bootstrapDir: string, basename: string): string {
-  return join(checkWorkerPath(bootstrapDir), `${basename}.json`);
+  return join(bootstrapDir, `${basename}.json`);
 }
 
 function previousRecordPath(bootstrapDir: string, basename: string): string {
@@ -414,7 +414,7 @@ export function listMigrationJournalIdsSync(
 ): MigrationId[] {
   let names: string[];
   try {
-    names = readdirSync(checkWorkerPath(bootstrapDir));
+    names = readdirSync(bootstrapDir);
   } catch (error) {
     if (errorCode(error) === "ENOENT") return [];
     throw error;

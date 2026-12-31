@@ -28,7 +28,7 @@ function runProbes(suffix, pattern) {
         test: {
           include: ["*.${suffix}.mjs"],
           isolate: false,
-          setupFiles: ${JSON.stringify(["test-worker-environment.ts", "bind-run-root.ts"].map((file) => resolve(repo, "scripts", file)))},
+          setupFiles: ${JSON.stringify([resolve(repo, "scripts", "test-worker-environment.ts")])},
           provide: { traycerRunRoot: ${JSON.stringify(realpathSync.native(shared))}, roots: ${JSON.stringify({ caller, shared })} },
           sequence: {
             setupFiles: "list",
