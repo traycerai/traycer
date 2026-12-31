@@ -1997,6 +1997,20 @@ describe("shared directory ordering through HTTP and the real registration store
 type ScheduleEvent = (typeof hostDirectoryRuleCases)[number]["events"][number];
 type Observation = Extract<ScheduleEvent, { op: "inspect" }>["expect"];
 type Admission = Extract<HostLookup, { kind: "present" }>;
+type ObservedDisplay = Extract<HostLookup, { kind: "withheld" }>["display"];
+type Delivery = {
+  result: DirectoryResult;
+  handles: Map<string, Admission>;
+  yDisplay: ObservedDisplay;
+};
+
+function displayOf(slot: HostLookup): ObservedDisplay {
+  if (slot.kind === "withheld") return slot.display;
+  if (slot.kind !== "present") return undefined;
+  const { displayName, owner } = slot.row;
+  return { displayName, owner, observedAt: slot.observedAt };
+}
+
 describe.each([false, true])(
   "per-host evidence through HTTP (swapped IDs %s)",
   (swap) => {
@@ -2014,10 +2028,9 @@ describe.each([false, true])(
       const info = vi.fn();
       const reader = new ListCheckReader({ bytes: 65536, count: 2 });
       const current = () => !controller.signal.aborted;
-      const views = new Map<string, DirectoryView>();
-      const saved = new Map<string, DirectoryView>();
-      const receipts = new Map<string, DirectoryResult>();
-      const handles = new WeakMap<DirectoryView, Map<string, Admission>>();
+      const views = new Map<string, Delivery>();
+      const saved = new Map<string, Delivery>();
+      const receipts = new Map<string, Delivery>();
       const bodies = new Map<string, HostListItem[]>();
       const times = new Map<string, number>();
       const calls = new Map<
@@ -2072,13 +2085,19 @@ describe.each([false, true])(
       });
       vi.stubGlobal("fetch", send);
 
-      function capture(view: DirectoryView) {
-        const held = new Map<string, Admission>();
-        for (const id of [x, y]) {
-          const slot = view.lookup(id);
-          if (slot.kind === "present") held.set(id, slot);
+      // A callback and a saved cache can expose the same lookup object.
+      // Keep each observation's values independently of that live guard.
+      function capture(result: DirectoryResult): Delivery {
+        const handles = new Map<string, Admission>();
+        let yDisplay: ObservedDisplay;
+        if ("lookup" in result) {
+          for (const id of [x, y]) {
+            const slot = result.lookup(id);
+            if (slot.kind === "present") handles.set(id, slot);
+            if (id === y) yDisplay = structuredClone(displayOf(slot));
+          }
         }
-        handles.set(view, held);
+        return { result, handles, yDisplay };
       }
       function sample(view: DirectoryView) {
         for (const id of [x, y]) {
@@ -2095,23 +2114,28 @@ describe.each([false, true])(
         }
       }
       function verify(
-        result: DirectoryResult | undefined,
+        delivery: Delivery | undefined,
         want: Observation,
         context: string,
       ) {
+        if (!delivery) throw new Error("Missing delivery for " + context);
+        const { result, handles, yDisplay } = delivery;
         if (want.outcome) {
-          expect(result?.kind, context).toBe(want.outcome);
+          expect(result.kind, context).toBe(want.outcome);
           return;
         }
-        if (!result || !("lookup" in result))
-          throw new Error(context + " " + result?.kind);
+        if (!("lookup" in result)) throw new Error(context + " " + result.kind);
         const a = result.lookup(x);
         const b = result.lookup(y);
+        if (want.yDisplayUnchanged)
+          expect(displayOf(b), context + " retained Y display").toStrictEqual(
+            yDisplay,
+          );
         for (const [id, slot, kind, from, access, usable] of [
           [x, a, want.x, want.xFrom, want.xAccess, want.xCurrent],
           [y, b, want.y, want.yFrom, want.yAccess, want.yCurrent],
         ] as const) {
-          const original = handles.get(result)?.get(id);
+          const original = handles.get(id);
           if (access !== undefined)
             expect(original?.access(), context + " access " + id).toBe(access);
           if (usable !== undefined)
@@ -2131,16 +2155,12 @@ describe.each([false, true])(
             });
             if (kind === "excluded")
               expect(slot, context).not.toHaveProperty("display");
+          } else if (kind === "withdrawn") {
+            expect(slot, context).toStrictEqual({ kind: "withdrawn" });
           } else if (kind) expect(slot.kind, context + " " + id).toBe(kind);
           if (from) {
-            const display =
-              slot.kind === "present"
-                ? { ...slot.row, observedAt: slot.observedAt }
-                : slot.kind === "withheld"
-                  ? slot.display
-                  : null;
             const source = bodies.get(from)?.find((row) => row.hostId === id);
-            expect(display, context).toMatchObject({
+            expect(displayOf(slot), context).toMatchObject({
               displayName: from,
               observedAt: times.get(from),
               owner: source?.owner,
@@ -2197,29 +2217,31 @@ describe.each([false, true])(
         if (want.pending)
           expect(completed.has(want.pending), context).toBe(false);
         if (want.failure)
-          expect(receipts.get(want.failure)?.kind, context).toBe("failed");
+          expect(receipts.get(want.failure)?.result.kind, context).toBe(
+            "failed",
+          );
       }
       function changed(view: DirectoryView) {
         const id = publishing;
-        capture(view);
+        const published = capture(view);
         sample(view);
-        views.set(id, view);
+        views.set(id, published);
         last = view;
         try {
-          if (publication) verify(view, publication, "inside " + id);
+          if (publication) verify(published, publication, "inside " + id);
           if (reenter) {
             const event = reenter;
             reenter = undefined;
             verify(receipts.get(event.prior), event.fenced, "prior handles");
-            verify(view, event.before, "before nested dispatch");
+            verify(published, event.before, "before nested dispatch");
             nested = issue({
               op: "issue",
               demand: "inventory",
               request: event.request,
             });
             respond(event.request, event.rows);
-            verify(view, event.after, "after nested dispatch");
-            verify(view, event.nextListener, "next listener");
+            verify(published, event.after, "after nested dispatch");
+            verify(published, event.nextListener, "next listener");
           }
         } catch (error) {
           errors.push(error);
@@ -2295,7 +2317,10 @@ describe.each([false, true])(
               expect(call, event.request).toBeDefined();
               if (event.method)
                 expect(call?.init?.method, event.request).toBe(event.method);
-              if (event.base) {
+              if (call?.init?.method === "POST") {
+                // This client opts into checks per request and retains only seed.
+                if (!event.base)
+                  throw new Error("Unexpected check for " + event.request);
                 const body: unknown = JSON.parse(String(call?.init?.body));
                 expect(body).toMatchObject({
                   check: { base: digest(event.base) },
@@ -2308,16 +2333,15 @@ describe.each([false, true])(
               respond(event.request, event.rows);
               const result = results.get(event.request);
               if (result) {
-                const delivered = await result;
+                const delivered = capture(await result);
                 receipts.set(event.request, delivered);
-                if ("lookup" in delivered) capture(delivered);
                 if (errors.length) throw errors[0];
                 if (event.publication)
                   expect(views.has(event.request), event.request).toBe(true);
                 if (event.expect)
                   verify(delivered, event.expect, "answer " + event.request);
               } else await checked.promise;
-              if (last) saved.set(event.request, last);
+              if (last) saved.set(event.request, capture(last));
               if (nested) await nested;
               publication = undefined;
               break;
@@ -2334,7 +2358,7 @@ describe.each([false, true])(
               if (!result) await checked.promise;
               else {
                 const answer = await result;
-                receipts.set(event.request, answer);
+                receipts.set(event.request, capture(answer));
                 if (event.outcome === "timeout")
                   expect(answer).toEqual({ kind: "failed", cause: "timeout" });
                 else {
@@ -2349,9 +2373,9 @@ describe.each([false, true])(
               break;
             }
             case "inspect": {
-              const view =
+              const delivery =
                 event.source === "cache"
-                  ? last
+                  ? last && capture(last)
                   : event.source === "callback"
                     ? views.get(event.request)
                     : event.source === "saved-cache"
@@ -2359,7 +2383,7 @@ describe.each([false, true])(
                       : receipts.get(event.request);
               if (event.source === "cache" && last) sample(last);
               verify(
-                view,
+                delivery,
                 event.expect,
                 event.source + ("request" in event ? " " + event.request : ""),
               );
