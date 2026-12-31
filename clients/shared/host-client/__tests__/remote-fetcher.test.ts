@@ -1,3 +1,4 @@
+import { hostRegistrationOrderingCases } from "@traycer/protocol/framework/__tests__/host-registration-ordering-cases";
 import {
   LIST_CHECK_HEADER,
   LIST_CHECK_UNSUPPORTED,
@@ -34,9 +35,17 @@ import {
   type HostListFetchResult,
 } from "../remote-fetcher";
 import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
-import { clearRegistrations, memoryRegistrations } from "../host-registration";
+import {
+  clearRegistrations,
+  memoryRegistrations,
+  observeHostRegistrations,
+} from "../host-registration";
 
-import type { DirectoryResult } from "../ordered-directory";
+import {
+  DirectoryIssue,
+  type DirectoryResult,
+  type HostLookup,
+} from "../ordered-directory";
 
 function decision(result: DirectoryResult, id: string) {
   if (result.kind === "discarded" || result.kind === "failed")
@@ -118,9 +127,102 @@ describe("ordered directory delivery", () => {
         current,
         live,
       });
-    return { list, access, current, info };
+    return { list, access, current, info, authority };
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
+
+  it("preserves original access through replacement and retires it permanently on Give", async () => {
+    const { list } = reader();
+    const given = {
+      ...row("15"),
+      owner: { kind: "team", id: "team", name: "Team" } as const,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockResolvedValueOnce(reply(row("15")))
+        .mockResolvedValueOnce(reply(given))
+        .mockResolvedValueOnce(reply(row("15"))),
+    );
+    const original = decision(await list(), "host-1");
+    if (original.kind !== "present") throw new Error("expected admission");
+    await list();
+    expect(original.status()).toBe("stale");
+    expect(original.access()).toBe(true);
+    const team = decision(await list(), "host-1");
+    if (team.kind !== "present") throw new Error("expected team admission");
+    expect(original.access()).toBe(false);
+    expect(team.access()).toBe(true);
+    expect(decision(await list(), "host-1").kind).toBe("present");
+    expect(team.access()).toBe(false);
+    expect(original.access()).toBe(false);
+  });
+
+  it("invalidates old admissions once per settled batch without a live directory", async () => {
+    const { authority, info } = reader();
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        current: () => true,
+        info,
+      });
+    const neighbour = { ...row("7"), hostId: "neighbour" };
+    const advanced = { ...neighbour, registrationRevision: "12" };
+    const filled = { ...row("7"), hostId: "fill" };
+    const pending = { ...row("15"), pqPublicKey: null };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          reply(row("7"), neighbour, { ...filled, pqPublicKey: null }),
+        )
+        .mockResolvedValueOnce(reply(pending, advanced, filled))
+        .mockResolvedValueOnce(reply(pending, advanced, filled))
+        .mockResolvedValueOnce(reply(row("15"), advanced, filled))
+        .mockResolvedValueOnce(reply(row("19"), advanced, filled)),
+    );
+    const initial = await list();
+    const x = decision(initial, "host-1");
+    const y = decision(initial, "neighbour");
+    const z = decision(initial, "fill");
+    if (x.kind !== "present" || y.kind !== "present" || z.kind !== "present")
+      throw new Error("expected initial admissions");
+    const observed = vi.fn();
+    const stop = observeHostRegistrations((store, source, ids) => {
+      observed(
+        store === memoryRegistrations,
+        source,
+        [...ids],
+        x.status(),
+        y.status(),
+        z.status(),
+        info.mock.calls.length,
+      );
+    });
+    try {
+      await list();
+      await list();
+      await list();
+    } finally {
+      stop();
+    }
+    await list();
+    expect(observed.mock.calls).toEqual([
+      [
+        true,
+        registry,
+        ["host-1", "neighbour", "fill"],
+        "stale",
+        "stale",
+        "first-k",
+        0,
+      ],
+      [true, registry, ["host-1"], "stale", "stale", "first-k", 1],
+    ]);
+  });
 
   it("distinguishes regression from unknown combined coverage", async () => {
     const { list } = reader();
@@ -143,49 +245,232 @@ describe("ordered directory delivery", () => {
     });
   });
 
-  it.each(["older", "newer"])(
-    "delivers only the caller's answer before checking a higher hint (%s first)",
+  it.each(["first", "second"])(
+    "needs no extra GET for identical overlapping first sightings (%s response first)",
     async (first) => {
-      const { list } = reader();
-      const older = Promise.withResolvers<Response>();
-      const newer = Promise.withResolvers<Response>();
-      const check = Promise.withResolvers<Response>();
+      const { list, info } = reader();
+      const earlier = Promise.withResolvers<Response>();
+      const later = Promise.withResolvers<Response>();
       const send = vi
         .fn<typeof fetch>()
-        .mockResolvedValueOnce(reply(row("7")))
-        .mockReturnValueOnce(older.promise)
-        .mockReturnValueOnce(newer.promise)
-        .mockReturnValueOnce(check.promise);
+        .mockReturnValueOnce(earlier.promise)
+        .mockReturnValueOnce(later.promise);
       vi.stubGlobal("fetch", send);
-      await list();
-      const previous = list();
+      const old = list();
       const current = list();
-      if (first === "older") {
-        older.resolve(reply(row("19")));
-        await previous;
+      if (first === "first") {
+        earlier.resolve(reply(row("15")));
+        await old;
       }
-      newer.resolve(reply(row("15")));
-      const result = await current;
-      expect(decision(result, "host-1")).toMatchObject({
+      later.resolve(reply(row("15")));
+      expect(decision(await current, "host-1")).toMatchObject({
         kind: "present",
         row: { registrationRevision: "15" },
       });
-      if (first === "newer") older.resolve(reply(row("19")));
-      expect(await previous).toEqual({ kind: "discarded" });
-      expect(send).toHaveBeenCalledTimes(4);
-      check.resolve(reply(row("19")));
-      await vi.waitFor(() =>
+      if (first === "second") earlier.resolve(reply(row("15")));
+      expect(await old).toEqual({ kind: "discarded" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(info).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retires the transport, keeping the original login on renewal", async () => {
+    const { authority, info } = reader();
+    const first = new AbortController();
+    const second = new AbortController();
+    let credential = { bearer: "first", signal: first.signal };
+    const previous = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(reply(row("15")));
+    vi.stubGlobal("fetch", send);
+    const pending = fetchRegisteredHostsViaHttp(AUTHN, "first", {
+      authority,
+      info,
+      current: () => true,
+      credential: () => credential,
+    });
+    credential = { bearer: "second", signal: second.signal };
+    first.abort();
+    const answer = await pending;
+    previous.resolve(reply(row("19")));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(
+      new Headers(send.mock.calls[1][1]?.headers).get("Authorization"),
+    ).toBe("Bearer second");
+    expect(decision(answer, "host-1")).toMatchObject({
+      kind: "present",
+      row: { registrationRevision: "15" },
+    });
+    expect(
+      memoryRegistrations.get(registry, "host-1")?.accepted
+        .registrationRevision,
+    ).toBe("15");
+  });
+  it("keeps the legacy pin local to its registry and fences it at zero before callbacks", async () => {
+    const { authority, info } = reader();
+    const input = { authority, current: () => true, info };
+    const legacy = { ...row("0"), registrationRevision: undefined };
+    const initial = { ...legacy, pqPublicKey: null };
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(reply(initial))
+      .mockResolvedValueOnce(reply(legacy))
+      .mockResolvedValueOnce(reply(legacy))
+      .mockResolvedValueOnce(
+        reply({ ...legacy, publicKey: staticKeyHex("unexpected") }),
+      )
+      .mockResolvedValueOnce(reply(row("0")));
+    vi.stubGlobal("fetch", send);
+    const first = decision(
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt", input),
+      "host-1",
+    );
+    const keyed = decision(
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt", input),
+      "host-1",
+    );
+    const other = decision(
+      await fetchRegisteredHostsViaHttp(AUTHN + "/secondary", "jwt", input),
+      "host-1",
+    );
+    if (
+      first.kind !== "present" ||
+      keyed.kind !== "present" ||
+      other.kind !== "present"
+    )
+      throw new Error("missing legacy admission");
+    expect(first.status()).toBe("first-k");
+    expect(memoryRegistrations.get(registry, "host-1")).toBeNull();
+    expect(
+      decision(
+        await fetchRegisteredHostsViaHttp(AUTHN, "jwt", input),
+        "host-1",
+      ),
+    ).toMatchObject({ kind: "withheld", reason: "conflict" });
+    const changed = vi.fn(() => [keyed.status(), other.status()]);
+    const numbered = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+      ...input,
+      live: { current: () => true, bearer: () => "jwt", changed },
+    });
+    expect(decision(numbered, "host-1")).toMatchObject({
+      kind: "present",
+      row: { registrationRevision: "0" },
+    });
+    expect(changed.mock.results[0].value).toEqual(["stale", "current"]);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it.each(["correction", "overlap"])(
+    "reserves unseen negative coverage across both completion orders (%s first)",
+    async (first) => {
+      const { authority, info } = reader();
+      const personal = { ...authority, coverage: "coherent" as const };
+      const active = { authority: personal, info, current: () => true };
+      const ordinary = Promise.withResolvers<Response>();
+      const correction = Promise.withResolvers<Response>();
+      const overlap = Promise.withResolvers<Response>();
+      const y = { ...row("7"), hostId: "y" };
+      const send = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7"), y))
+        .mockReturnValueOnce(ordinary.promise)
+        .mockResolvedValueOnce(reply(y))
+        .mockReturnValueOnce(correction.promise)
+        .mockReturnValueOnce(overlap.promise);
+      vi.stubGlobal("fetch", send);
+      const list = (caller: object) =>
+        fetchRegisteredHostsViaHttp(AUTHN, "jwt", { ...active, caller });
+      const seed = await list({});
+      const a = list({});
+      const b = await list({});
+      expect(decision(b, "host-1")).toMatchObject({ kind: "withheld" });
+      expect(decision(seed, "host-1").kind).toBe("withheld");
+      const c = list({});
+      const d = list({});
+      if (first === "correction") {
+        correction.resolve(reply(row("15"), y));
+        await c;
+      }
+      overlap.resolve(reply(row("19"), { ...row("19"), hostId: "unseen" }, y));
+      const answer = await d;
+      expect(decision(answer, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(decision(answer, "unseen")).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(decision(answer, "y").kind).toBe("present");
+      if (first === "overlap") {
         expect(
           memoryRegistrations.get(registry, "host-1")?.accepted
             .registrationRevision,
-        ).toBe("19"),
-      );
-      expect(decision(result, "host-1")).toMatchObject({
-        kind: "withheld",
-        reason: "stale",
+        ).toBe("7");
+        correction.resolve(reply(row("15"), y));
+      }
+      const resolved = await c;
+      ordinary.resolve(reply(row("23"), y));
+      await a;
+      expect(decision(resolved, "host-1")).toMatchObject({
+        kind: "present",
+        row: { registrationRevision: "15" },
       });
+      expect(decision(answer, "host-1").kind).toBe("withheld");
+      expect(decision(resolved, "unseen").kind).toBe("absent");
+      expect(memoryRegistrations.get(registry, "unseen")).toBeNull();
+      expect(info.mock.calls).toEqual([
+        ["[host-key-pin] accepted changed key host=host-1"],
+      ]);
+      expect(send).toHaveBeenCalledTimes(5);
     },
   );
+  it("coalesces an unmet 23 known before a corrective dispatch", async () => {
+    const { list, info } = reader();
+    const old = Promise.withResolvers<Response>();
+    const check = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(reply(row("7")))
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(
+        reply({ ...row("7"), publicKey: staticKeyHex("conflict") }),
+      )
+      .mockReturnValueOnce(check.promise)
+      .mockResolvedValueOnce(reply(row("23")));
+    vi.stubGlobal("fetch", send);
+    await list();
+    const previous = list();
+    const conflict = list();
+    old.resolve(reply(row("23")));
+    expect(await previous).toEqual({ kind: "discarded" });
+    expect(decision(await conflict, "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "conflict",
+    });
+    expect(send).toHaveBeenCalledTimes(4);
+
+    check.resolve(reply(row("15")));
+    await vi.waitFor(() =>
+      expect(
+        memoryRegistrations.get(registry, "host-1")?.accepted
+          .registrationRevision,
+      ).toBe("15"),
+    );
+
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=host-1"],
+    ]);
+    expect(decision(await list(), "host-1")).toMatchObject({
+      kind: "present",
+      row: { registrationRevision: "23" },
+    });
+    expect(send).toHaveBeenCalledTimes(5);
+  });
 
   it("rechecks a neighbour's original access when a correction fails", async () => {
     const { list, access } = reader();
@@ -300,6 +585,339 @@ describe("ordered directory delivery", () => {
       ]);
     } finally {
       save.mockRestore();
+    }
+  });
+});
+
+type DirectoryView = Extract<DirectoryResult, { kind: "complete" | "partial" }>;
+type Scenario = (typeof hostRegistrationOrderingCases)[number];
+type Step = Scenario["steps"][number];
+type Row = Extract<Step, { op: "read" }>["rows"][number];
+function directoryRow(row: Row): HostListItem {
+  const { id, revision, s, k, owner } = row;
+  const key =
+    s === "invalid" ? "invalid" : staticKeyHex(s === "S1-alt" ? "S1" : s);
+  return {
+    ...onlineItem(),
+    hostId: id,
+    displayName: revision ?? "legacy",
+    publicKey: s === "S1-alt" ? key.toUpperCase() : key,
+    ...(owner === "claim-only"
+      ? {}
+      : {
+          owner:
+            owner === "team"
+              ? { kind: "team" as const, id: "team-1", name: "one" }
+              : { kind: "user" as const, id: "user-1" },
+        }),
+    ...(k === undefined
+      ? {}
+      : { pqPublicKey: k === null || k === "invalid" ? k : pqKeyWire(k) }),
+    ...(revision === undefined ? {} : { registrationRevision: revision }),
+  };
+}
+
+// Disk staging, rename and fsync are exercised with the desktop writer. A
+// local twin has no bearing on the remote half of the listing tested here.
+const memoryCases = hostRegistrationOrderingCases.filter(
+  (scenario) =>
+    !scenario.steps.some(
+      (step) => step.op === "settle" || (step.op === "read" && step.save),
+    ),
+);
+describe("shared directory ordering through HTTP and the real registration store", () => {
+  it.each(memoryCases)("$name", async ({ name, steps }) => {
+    const registry = hostRegistryUrl(AUTHN);
+    const coherent = !steps.some(
+      (step) => step.op === "read" && step.coverage === "unknown",
+    );
+    const shared = steps.some(
+      (step) => step.op === "issue" && step.population === "shared",
+    );
+    const info = vi.fn();
+    const controllers = { A: new AbortController(), B: new AbortController() };
+    const handles = { A: {}, B: {} };
+    const source = (controller: AbortController) => ({
+      userId: "user-1",
+      signal: controller.signal,
+      canAccess: () => true,
+      ...(coherent ? { coverage: "coherent" as const } : {}),
+    });
+    const sources = { A: source(controllers.A), B: source(controllers.B) };
+    if (shared) sources.B = sources.A;
+    const last = new Map<string, DirectoryResult>();
+    const active = new Map<
+      string,
+      {
+        caller: "A" | "B";
+        answer: PromiseWithResolvers<Response>;
+        result: Promise<DirectoryResult>;
+      }
+    >();
+    const checks: PromiseWithResolvers<Response>[] = [];
+    // A live notification runs inside the correction. Dispatch the next
+    // demand only after the reader has released its reservation.
+    const checked = Promise.withResolvers<DirectoryResult>();
+    const finish = DirectoryIssue.prototype.finish;
+    let published: DirectoryView | undefined;
+    const settlement = vi
+      .spyOn(DirectoryIssue.prototype, "finish")
+      .mockImplementation(function (this: DirectoryIssue) {
+        const next = finish.call(this);
+        if (this.corrective && published) checked.resolve(published);
+        return next;
+      });
+    let manual: PromiseWithResolvers<Response> | undefined;
+    let correcting = false;
+    const send = vi.fn<typeof fetch>((_url, init) => {
+      if (manual) {
+        const pending = manual;
+        manual = undefined;
+        return pending.promise;
+      }
+      expect(init?.method).toBe("GET");
+      const answer = Promise.withResolvers<Response>();
+      checks.push(answer);
+      correcting = true;
+      return answer.promise;
+    });
+    vi.stubGlobal("fetch", send);
+    let listener: Extract<Step, { op: "first-listener" }> | undefined;
+    let nested: Promise<DirectoryResult> | undefined;
+    const second: string[] = [];
+    let previousOwner: string | undefined;
+    let ownerChanges = 0;
+    let removals = 0;
+    let sweeps = 0;
+    let observedAbsence = 0;
+    let held: Extract<HostLookup, { kind: "present" }> | undefined;
+    let credential = "jwt";
+    const conditional = new ListCheckReader({ bytes: 65536, count: 2 });
+    const readBase = vi.spyOn(conditional, "read");
+    let unbased = false;
+    function issue(
+      caller: "A" | "B",
+      budgetMs: number | undefined,
+      reserved: boolean,
+    ) {
+      const authority = sources[caller];
+      const answer = Promise.withResolvers<Response>();
+      manual = answer;
+      const current = () => !authority.signal.aborted;
+      const changed = (view: DirectoryView) => {
+        const x = view.lookup("X");
+        if (x.kind === "absent") observedAbsence++;
+        if (x.kind === "present") {
+          if (held && held.status() === "stale") sweeps++;
+          held = x;
+          const owner = x.row.owner?.kind;
+          if (previousOwner && owner !== previousOwner) ownerChanges++;
+          previousOwner = owner;
+        }
+        if (correcting) {
+          published = view;
+          correcting = false;
+        }
+        if (listener) {
+          const event = listener;
+          listener = undefined;
+          if (event.action === "withdraw-and-regrant") {
+            controllers.A.abort();
+            controllers.A = new AbortController();
+            sources.A = source(controllers.A);
+            const next = issue("A", undefined, false);
+            next.answer.resolve(replyRows(event.nested));
+            nested = next.result;
+          } else conditional.clear();
+        }
+        const slot = view.lookup("X");
+        if (slot.kind === "present" && slot.row.registrationRevision)
+          second.push(slot.row.registrationRevision);
+      };
+      const before = readBase.mock.calls.length;
+      const result = fetchRegisteredHostsViaHttp(AUTHN, credential, {
+        authority,
+        caller: reserved ? {} : handles[caller],
+        info,
+        current,
+        budgetMs,
+        check: {
+          reader: conditional,
+          authority: [caller, credential === "jwt" ? 1 : 2],
+          current,
+          fallback: vi.fn(),
+        },
+        ...(!shared || caller === "A"
+          ? { live: { current, bearer: () => credential, changed } }
+          : {}),
+      });
+      unbased = readBase.mock.calls.length === before;
+      return { caller, answer, result };
+    }
+    function replyRows(rows: readonly Row[]) {
+      return jsonResponse(200, { hosts: rows.map(directoryRow) });
+    }
+    const timed = steps.some(
+      (step) => step.op === "fail" && step.cause === "timeout",
+    );
+    if (timed) vi.useFakeTimers();
+    try {
+      for (const step of steps) {
+        let caller: "A" | "B" = "caller" in step ? step.caller : "A";
+        let result: DirectoryResult | undefined;
+        if (step.op === "issue")
+          active.set(
+            step.request,
+            issue(step.caller, step.budgetMs, !!step.reserve),
+          );
+        else if (step.op === "check") {
+          const answer = checks[0];
+          expect(answer).toBeDefined();
+          active.set(step.request, { caller, answer, result: checked.promise });
+        } else if (step.op === "read") {
+          const operation = issue(caller, undefined, false);
+          operation.answer.resolve(
+            step.malformedEnvelope
+              ? jsonResponse(200, { hosts: false })
+              : replyRows(step.rows),
+          );
+          result = await operation.result;
+          if (nested) await nested;
+        } else if (step.op === "answer" || step.op === "fail") {
+          const op = active.get(step.request);
+          if (!op) throw new Error("unissued request");
+          caller = op.caller;
+          if (step.op === "answer") op.answer.resolve(replyRows(step.rows));
+          else if (step.cause === "network")
+            op.answer.reject(new TypeError("offline"));
+          else await vi.advanceTimersByTimeAsync(1000);
+          result = await op.result;
+        } else if (step.op === "withdraw") controllers[caller].abort();
+        else if (step.op === "regrant-identical") {
+          controllers[caller] = new AbortController();
+          sources[caller] = source(controllers[caller]);
+          last.delete(caller);
+        } else if (step.op === "renew") credential = "renewed";
+        else if (step.op === "first-listener") listener = step;
+        if (result && "lookup" in result) {
+          const previous = last.get(caller);
+          for (const id of ["X", "Y"])
+            if (
+              previous &&
+              "lookup" in previous &&
+              Array.from(previous.ids).includes(id) &&
+              result.lookup(id).kind === "absent"
+            )
+              removals++;
+          last.set(caller, result);
+        }
+        const expected = step.expect;
+        if (!expected) continue;
+        const facts = memoryRegistrations.get(registry, "X");
+        if ("n" in expected)
+          expect(facts?.accepted.registrationRevision ?? null).toBe(expected.n);
+        if ("m" in expected)
+          expect(
+            (facts?.pending ?? facts?.accepted)?.registrationRevision ?? null,
+          ).toBe(expected.m);
+        if (expected.accepted) {
+          const accepted = directoryRow(expected.accepted);
+          expect(facts?.accepted).toEqual({
+            registrationRevision: accepted.registrationRevision,
+            publicKey: accepted.publicKey,
+            pqPublicKey: accepted.pqPublicKey,
+          });
+        }
+        if (expected.info !== undefined)
+          expect(info.mock.calls).toEqual(
+            Array.from({ length: expected.info }, () => [
+              "[host-key-pin] accepted changed key host=X",
+            ]),
+          );
+        if (expected.corrections !== undefined)
+          expect(checks).toHaveLength(expected.corrections);
+        if (expected.sweeps !== undefined) expect(sweeps).toBe(expected.sweeps);
+        if (expected.absenceSamples !== undefined)
+          expect(observedAbsence).toBe(expected.absenceSamples);
+        if (expected.ownerChanges !== undefined)
+          expect(ownerChanges).toBe(expected.ownerChanges);
+        if (expected.removals !== undefined)
+          expect(removals).toBe(expected.removals);
+        if (expected.secondListener)
+          expect(second).toEqual(expected.secondListener);
+        if (expected.outcome)
+          expect(result?.kind).toBe(
+            expected.outcome === "discarded" ? "discarded" : "failed",
+          );
+        if (expected.outcome === "timeout")
+          expect(result).toEqual({ kind: "failed", cause: "timeout" });
+        if (expected.freshRequired === false) expect(unbased).toBe(true);
+        if (expected.nextDial === "blocked")
+          expect(facts?.pending).toBeTruthy();
+        if (expected.nextDial === "hybrid")
+          expect(
+            (facts?.accepted ?? memoryRegistrations.legacy(registry, "X"))
+              ?.pqPublicKey,
+          ).toBeTruthy();
+        // The strict HTTP envelope rejects a malformed revision before
+        // even a valid neighbour can reach the per-row comparison.
+        if (name.startsWith("invalid revision ") && expected.y) {
+          expect(result?.kind).toBe("failed");
+          expect(memoryRegistrations.get(registry, "Y")).toBeNull();
+          continue;
+        }
+        const view = last.get(caller);
+        if (
+          expected.x ||
+          expected.y ||
+          expected.complete !== undefined ||
+          expected.displayX !== undefined
+        ) {
+          if (!view || !("lookup" in view)) {
+            expect(expected.x).toBeUndefined();
+            expect(expected.displayX).toBeNull();
+            continue;
+          }
+          if (expected.complete !== undefined)
+            expect(view.kind === "complete" && view.enumerate() !== null).toBe(
+              expected.complete,
+            );
+          for (const [id, value] of [
+            ["X", expected.x],
+            ["Y", expected.y],
+          ] as const) {
+            if (!value) continue;
+            const slot = view.lookup(id);
+            if (
+              value === "present" ||
+              value === "absent" ||
+              value === "withdrawn" ||
+              value === "withheld"
+            )
+              expect(slot.kind).toBe(value);
+            else
+              expect(slot).toMatchObject({
+                kind: "withheld",
+                reason: value === "unknown-coverage" ? "unknown" : value,
+              });
+          }
+          const slot = view.lookup("X");
+          if (expected.displayX !== undefined)
+            expect(
+              slot.kind === "present"
+                ? slot.row.displayName
+                : slot.kind === "withheld"
+                  ? (slot.display?.displayName ?? null)
+                  : null,
+            ).toBe(expected.displayX);
+        }
+      }
+    } finally {
+      controllers.A.abort();
+      controllers.B.abort();
+      settlement.mockRestore();
+      readBase.mockRestore();
+      if (timed) vi.useRealTimers();
     }
   });
 });

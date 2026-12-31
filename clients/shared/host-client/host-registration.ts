@@ -77,7 +77,45 @@ export interface RegistrationStore {
     registry: string,
     offers: readonly RegistrationOffer[],
     info: (line: string) => void,
+    /** Report effective transitions after publishing the batch, even if delivery retired. */
+    committed: (hostIds: readonly string[]) => void,
   ): ReadonlyMap<string, Settlement> | Promise<ReadonlyMap<string, Settlement>>;
+}
+
+type RegistrationObserver = (
+  store: RegistrationStore,
+  registry: string,
+  hostIds: readonly string[],
+) => void;
+const observers = new Set<RegistrationObserver>();
+
+/** A notice only prompts rechecking captured admissions against the live store. */
+export function observeHostRegistrations(
+  observer: RegistrationObserver,
+): () => void {
+  observers.add(observer);
+  return () => {
+    observers.delete(observer);
+  };
+}
+
+export function settleRegistrations(
+  store: RegistrationStore,
+  registry: string,
+  offers: readonly RegistrationOffer[],
+  info: (line: string) => void,
+) {
+  return store.settle(registry, offers, info, (ids) => {
+    if (!ids.length || !observers.size) return;
+    for (const observer of [...observers]) {
+      if (!observers.has(observer)) continue;
+      try {
+        observer(store, registry, ids);
+      } catch {
+        console.error("[host-key-pin] registration observer failed");
+      }
+    }
+  });
 }
 
 type RegistrationRow = Pick<
@@ -189,12 +227,13 @@ export const memoryRegistrations: RegistrationStore = {
       ? state.accepted
       : null;
   },
-  settle(registry, offers, info) {
+  settle(registry, offers, info, committed) {
     const entries =
       registries.get(registry) ?? new Map<string, RegistrationHistory>();
     registries.set(registry, entries);
 
-    const changes: string[] = [];
+    const replacements: string[] = [];
+    const transitions: string[] = [];
     const receipts = new Map(
       offers.map(
         ({ hostId, value, minimum, current }): [string, Settlement] => {
@@ -208,30 +247,34 @@ export const memoryRegistrations: RegistrationStore = {
           }
           entries.set(hostId, next);
           if (next.pending) {
+            if (
+              before?.pending?.registrationRevision !==
+              next.pending.registrationRevision
+            )
+              transitions.push(hostId);
             return [hostId, { kind: "missing-key" }];
           }
           const prior = before?.accepted;
           const replaced = prior && changed(prior, value);
-          if (replaced) changes.push(hostId);
-          return [
-            hostId,
-            {
-              kind:
-                prior &&
-                !replaced &&
-                prior.pqPublicKey === value.pqPublicKey &&
-                prior.registrationRevision === value.registrationRevision
-                  ? "unchanged"
-                  : "accepted",
-            },
-          ];
+          if (
+            prior &&
+            !before?.pending &&
+            !replaced &&
+            prior.pqPublicKey === value.pqPublicKey &&
+            prior.registrationRevision === value.registrationRevision
+          )
+            return [hostId, { kind: "unchanged" }];
+          if (replaced) replacements.push(hostId);
+          transitions.push(hostId);
+          return [hostId, { kind: "accepted" }];
         },
       ),
     );
-    for (const id of changes)
+    for (const id of replacements)
       info(
         `[host-key-pin] accepted changed key host=${id.replace(/[^a-zA-Z0-9_.-]/g, "_")}`,
       );
+    committed(transitions);
     return receipts;
   },
 };

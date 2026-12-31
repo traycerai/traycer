@@ -35,6 +35,8 @@ export type HostLookup =
       kind: "present";
       row: HostListItem;
       observedAt: number;
+      /** Original permission for a served reply. New work also needs current status. */
+      access(): boolean;
       status(): "current" | "first-k" | "stale";
     }
   | { kind: "withheld"; reason: Reason; display?: Display; cause?: unknown }
@@ -421,7 +423,7 @@ export class DirectoryIssue {
       display,
       lookup: () =>
         status() === "current"
-          ? { kind: "present", row, observedAt, status }
+          ? { kind: "present", row, observedAt, access, status }
           : { kind: "withheld", reason: "stale", display },
     };
   }
