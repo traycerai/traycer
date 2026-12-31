@@ -374,6 +374,23 @@ function afterPrepend(
   return moves.map((move) => ({ ...move, start: move.start + count }));
 }
 
+function watchMovedDraft(
+  address: ChatDraftAddress,
+  onChange: (document: JsonContent | null) => void,
+): () => void {
+  const id = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  )?.draftId;
+  return useComposerDraftStore.subscribe((state, before) => {
+    const live = selectComposerDraft(state.drafts, address);
+    const prior = selectComposerDraft(before.drafts, address);
+    if (live === prior) return;
+    if (!live || live.draftId !== id) onChange(null);
+    else if (live.content !== prior?.content) onChange(live.content);
+  });
+}
+
 // An explicit Move records the row and its own block, never the separator.
 // Watch writes so deleting a block and later retyping its words cannot revive it.
 function useMovedBlocks(address: ChatDraftAddress) {
@@ -391,20 +408,12 @@ function useMovedBlocks(address: ChatDraftAddress) {
       clear();
       if (moves.length === 0) return;
       blocks.current = moves;
-      const id = selectComposerDraft(
-        useComposerDraftStore.getState().drafts,
-        address,
-      )?.draftId;
-      stop.current = useComposerDraftStore.subscribe((state, before) => {
-        const live = selectComposerDraft(state.drafts, address);
-        const prior = selectComposerDraft(before.drafts, address);
-        if (live === prior) return;
-        if (!live || live.draftId !== id) {
+      stop.current = watchMovedDraft(address, (document) => {
+        if (document === null) {
           clear();
           return;
         }
-        if (live.content === prior?.content) return;
-        const content = live.content.content ?? [];
+        const content = document.content ?? [];
         blocks.current = blocks.current.filter(({ start, content: moved }) =>
           sameDraftHostContent(moved, {
             type: "doc",
