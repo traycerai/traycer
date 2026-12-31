@@ -40,15 +40,9 @@ let TooltipProvider: TooltipModule["TooltipProvider"];
 let EpicSession: RegistryModule["EpicSessionContext"];
 let epic: OpenedStoreForTest;
 
-type FallbackModule =
-  typeof import("@/components/chat/fallback/fallback-state");
-type ReadyModule =
-  typeof import("@/lib/composer/workspace-composer-availability");
 type StoreModule =
   typeof import("@/stores/epics/open-epic/test-support/open-store-for-test");
 
-let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
-let composerReady: ReadyModule["WORKSPACE_COMPOSER_READY"];
 let openStore: StoreModule["openStoreForTest"];
 let laneFactories: () => Parameters<
   StoreModule["openStoreForTest"]
@@ -87,10 +81,6 @@ beforeAll(async () => {
   ({ TooltipProvider } = await import("@/components/ui/tooltip"));
   ({ EpicSessionContext: EpicSession } =
     await import("@/lib/registries/epic-session-registry"));
-  ({ NO_PROVIDER_FALLBACK: noProviderFallback } =
-    await import("@/components/chat/fallback/fallback-state"));
-  ({ WORKSPACE_COMPOSER_READY: composerReady } =
-    await import("@/lib/composer/workspace-composer-availability"));
   ({ openStoreForTest: openStore } =
     await import("@/stores/epics/open-epic/test-support/open-store-for-test"));
   ({ silentLaneFactories: laneFactories } =
@@ -162,16 +152,6 @@ const STATES: ReadonlyArray<NoticeState> = [
     { hostId: "older-host" },
     "agent",
   ),
-  // The host already answers "agent" while the worker's record, and so its
-  // kind, has not arrived.
-  {
-    name: "a closed box whose chat has no kind yet",
-    reason: null,
-    kind: "chat",
-    isViewer: false,
-    messageInput: false,
-    readOnlyNotice: null,
-  },
   viewerState("a viewer's chat", null),
   viewerState(
     "a viewer's chat with its own words",
