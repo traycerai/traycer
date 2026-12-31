@@ -468,23 +468,23 @@ export function createTurnReducer(): TurnReducer {
     turns: TurnManifest[],
     roster: readonly string[] | undefined,
   ) {
-    // A snapshot names every owner with a record not yet stored. The next one
-    // can omit an owner that finished in between, so only an unfinished or
-    // unplaced owner depends on staying named. Omitted settled history stays
-    // proven across epoch changes on this subscription. Reconnect clears the
-    // roster.
+    // The roster names an owner only while one of its records is not yet
+    // stored, even if its turn is still running. Once an owner has a place in
+    // the index, only a manifest or the index can remove it. Omitted owners
+    // stay proven across epoch changes on this subscription. Reconnect clears
+    // the roster.
     if (roster) {
       live.clear();
       for (const id of roster) live.add(id);
-      for (const t of turns)
-        if (t.terminal && t.placement.rows.some((row) => row.ordinal !== null))
-          live.delete(t.turnId);
     } else {
       for (const t of turns) {
         if (t.terminal || t.state === "removed") live.delete(t.turnId);
         else if (t.turnId.startsWith("t/")) live.add(t.turnId);
       }
     }
+    for (const t of turns)
+      if (t.placement.rows.some((row) => row.ordinal !== null))
+        live.delete(t.turnId);
   }
 
   function replaceTargets(next: Map<string, Target>, touched: Set<string>) {

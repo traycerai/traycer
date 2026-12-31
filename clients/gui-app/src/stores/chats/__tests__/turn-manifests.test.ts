@@ -5,7 +5,7 @@ import type {
   TurnManifest,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnReducer } from "../turn-manifests";
-import type { TurnReduction } from "../turn-records";
+import type { TurnInput, TurnReduction } from "../turn-records";
 import { turnMessage } from "./range-record-fixtures";
 import {
   bodies,
@@ -529,9 +529,9 @@ describe("turn renames", () => {
     ]);
   });
 
-  describe("a finished owner the roster still named", () => {
-    const finished = (id: string, ordinal: number | null) => {
-      const t = { ...manifest(id, x), terminal: true };
+  describe("an owner that the next snapshot no longer names", () => {
+    const owner = (id: string, terminal: boolean, ordinal: number | null) => {
+      const t = { ...manifest(id, x), terminal };
       t.placement.rows.push({
         rowId: "row-x",
         ordinal,
@@ -540,18 +540,15 @@ describe("turn renames", () => {
       });
       return t;
     };
-    const next = (
-      id: string,
-      ordinal: number | null,
-      turns: TurnManifest[],
-    ) => {
+    const named = (t: TurnManifest): TurnInput => ({
+      kind: "snapshot",
+      turns: [t],
+      liveTurnIds: [t.turnId],
+      bodies: bodies(x),
+    });
+    const after = (first: TurnInput, turns: TurnManifest[]) => {
       const reducer = createTurnReducer();
-      reducer.apply({
-        kind: "snapshot",
-        turns: [finished(id, ordinal)],
-        liveTurnIds: [id],
-        bodies: bodies(x),
-      });
+      reducer.apply(first);
       return reducer.apply({
         kind: "snapshot",
         turns,
@@ -561,18 +558,27 @@ describe("turn renames", () => {
       });
     };
 
-    it.each(["t/x", "m/x"])("keeps %s when the next one omits it", (id) => {
-      const state = next(id, 0, []);
-      expect(drawn(state)).toEqual([[id, x.tag]]);
+    it.each([
+      ["a finished turn", named(owner("t/x", true, 0))],
+      ["a sent message", named(owner("m/x", true, 0))],
+      ["a running turn", named(owner("t/x", false, 0))],
+      [
+        "a running turn last seen in a frame",
+        turn([owner("t/x", false, 0)], x),
+      ],
+    ])("keeps %s that has a place in the index", (_, first) => {
+      const state = after(first, []);
+      expect(drawn(state).map(([, tag]) => tag)).toEqual([x.tag]);
       expect(state.publication.frozen.size).toBe(0);
     });
 
-    it("drops it at once when the next one says it was removed", () => {
-      expect(drawn(next("m/x", 0, [manifest("m/x")]))).toEqual([]);
+    it("drops it at once when its manifest says it was removed", () => {
+      const first = named(owner("m/x", true, 0));
+      expect(drawn(after(first, [manifest("m/x")]))).toEqual([]);
     });
 
-    it("drops an omitted message that never had a place in the index", () => {
-      expect(drawn(next("m/x", null, []))).toEqual([]);
+    it("drops a message without a place in the index", () => {
+      expect(drawn(after(named(owner("m/x", true, null)), []))).toEqual([]);
     });
   });
 
