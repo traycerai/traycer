@@ -526,7 +526,8 @@ export function backgroundMutationOutcome<TOk>(
  *     Every implicit converge - the reconciler, launch convergence, the
  *     selection ports, and Doctor's `converge-ready` - is this, which is what
  *     keeps a deliberately downgraded host from being reverted by liveness.
- *     A missing or yanked install still gets the pinned host.
+ *     An absent host can still bootstrap. Background starts need fresh
+ *     automatic update permission to replace a withdrawn version.
  *   - `pinned-minimum` (`host ensure` with no flag, the CLI's default
  *     satisfaction policy): additionally reinstall when the installed version
  *     is BELOW this build's pinned host. Explicit and version-seeking by

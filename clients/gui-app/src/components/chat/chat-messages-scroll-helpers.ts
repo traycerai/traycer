@@ -268,9 +268,8 @@ export function selectActiveUserMessageId(
   viewportRowMessageId: string | null,
   atBottom: boolean,
 ): string | null {
-  // The minimap rail only lists human-sent rows, so the active id must be
-  // selected from the same set - agent-to-agent traffic renders as
-  // `role: "user"` but never appears as a rail dot.
+  // Agent-to-agent traffic renders as `role: "user"` too, and is no person's
+  // message.
   const userMessages = messages.filter(isHumanUserMessage);
   if (userMessages.length === 0) return null;
   if (atBottom) return userMessages.at(-1)?.id ?? null;

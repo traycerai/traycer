@@ -71,7 +71,7 @@ export interface HostEnsureArgs {
   // Liveness-only convergence: keep any installed, non-yanked host rather than
   // reinstalling this build's pin over it. The desktop passes it for its
   // background intent. Surfaced as `--keep-installed`. See `EnsureHostOptions`.
-  readonly keepInstalled: boolean;
+  readonly keepInstalled: boolean | "preserve";
   /** See `HostApplyArgs.attemptAdoption`. `null` for an ordinary invocation. */
   readonly attemptAdoption: string | null;
   /**

@@ -232,7 +232,7 @@ export async function observeLocalArchiveInstallQuiescence(
   return await observeSwapQuiescence(environment, surveyRoots, logger);
 }
 
-async function installDirectoryIsEmpty(path: string): Promise<boolean> {
+export async function installDirectoryIsEmpty(path: string): Promise<boolean> {
   try {
     return (
       (await lstat(path)).isDirectory() && (await readdir(path)).length === 0

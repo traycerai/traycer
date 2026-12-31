@@ -13,6 +13,12 @@ import {
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
+import { installDirectoryIsEmpty } from "./swap-quiescence";
+import {
+  refuseInstallRecovery,
+  restoreInstallFromAside,
+} from "../installer/restore-install";
+import { hostInstallDir } from "../store/paths";
 import { readInstalledFloorOperands } from "./installed-store-formats";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
@@ -183,7 +189,7 @@ export type HostSatisfactionPolicy =
    * protocol negotiation, never a `hostVersion` ordering, so a static semver
    * floor would proxy the wrong quantity.
    */
-  | { readonly kind: "viability" }
+  | { readonly kind: "viability"; readonly preserveWithdrawn?: boolean }
   | { readonly kind: "exact"; readonly version: string }
   /**
    * This build's own host archive: converge to `version`, but never BACKWARDS
@@ -366,7 +372,7 @@ export async function provisionHost(
 
   // Lock-free fast path: a healthy, already-provisioned host is the
   // overwhelmingly common case (persistent service across launches).
-  const fast = await readProvisionState(controller, label, opts.runtime);
+  const fast = await readProvisionState(controller, label, opts);
   opts.runtime.logger.debug("Host provisioning fast-path state read", {
     environment: opts.runtime.environment,
     installed: fast.installed,
@@ -603,11 +609,7 @@ async function startOverUpdateAttempt(
           capability,
           relaunchOptions,
           async (): Promise<ProvisionUnderLockOutcome> => {
-            const state = await readProvisionState(
-              controller,
-              label,
-              opts.runtime,
-            );
+            const state = await readProvisionState(controller, label, opts);
             if (
               await isSatisfied(
                 state,
@@ -716,9 +718,7 @@ async function awaitSupervisorRelaunch(
     case "host-ready":
       return {
         kind: "result",
-        result: noopResult(
-          await readProvisionState(controller, label, opts.runtime),
-        ),
+        result: noopResult(await readProvisionState(controller, label, opts)),
       };
     case "supervisor-gone":
       return { kind: "supervisor-gone" };
@@ -769,11 +769,7 @@ async function restartServiceOverStalledSupervisor(
         capability,
         contenderOptions,
         async (): Promise<ProvisionUnderLockOutcome> => {
-          const state = await readProvisionState(
-            controller,
-            label,
-            opts.runtime,
-          );
+          const state = await readProvisionState(controller, label, opts);
           if (
             await isSatisfied(
               state,
@@ -898,7 +894,14 @@ async function provisionInSegment(
     // Recheck an apparent gap under the execution lock before staging.
     const current = fast.installed
       ? fast
-      : await readProvisionState(controller, label, opts.runtime);
+      : opts.satisfaction.kind === "viability" &&
+          opts.satisfaction.preserveWithdrawn
+        ? await withCliAttemptMutation(capability, contenderOptions, () =>
+            readLockedProvisionState(controller, label, opts, () =>
+              requireCliUpdateMutationCapability(capability, contenderOptions),
+            ),
+          )
+        : await readProvisionState(controller, label, opts);
     if (
       !fast.installed &&
       !opts.force &&
@@ -1098,7 +1101,13 @@ async function provisionUnderLock(
         // Re-read inside the lock so a caller that lost the race observes the
         // now-provisioned state and short-circuits instead of redundantly
         // downloading.
-        const state = await readProvisionState(controller, label, opts.runtime);
+        const state = await readLockedProvisionState(
+          controller,
+          label,
+          opts,
+          () =>
+            requireCliUpdateMutationCapability(capability, contenderOptions),
+        );
         opts.runtime.logger.debug("Host provisioning locked state read", {
           environment: opts.runtime.environment,
           installed: state.installed,
@@ -1577,7 +1586,7 @@ async function commitInstall(
       exitCode: 1,
     });
   }
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
   if (!post.installed) {
     throw cliError({
       code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
@@ -1683,7 +1692,7 @@ async function runServiceRegister(
       "Registration kept the task disabled",
     );
   }
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,
   );
@@ -1971,7 +1980,7 @@ async function startedResult(
   state: ProvisionState,
   priorServiceState: ServiceState,
 ): Promise<HostProvisionResult> {
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,
   );
@@ -2011,13 +2020,52 @@ async function attestedGenerationFromCurrentRecord(
   return encodeInstallGeneration(record);
 }
 
+// Under both locks, before staging and again at the install decision.
+// An interrupted swap can leave only install.old-*. Waiting for the
+// installer's own recovery would admit a replacement over those bytes.
+async function readLockedProvisionState(
+  controller: ServiceController,
+  label: ServiceLabel,
+  opts: ProvisionHostOptions,
+  verify: () => Promise<void>,
+): Promise<ProvisionState> {
+  const state = await readProvisionState(controller, label, opts);
+  if (
+    state.installed ||
+    opts.satisfaction.kind !== "viability" ||
+    !opts.satisfaction.preserveWithdrawn
+  )
+    return state;
+
+  const environment = opts.runtime.environment;
+  const recovery = await restoreInstallFromAside(
+    environment,
+    verify,
+    "preserve",
+  );
+  if (recovery.kind === "intact" || recovery.kind === "restored") {
+    const recovered = await readProvisionState(controller, label, opts);
+    if (recovered.installed) return recovered;
+  }
+  if (recovery.kind === "no-aside") {
+    // A known version can still be repaired with that exact version.
+    if (
+      state.version !== null ||
+      (await installDirectoryIsEmpty(hostInstallDir(environment)))
+    )
+      return state;
+  }
+  return refuseInstallRecovery(environment);
+}
+
 async function readProvisionState(
   controller: ServiceController,
   label: ServiceLabel,
-  runtime: RuntimeContext,
+  { runtime, satisfaction }: ProvisionHostOptions,
 ): Promise<ProvisionState> {
-  // A malformed install record is treated as "not present" so provisioning
-  // self-heals rather than wedging. A status probe that fails reads as not
+  // With no permission to change versions, an unreadable record cannot
+  // prove first install. Otherwise keep the existing self-healing path.
+  // A status probe that fails reads as not
   // registered and not running too, but is marked unreadable: the register
   // branch is closed to it (see `ProvisionState.statusReadable`).
   let record: HostInstallRecord | null = null;
@@ -2026,7 +2074,8 @@ async function readProvisionState(
   } catch (err) {
     if (
       !(err instanceof CliError) ||
-      err.code !== CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID
+      err.code !== CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID ||
+      (satisfaction.kind === "viability" && satisfaction.preserveWithdrawn)
     )
       throw err;
     runtime.logger.warn("Host provisioning install record probe failed", {
@@ -2121,6 +2170,9 @@ async function versionSatisfied(
   }
   if (state.version === null) return false;
   if (satisfaction.kind === "viability") {
+    // An unattended Desktop start without consent may only repair the
+    // installed version. checkRepairVersion also enforces this for missing bytes.
+    if (satisfaction.preserveWithdrawn) return true;
     // Installed + not-yanked: any readable installed version is viable unless
     // the registry has explicitly withdrawn it. The yank check fails open (a
     // registry miss/outage reads as not-yanked), which is the right bias for a

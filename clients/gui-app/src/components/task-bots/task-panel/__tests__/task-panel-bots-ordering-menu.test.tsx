@@ -108,6 +108,31 @@ describe("Bots filter menu ordering", () => {
     expect(button.getAttribute("aria-label")).toBe("Filter bots");
   });
 
+  it.each([
+    ["updated", "desc", "Last updated descending"],
+    ["updated", "asc", "Last updated ascending"],
+    ["created", "desc", "Date created descending"],
+    ["created", "asc", "Date created ascending"],
+    ["name", "desc", "Name descending"],
+    ["name", "asc", "Name ascending"],
+  ] as const)(
+    "says a sort by %s %s in the button's name and tooltip",
+    async (field, direction, said) => {
+      const epicId = `ordering-menu-said-${field}-${direction}`;
+      useLeftPanelStore
+        .getState()
+        .setBotsOrdering(epicId, { field, direction });
+      const user = mountFilter(epicId, false);
+      const button = screen.getByRole("button", {
+        name: `Filter bots, ordered by ${said}`,
+      });
+      await user.hover(button);
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        `Filter bots, ordered by ${said}`,
+      );
+    },
+  );
+
   it("reads Relevance, disabled, while the list is searched", async () => {
     useLeftPanelStore.getState().setBotsOrdering("ordering-menu-searching", {
       field: "name",
