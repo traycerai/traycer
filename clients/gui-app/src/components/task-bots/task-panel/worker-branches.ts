@@ -7,6 +7,8 @@ export interface WorkerCounts {
 }
 
 interface Branch {
+  /** Includes work under archived threads without duplicating disclosure counts. */
+  retained: number | undefined;
   counts: WorkerCounts | undefined;
   ordered: readonly string[] | undefined;
   listed: number;

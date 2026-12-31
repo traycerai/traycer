@@ -1,6 +1,6 @@
-import { workerListed, workerUrgency } from "./worker-index";
+import { keptRoot, workerListed, workerUrgency } from "./worker-index";
 import {
-  KeptRootsContext,
+  KeptBotsContext,
   PanelWorkersContext,
   type PanelWorkers,
 } from "./panel-worker-context";
@@ -453,7 +453,7 @@ function BotsListContent(
   },
 ) {
   const { removed, showArchived, pending, ...list } = props;
-  const kept = use(KeptRootsContext);
+  const kept = use(KeptBotsContext);
   const archived = useMemo(() => {
     if (showArchived || !kept) return removed;
     return removed.filter((bot) => kept.has(bot.chat.id));
@@ -1295,8 +1295,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       archivedThreads: hasArchived
         ? bot.archivedThreads
         : bot.archivedThreads.filter(
-            (chat) =>
-              !input.filtered && projection.order.keptRoots.has(chat.id),
+            (chat) => !input.filtered && keptRoot(projection.order, chat.id),
           ),
       live: { bot, display: displayRows, shown, cloud, open: input.open },
     });
@@ -1659,9 +1658,7 @@ function archivedBotBlock(
       projection,
       archivedThreads: projection.showArchived
         ? bot.threads
-        : bot.threads.filter((thread) =>
-            projection.order.keptRoots.has(thread.id),
-          ),
+        : bot.threads.filter((thread) => keptRoot(projection.order, thread.id)),
       live: null,
     });
   } else {

@@ -1,4 +1,5 @@
 import {
+  keptRoot,
   workerListed,
   type WorkerIndex,
   type WorkerOrder,
@@ -266,7 +267,7 @@ export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
             !workerOrder ||
             !(worker
               ? workerListed(workerOrder, worker)
-              : workerOrder.keptRoots.has(row.id))
+              : keptRoot(workerOrder, row.id))
           )
             return [];
         }
@@ -355,7 +356,7 @@ export function taskSearchResults(
     (input.workerOrder !== null &&
       (result.subject.kind === "bot" || result.subject.kind === "thread") &&
       result.subject.chat.archivedAt !== null &&
-      !input.workerOrder.keptRoots.has(result.key));
+      !keptRoot(input.workerOrder, result.key));
   return {
     missing,
     inBots: found.filter((result) => !inOther(result)),

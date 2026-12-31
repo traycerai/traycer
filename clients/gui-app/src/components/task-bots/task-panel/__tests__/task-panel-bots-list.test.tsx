@@ -20,6 +20,8 @@ import {
 } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
+import type { ArchivedTaskBot } from "../task-bots-model";
+import * as taskBotsHooks from "../use-task-bots";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -2150,6 +2152,61 @@ describe("Show archived", () => {
     );
   });
 
+  it.each([false, true])(
+    "keeps worker search and the list in step at an unchanged archive timestamp (initially archived=%s)",
+    async (initiallyArchived) => {
+      const child = {
+        ...worker("saffron", "cached-starter", 800),
+        createdAt: 2,
+      };
+      mountBotsList([
+        archived(bot("cached-starter", 900)),
+        { ...child, archivedAt: initiallyArchived ? child.updatedAt : null },
+        worker("peer", "cached-starter", 700),
+      ]);
+      setWorking(["saffron", "peer"]);
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
+      const user = userEvent.setup();
+      const search = screen.getByTestId("task-panel-bots-search-input");
+      const check = async (hidden: boolean) => {
+        expect(
+          screen
+            .getAllByTestId("task-panel-worker-row")
+            .map((row) => row.dataset.chatId),
+        ).toEqual(hidden ? ["peer"] : ["saffron", "peer"]);
+        await user.type(search, "saffron");
+        const name = /^Worker of Bot cached-starter:\s*Worker saffron$/;
+        if (hidden) {
+          await screen.findByTestId("task-panel-bots-search-empty");
+          expect(screen.queryByRole("button", { name })).toBeNull();
+        } else await screen.findByRole("button", { name });
+        await user.clear(search);
+      };
+      await check(initiallyArchived);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("task list is not warm");
+      const { chats } = handle.store.getState();
+      const current = chats.byId[child.id];
+      act(() => {
+        handle.store.setState({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [child.id]: {
+                ...current,
+                archivedAt: initiallyArchived ? null : current.updatedAt,
+              },
+            },
+          },
+        });
+      });
+      await check(!initiallyArchived);
+    },
+  );
+
   it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
@@ -2284,6 +2341,54 @@ describe("the Bots filter menu", () => {
       }),
     );
   }
+
+  it.each([
+    { enabled: true, enter: false },
+    { enabled: true, enter: true },
+    { enabled: false, enter: true },
+  ])(
+    "recovers focus when a filtered parent clears with a failed child (workers=$enabled, Enter=$enter)",
+    async ({ enabled, enter }) => {
+      const mounted = mountBotsList([
+        bot("focus-bot", 900),
+        worker("focus-parent", "focus-bot", 800),
+        worker("focus-child", "focus-parent", 700),
+      ]);
+      botsListState.unreadFailures = new Set(["focus-parent", "focus-child"]);
+      act(() => mounted.view.rerender(mounted.panelTree("visible")));
+      act(() =>
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, enabled),
+      );
+      const user = await openMenu();
+      await chooseStatus(user, "Failed");
+      await user.keyboard("{Escape}");
+
+      const parentLink = screen.getByRole("button", {
+        name: /^Worker · Worker focus-parent in /,
+      });
+      act(() => parentLink.focus());
+      expect(document.activeElement).toBe(parentLink);
+      if (enter) {
+        await user.keyboard("{Enter}");
+        const active = makeSelectActiveTileRef(botsListState.tabId);
+        expect(active(useEpicCanvasStore.getState())?.id).toBe("focus-parent");
+      }
+      botsListState.unreadFailures = new Set(["focus-child"]);
+      act(() => mounted.view.rerender(mounted.panelTree("visible")));
+
+      const childLink = screen.getByRole("button", {
+        name: /^Worker · Worker focus-child in /,
+      });
+      expect(document.activeElement).toBe(enabled ? childLink : document.body);
+      expect(
+        screen.queryByRole("button", {
+          name: /^Worker · Worker focus-parent in /,
+        }),
+      ).toBeNull();
+    },
+  );
 
   it("shares one status selection between the filter badge and menu, leaving archive visibility alone", async () => {
     botsListState.unreadReplies = new Set(["botA"]);
@@ -4044,6 +4149,57 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(drawn(row, ".working-dots")).toHaveLength(0);
     },
   );
+
+  it("does not revisit removed bots when a retained thread's count changes", () => {
+    setShowArchived(false);
+    let visits = 0;
+    const useInventory = taskBotsHooks.useArchivedTaskBots;
+    const wrappedInventories = new WeakMap<
+      readonly ArchivedTaskBot[],
+      readonly ArchivedTaskBot[]
+    >();
+    const inventory = vi
+      .spyOn(taskBotsHooks, "useArchivedTaskBots")
+      .mockImplementation((enabled) => {
+        const removed = useInventory(enabled);
+        if (!enabled) return removed;
+        const previous = wrappedInventories.get(removed);
+        if (previous !== undefined) return previous;
+        const wrapped = removed.map((entry) => ({
+          threads: entry.threads,
+          get chat() {
+            visits += 1;
+            return entry.chat;
+          },
+        }));
+        wrappedInventories.set(removed, wrapped);
+        return wrapped;
+      });
+    onTestFinished(() => {
+      inventory.mockRestore();
+    });
+    mountBotsList([
+      bot("retained-live-bot", 900),
+      archived(thread("retained-thread", "retained-live-bot", 800)),
+      worker("retained-one", "retained-thread", 700),
+      worker("retained-two", "retained-thread", 600),
+      ...Array.from({ length: 80 }, (_, at) =>
+        archived(
+          bot(`inventory-removed-${String(at).padStart(2, "0")}`, 500 - at),
+        ),
+      ),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    expect(visits).toBeGreaterThan(0);
+    visits = 0;
+    setWorking(["retained-one"]);
+    expect(visits).toBe(0);
+    setWorking(["retained-one", "retained-two"]);
+
+    expect(visits).toBe(0);
+  });
 
   it("reuses the open archived block through live worker counts and unrelated ordering changes", () => {
     const outline = vi.spyOn(outlines, "workerOutline");

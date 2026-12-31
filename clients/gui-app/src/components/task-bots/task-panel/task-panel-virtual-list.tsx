@@ -4,7 +4,6 @@ import {
   PanelWorkersContext,
   type PanelScroll,
 } from "./panel-worker-context";
-import type { WorkerOrder } from "./worker-index";
 import type { WorkerFold } from "./worker-outline";
 import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
@@ -948,7 +947,7 @@ export function TaskPanelVirtualList(props: {
           </span>
           {workers ? (
             <WorkerListPosition
-              order={workers.order}
+              requested={() => pendingScroll.current !== null}
               region={region}
               indexes={indexByKey}
               rows={rows}
@@ -974,7 +973,7 @@ export function TaskPanelVirtualList(props: {
 }
 
 interface PositionProps {
-  order: WorkerOrder;
+  requested: () => boolean;
   region: HTMLElement | null;
   indexes: ReadonlyMap<string, number>;
   rows: readonly PanelVirtualRow[];
@@ -1031,9 +1030,17 @@ class WorkerListPosition extends Component<
   Position | null
 > {
   override getSnapshotBeforeUpdate(old: PositionProps): Position | null {
-    const { region, indexes, order } = this.props;
+    const { region, indexes, rows } = this.props;
     const scroller = region?.parentElement;
-    if (!region || !scroller || order === old.order || indexes === old.indexes)
+    // A filtered link can leave even when its descendants preserve its rank.
+    // A pure append can't displace an existing key.
+    if (
+      this.props.requested() ||
+      !region ||
+      !scroller ||
+      old.rows === rows ||
+      old.rows.every((row, i) => row.key === rows[i]?.key)
+    )
       return null;
     const active = region.ownerDocument.activeElement;
     return {

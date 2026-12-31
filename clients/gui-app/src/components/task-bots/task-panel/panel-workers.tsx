@@ -68,7 +68,7 @@ import {
 } from "@/stores/task-bots/worker-pages";
 import {
   WorkerStatusContext,
-  KeptRootsContext,
+  KeptBotsContext,
   type WorkerStatus,
   PanelScrollContext,
   PanelWorkersContext,
@@ -100,9 +100,9 @@ export function WorkerStatusProvider(props: {
       {props.enabled ? (
         <WorkerStatusReader epicId={props.epicId} publish={publish} />
       ) : null}
-      <KeptRootsContext value={current?.order.keptRoots ?? null}>
+      <KeptBotsContext value={current?.order.keptBots ?? null}>
         {props.children}
-      </KeptRootsContext>
+      </KeptBotsContext>
     </WorkerStatusContext>
   );
 }

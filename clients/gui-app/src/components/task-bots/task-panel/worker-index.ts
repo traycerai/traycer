@@ -158,10 +158,23 @@ export function indexWorkers(
     }
   }
   const children = siblingOrder(groups, previous);
-  const slots = new Map(
-    Array.from(children.keys(), (id, i) => [id, i] as const),
-  );
+  const slots = branchSlots(children.keys(), blocks.keys(), bots);
   return { workers, children, blocks, byFailureKey, liveCount, slots };
+}
+
+function branchSlots(
+  parents: Iterable<string>,
+  botIds: Iterable<string>,
+  bots: ReadonlyMap<string, TaskChatRow>,
+) {
+  const slots = new Map(Array.from(parents, (id, i) => [id, i] as const));
+  // A removed bot can have active threads without any direct children.
+  for (const id of botIds) {
+    const bot = bots.get(id);
+    if (bot && bot.archivedAt !== null && !slots.has(id))
+      slots.set(id, slots.size);
+  }
+  return slots;
 }
 
 function siblingOrder(
@@ -199,7 +212,7 @@ export interface WorkerOrder {
   readonly index: WorkerIndex;
   readonly states: WorkerStates;
   readonly branches: BranchPage;
-  readonly keptRoots: ReadonlyMap<string, number>;
+  readonly keptBots: ReadonlySet<string>;
   readonly dirtyBots: ReadonlySet<string>;
 }
 
@@ -210,6 +223,10 @@ function branchAt(order: WorkerOrder, id: string) {
 
 export function workerCounts(order: WorkerOrder, id: string) {
   return branchAt(order, id)?.counts;
+}
+
+export function keptRoot(order: WorkerOrder, id: string) {
+  return order.keptBots.has(id) || workerCounts(order, id) !== undefined;
 }
 
 export function workerChildren(
@@ -338,28 +355,16 @@ function changedCounts(
 ) {
   const counts = new Map<string, WorkerCounts>();
   const touched = new Set<string>();
-  // A thread owns its disclosure. Its archived bot is retained separately
-  // without giving the bot a second arrow or duplicating the thread's count.
-  let retained: Map<string, number> | undefined;
+  const retained = new Map<string, number>();
   const contribute = (worker: PanelWorker, delta: number) => {
-    if (!delta || worker.root.archivedAt === null) return;
-    const roots = (retained ??= new Map(before?.keptRoots));
-    const adjust = (id: string) => {
-      const count = (roots.get(id) ?? 0) + delta;
-      if (count) roots.set(id, count);
-      else roots.delete(id);
-    };
-    adjust(worker.root.id);
-    if (worker.bot.archivedAt !== null && worker.bot !== worker.root)
-      adjust(worker.bot.id);
+    if (!delta || worker.bot.archivedAt === null) return;
+    const id = worker.bot.id;
+    const prior = before ? branchAt(before, id)?.retained : undefined;
+    retained.set(id, (retained.get(id) ?? prior ?? 0) + delta);
   };
   if (!before) {
     addInitialCounts(index, states, { counts, touched }, contribute);
-    return {
-      counts,
-      touched,
-      keptRoots: retained ?? new Map<string, number>(),
-    };
+    return { counts, touched, retained };
   }
   for (const id of changedWorkers(before.states, states)) {
     let worker = index.workers.get(id);
@@ -380,7 +385,7 @@ function changedCounts(
       worker = index.workers.get(parent);
     }
   }
-  return { counts, touched, keptRoots: retained ?? before.keptRoots };
+  return { counts, touched, retained };
 }
 
 function nonempty(counts: WorkerCounts | undefined) {
@@ -435,12 +440,14 @@ function orderBranch(
       old?.ordered &&
       siblings.every((key) => {
         const worker = index.workers.get(key);
+        const prior = previous.index.workers.get(key);
         return (
           worker &&
+          prior &&
           group(worker) ===
             siblingGroup(
-              worker,
-              workerUrgency(worker, previous.states),
+              prior,
+              workerUrgency(prior, previous.states),
               workerCounts(previous, key),
             )
         );
@@ -493,7 +500,7 @@ export function orderWorkers(
     working: signals.activity.working,
     turn: signals.activity.turn,
   };
-  const { counts, touched, keptRoots } = changedCounts(index, states, before);
+  const { counts, touched, retained } = changedCounts(index, states, before);
   if (before && !touched.size) return before;
   const nested = (id: string) => {
     if (counts.has(id)) return nonempty(counts.get(id));
@@ -517,9 +524,9 @@ export function orderWorkers(
         dirtyBots.add(current.bot.id);
     }
   }
-  const branches = updateBranches(
+  const { branches, keptBots } = updateBranches(
     index,
-    { counts, dirtyParents, group },
+    { counts, dirtyParents, group, retained },
     before,
     previous,
   );
@@ -528,7 +535,7 @@ export function orderWorkers(
     states,
     branches,
     dirtyBots,
-    keptRoots,
+    keptBots,
   };
 }
 
@@ -536,6 +543,7 @@ function updateBranches(
   index: WorkerIndex,
   changes: {
     counts: ReadonlyMap<string, WorkerCounts>;
+    retained: ReadonlyMap<string, number>;
     dirtyParents: ReadonlySet<string>;
     group: (worker: PanelWorker) => number;
   },
@@ -556,8 +564,48 @@ function updateBranches(
         };
     branches = writeBranch(branches, slot, {
       counts: nonempty(count),
+      retained: old?.retained,
       ...sorted,
     });
   }
-  return branches;
+  return updateKeptBots(
+    index,
+    { branches, retained: changes.retained },
+    before,
+    previous,
+  );
+}
+
+function updateKeptBots(
+  index: WorkerIndex,
+  update: { branches: BranchPage; retained: ReadonlyMap<string, number> },
+  before: WorkerOrder | null,
+  previous: WorkerOrder | null,
+) {
+  let { branches } = update;
+  const membership = before?.keptBots ?? new Set<string>();
+  let changed: Set<string> | undefined;
+  for (const [id, count] of update.retained) {
+    const slot = index.slots.get(id);
+    if (slot === undefined) continue;
+    const branch = readBranch(branches, slot) ?? {
+      counts: undefined,
+      listed: 0,
+      ordered: undefined,
+    };
+    branches = writeBranch(branches, slot, { ...branch, retained: count });
+    if (membership.has(id) === count > 0) continue;
+    changed ??= new Set(membership);
+    if (count) changed.add(id);
+    else changed.delete(id);
+  }
+  const keptBots = changed ?? membership;
+  if (
+    !before &&
+    previous &&
+    previous.keptBots.size === keptBots.size &&
+    [...keptBots].every((id) => previous.keptBots.has(id))
+  )
+    return { branches, keptBots: previous.keptBots };
+  return { branches, keptBots };
 }
