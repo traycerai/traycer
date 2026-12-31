@@ -10,7 +10,7 @@ function facts(overrides: Partial<GettingStartedFacts>): GettingStartedFacts {
     hasTask: false,
     hasSecret: false,
     hasSecondHost: false,
-    sandboxStaged: false,
+    creditsPayer: null,
     creditsAboveZero: false,
     thisComputersMove: "unknown",
     ...overrides,
@@ -34,7 +34,7 @@ describe("gettingStartedVisibleCards", () => {
   it("shows the credits step while a sandbox is staged", () => {
     const staged = facts({
       ...ALL_BUT_CREDITS,
-      sandboxStaged: true,
+      creditsPayer: { type: "PERSONAL" },
     });
     expect(gettingStartedVisibleCards(staged).map((card) => card.id)).toEqual([
       "provider",
