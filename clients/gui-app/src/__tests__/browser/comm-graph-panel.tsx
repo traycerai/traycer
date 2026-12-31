@@ -24,7 +24,8 @@ import "@/index.css";
  */
 
 const ROW_COUNT = 250;
-const PENDING = new URLSearchParams(window.location.search).has("pending");
+const params = new URLSearchParams(window.location.search);
+const PENDING = params.has("pending");
 /** One more than the panel draws at a step. */
 const NEWER_ROWS = 101;
 /** Messages that come late, all sent just after row 245. */
@@ -32,6 +33,10 @@ const LATE_ROWS = 1_000;
 /** Takes the oldest drawn rows too, from well above the middle of the list. */
 const DROPPED_ROWS = 170;
 const PHRASE = "The notes say what changes for each package.";
+const LAST_PREVIEW =
+  params.get("pending") === "toggle"
+    ? `${PHRASE} ${PHRASE} Please check.`
+    : `${PHRASE} Please check.`;
 
 /** Rows numbered `from` to `to`, oldest first. */
 function numberedEvents(from: number, to: number): CommGraphEvent[] {
@@ -49,7 +54,7 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
       expectReply: false,
       messageText:
         PENDING && id === ROW_COUNT
-          ? `${PHRASE} Please check.`
+          ? LAST_PREVIEW
           : `Row ${String(id)}. ${`${PHRASE} `.repeat(id % 4)}`,
       noticeReason: null,
       originKind: null,

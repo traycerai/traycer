@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
@@ -217,14 +217,17 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(eventList().scrollTop).toBe(bottomScrollTop());
   });
 
-  describe("when the list gets shorter while text is pending", () => {
+  describe("when the message list resizes", () => {
+    beforeEach(() => {
+      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    });
+
     afterEach(() => {
       vi.unstubAllGlobals();
       DeliverableResizeObserver.instances.clear();
     });
 
     function openThread() {
-      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
       const pending = numberedEvents(1, 2);
       const rest = [
         ...numberedEvents(3, 49),
@@ -240,6 +243,7 @@ describe("CommGraphThreadPanel long threads", () => {
       let width = 400;
       let height = 300;
       Object.defineProperties(list, {
+        clientWidth: { get: () => width },
         clientHeight: { get: () => height },
         scrollTop: { value: 700, writable: true },
       });
@@ -303,22 +307,89 @@ describe("CommGraphThreadPanel long threads", () => {
       expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
     });
 
-    it("keeps the same row when another arrives below it", () => {
+    it("keeps the same row through the scroll event caused by filling above it", () => {
       const thread = openThread();
       thread.fill(...numberedEvents(51, 51));
       expect(eventList().scrollHeight).toBe(1080);
+      expect(eventList().scrollTop).toBe(760);
+      scrollList(eventList().scrollTop);
       thread.resize(400, 280);
       thread.deliver();
       expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
     });
 
-    it("counts a resize before the observer fires only once", () => {
+    it("recovers a row entirely below the resized list before observer delivery", () => {
       const thread = openThread();
-      thread.resize(400, 280);
+      thread.resize(400, 250);
       thread.fill();
-      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(250);
       thread.deliver();
-      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
+      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(250);
+    });
+
+    it("does not preserve empty space below a short thread after a batch arrives", () => {
+      const first = numberedEvents(1, 1);
+      const { rerender } = render(longPanel(first, true));
+      const list = eventList();
+      const row = rowNumbered(1);
+      let height = 300;
+      Object.defineProperties(list, {
+        clientHeight: { get: () => height },
+        scrollHeight: {
+          get: () =>
+            Math.max(height, 80 + (list.childElementCount - 1) * ROW_HEIGHT),
+        },
+      });
+      list.getBoundingClientRect = () => DOMRect.fromRect({ height });
+      row.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: -list.scrollTop, height: 80 });
+      act(() => DeliverableResizeObserver.deliver());
+      rerender(longPanel([...first, ...numberedEvents(2, 50)], true));
+      expect(list.scrollTop).toBe(0);
+      height = 200;
+      act(() => DeliverableResizeObserver.deliver());
+      expect(row.getBoundingClientRect().bottom).toBe(80);
+      expect(list.scrollTop).toBe(0);
+    });
+
+    it("follows the row when a narrower preview gains its toggle after the list resize", () => {
+      const events = numberedEvents(1, 50).map((row) =>
+        row.id === 50
+          ? {
+              ...row,
+              messageText:
+                "Please check the release notes for each package. ".repeat(2),
+            }
+          : row,
+      );
+      render(longPanel(events, true));
+      const list = eventList();
+      const newest = rowNumbered(50);
+      const preview = screen.getByTestId("comm-graph-detail-preview-host-a-50");
+      let width = 400;
+      Object.defineProperty(list, "clientWidth", { get: () => width });
+      list.getBoundingClientRect = () =>
+        DOMRect.fromRect({ width, height: LIST_HEIGHT });
+      preview.getBoundingClientRect = () =>
+        DOMRect.fromRect({ width, height: 32 });
+      Object.defineProperties(preview, {
+        clientHeight: { value: 32 },
+        scrollHeight: { get: () => (width === 400 ? 32 : 48) },
+      });
+      act(() => DeliverableResizeObserver.deliver());
+      expect(newest.getBoundingClientRect().bottom).toBe(LIST_HEIGHT);
+      expect(
+        screen.queryByTestId("comm-graph-detail-toggle-host-a-50"),
+      ).toBeNull();
+      width = 280;
+      act(() => DeliverableResizeObserver.deliver());
+      expect(
+        screen
+          .getByTestId("comm-graph-detail-toggle-host-a-50")
+          .getAttribute("aria-label"),
+      ).toBe("Expand message");
+      act(() => DeliverableResizeObserver.deliver());
+      expect(newest.getBoundingClientRect().bottom).toBe(LIST_HEIGHT);
     });
 
     it("respects a scroll position clamped by the growing list", () => {

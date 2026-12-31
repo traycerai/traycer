@@ -246,6 +246,69 @@ test.describe("communication graph message panel", () => {
     await expectRowAt(list, place);
   });
 
+  test("keeps the newest row in view when narrowing adds a toggle and wraps the heading", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("comm-graph-panel")}?pending=toggle`);
+    const list = page.getByTestId(LIST);
+    const newest = rowNumbered(list, 250);
+    const toggle = newest.getByRole("button", { name: "Expand message" });
+    const preview = newest.getByTestId(/^comm-graph-detail-preview-/);
+    await expect(preview).toBeVisible();
+    await nextFrames(page, 2);
+    await expect(toggle).toHaveCount(0);
+    await expect(newest).toBeInViewport({ ratio: 1 });
+    const before = await preview.evaluate((text) => ({
+      height: text.clientHeight,
+      lines:
+        text.scrollHeight /
+        Number.parseFloat(getComputedStyle(text).lineHeight),
+    }));
+    expect(before.lines).toBeCloseTo(2, 1);
+
+    const height = await newest.evaluate((row) => {
+      const scroller = row.parentElement;
+      const panel = scroller?.parentElement;
+      const sender = row.querySelector<HTMLElement>('[data-testid$="-sender"]');
+      const receiver = row.querySelector<HTMLElement>(
+        '[data-testid$="-receiver"]',
+      );
+      if (!scroller || !panel || !sender || !receiver)
+        throw new Error("no message heading");
+      scroller.style.overflowAnchor = "none";
+      panel.style.width = "280px";
+      // Fit both names until the toggle takes its share. The threshold
+      // depends on the browser font and the local time format.
+      const spacing = (pixels: number) => {
+        sender.style.letterSpacing = `${String(pixels)}px`;
+        receiver.style.letterSpacing = sender.style.letterSpacing;
+      };
+      for (let pixels = 1; pixels <= 16; pixels++) {
+        spacing(pixels);
+        if (
+          receiver.getBoundingClientRect().top >
+          sender.getBoundingClientRect().top + 1
+        ) {
+          spacing(pixels - 1);
+          return row.clientHeight;
+        }
+      }
+      throw new Error("the names never wrapped");
+    });
+    await expect(toggle).toBeVisible();
+    await nextFrames(page, 2);
+    expect(await preview.evaluate((text) => text.clientHeight)).toBe(
+      before.height,
+    );
+    expect(await preview.evaluate((text) => text.scrollHeight)).toBeGreaterThan(
+      before.height,
+    );
+    expect(await newest.evaluate((row) => row.clientHeight)).toBeGreaterThan(
+      height,
+    );
+    await expect(newest).toBeInViewport({ ratio: 1 });
+  });
+
   for (const mode of ["auto", "none"]) {
     test(`keeps the newest message visible as it wraps (overflow-anchor: ${mode})`, async ({
       page,
