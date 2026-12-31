@@ -7,9 +7,12 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { parseDiffFromFile } from "@pierre/diffs";
+import { createTwoFilesPatch } from "diff";
+import { parseDiffFromFile, parsePatchFiles } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 import {
+  completeDiffCaret,
+  displayedRows,
   focusDiffEditor,
   isDiffEditActivationGesture,
   registerDiffEditor,
@@ -389,6 +392,63 @@ describe("click-to-edit adapter", () => {
     );
   });
 
+  it("checks the whole displayed file before using the click or a neighbor as a unique match", async () => {
+    const editor = new Editor("file-diff", {});
+    const getText = vi.spyOn(editor, "getText");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const tail = [
+      "} // canEdit",
+      "",
+      "function canView(user) {",
+      "  if (!user) {",
+    ];
+    const shown = [
+      "function canEdit(user) {",
+      "  return false;",
+      ...tail,
+      "    return false;",
+      "  }",
+      "}",
+    ];
+    const base = shown.with(1, "  return true;").join("\n");
+    // Git blob IDs for the two bases below. The visible hunk is identical.
+    const patch = createTwoFilesPatch(
+      "a/a.ts",
+      "b/a.ts",
+      base,
+      shown.join("\n"),
+    );
+    const clickFor = (ids: string) => {
+      const file = parsePatchFiles(
+        `diff --git a/a.ts b/a.ts\nindex ${ids} 100644\n` + patch,
+      )[0].files[0];
+      return { lineNumber: 2, character: 4, rows: displayedRows(file, 2) };
+    };
+    const click = clickFor("821581c..f2ee86e");
+    getText.mockReturnValue(shown.with(1, "  return user.isAdmin;").join("\n"));
+    for (const caret of [click, await completeDiffCaret(click, base)]) {
+      focusDiffEditor(editor, caret);
+      expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(2);
+    }
+
+    // The same visible hunk can have a second copy of its upper boundary
+    // outside it. Only the full file without that copy can prove a shift.
+    const shifted = ["header", ...shown.with(1, "  return user.isAdmin;")];
+    getText.mockReturnValue(shifted.join("\n"));
+    const unique = await completeDiffCaret(click, base);
+    focusDiffEditor(editor, unique);
+    expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(3);
+    const repeated = base + "\n" + shown[0];
+    for (const caret of [
+      click,
+      await completeDiffCaret(clickFor("b337841..f9a1514"), repeated),
+      await completeDiffCaret(click, base + "\n// changed elsewhere"),
+    ]) {
+      focusDiffEditor(editor, caret);
+      expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(2);
+    }
+  });
+
   it("keeps the clicked row unless the text or its neighbors establish a move", () => {
     // Each row gives the displayed line, its replacement, and a competing insertion.
     const edits = [
@@ -501,6 +561,42 @@ describe("click-to-edit adapter", () => {
       ["const total = 100;", "const limit = 100;"],
       [0],
     );
+    check(
+      [".card .title {", "  color: blue;", "}"],
+      [
+        ".card .heading {",
+        "  color: blue;",
+        "}",
+        "",
+        ".card.title {",
+        "  font-weight: bold;",
+        "}",
+      ],
+      [0],
+    );
+    check(
+      ["  return true;", "}", "", "if (user.admin) {", "    return true;"],
+      [
+        "  return user.active;",
+        "}",
+        "",
+        "if (user.admin) {",
+        "    return true;",
+      ],
+      [0],
+    );
+    check(
+      ['console.log("First name");'],
+      ['console.log("Last name");', 'console.log("Firstname");'],
+      [0],
+    );
+    check(['"First name",'], ['"Full name",', '"Firstname",'], [0]);
+    check(
+      ["return a + +b;"],
+      ["return a + Number(b);", "return a++ + b;"],
+      [0],
+    );
+    check([""], ["// TODO", "", "// More", ""], [0]);
     check(["a", "target", "b"], ["b", "replacement", "a"], [2, 1, 0]);
     check(
       ["const min = 0;", "const max = 10;"],
@@ -541,7 +637,8 @@ describe("click-to-edit adapter", () => {
       ["target", "target", "a", "other", "b"],
       [2, 1, 4],
     );
-    check(["x = 1"], ["header", "    x=1"], [1]);
+    check(["x = 1"], ["header", "    x=1"], [0]);
+    check(["x = 1"], ["header", "    x = 1"], [1]);
 
     // Click both original lines around each insertion, including when
     // a deletion above them compensates for the added line.

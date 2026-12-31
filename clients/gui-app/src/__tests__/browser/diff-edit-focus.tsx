@@ -45,15 +45,20 @@ const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
 const OLD_CONTENT = createFileContents(false);
 const NEW_CONTENT = createFileContents(true);
-const PATCH = createTwoFilesPatch(
-  FILE_NAME,
-  FILE_NAME,
-  OLD_CONTENT,
-  NEW_CONTENT,
-  "",
-  "",
-  { context: 3 },
-);
+// Include the index line Git emits. These are the abbreviated Git blob
+// IDs of OLD_CONTENT and NEW_CONTENT for each fixture.
+const blobIds = blankLineFixture ? "1c19722..1de5bec" : "fcaa577..392ba02";
+const PATCH =
+  `diff --git a/${FILE_NAME} b/${FILE_NAME}\nindex ${blobIds} 100644\n` +
+  createTwoFilesPatch(
+    `a/${FILE_NAME}`,
+    `b/${FILE_NAME}`,
+    OLD_CONTENT,
+    NEW_CONTENT,
+    "",
+    "",
+    { context: 3 },
+  );
 const DIFF: GitGetFileDiffResponse = {
   filePath: FILE_NAME,
   headSha: "head",

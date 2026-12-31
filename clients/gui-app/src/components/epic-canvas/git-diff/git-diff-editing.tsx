@@ -280,6 +280,10 @@ export function useGitDiffEditing(
         return { kind: "rejected" };
       }
       const contents = validated.contents;
+      if (contents.oldFile !== null && request.onDiffBase !== undefined) {
+        await request.onDiffBase(contents.oldFile.contents);
+        if (!request.isCurrent()) return { kind: "rejected" };
+      }
       const content = contents.worktreeFile.contents;
       // Use disk keeps the attachment. Another tile may close during the
       // read, so let refreshCleanDisk check live ownership before hydration.

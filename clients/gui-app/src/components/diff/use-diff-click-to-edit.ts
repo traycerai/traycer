@@ -12,6 +12,7 @@ import {
 import type { FileContents, FileDiffMetadata } from "@pierre/diffs";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
+  completeDiffCaret,
   displayedRows,
   focusDiffEditor,
   getRegisteredDiffEditor,
@@ -43,6 +44,7 @@ export interface DiffEditActivationRequest {
   readonly caret: DiffEditCaret;
   readonly isCurrent: () => boolean;
   readonly editorReady: Promise<void>;
+  readonly onDiffBase?: (contents: string) => Promise<void>;
 }
 
 export type DiffEditActivationResult =
@@ -153,18 +155,22 @@ export function useDiffClickToEdit(props: {
   const activateWithCaret = useCallback((caret: DiffEditCaret): void => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
-    pendingCaretRef.current = { generation, caret };
+    const pending = { generation, caret };
+    pendingCaretRef.current = pending;
     const request: DiffEditActivationRequest = {
       caret,
       isCurrent: () => generationRef.current === generation,
       editorReady: preloadDiffEditProvider(),
+      onDiffBase: async (contents) => {
+        pending.caret = await completeDiffCaret(caret, contents);
+      },
     };
     void propsRef.current
       .onActivate(request)
       .then((result) => {
         if (!request.isCurrent() || result.kind !== "focus-owner") return;
         const owner = getRegisteredDiffEditor(result.ownerSurfaceId);
-        if (owner !== undefined) focusDiffEditor(owner, caret);
+        if (owner !== undefined) focusDiffEditor(owner, pending.caret);
       })
       .catch((error: unknown) => {
         if (request.isCurrent()) propsRef.current.onActivationError(error);

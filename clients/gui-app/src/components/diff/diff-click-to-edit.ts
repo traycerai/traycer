@@ -4,6 +4,7 @@ import type { Editor } from "@pierre/diffs/edit";
 interface DisplayedRows {
   readonly lines: readonly string[];
   readonly index: number;
+  readonly patch?: FileDiffMetadata;
 }
 
 export interface DiffEditCaret {
@@ -34,8 +35,8 @@ export function getRegisteredDiffEditor(
   return attachedEditors.get(surfaceId);
 }
 
-// A partial patch stores hunks back to back. Only the rows within the
-// clicked hunk have continuous line numbers.
+// A partial patch stores hunks back to back. Snapshot its arrays before
+// an expansion can replace them with a newer version of the file.
 export function displayedRows(
   file: FileDiffMetadata,
   lineNumber: number,
@@ -51,12 +52,62 @@ export function displayedRows(
   );
   if (!hunk) return undefined;
   return {
-    lines: file.additionLines.slice(
-      hunk.additionLineIndex,
-      hunk.additionLineIndex + hunk.additionCount,
-    ),
-    index: lineNumber - hunk.additionStart,
+    lines: file.additionLines,
+    index: hunk.additionLineIndex + lineNumber - hunk.additionStart,
+    patch: { ...file },
   };
+}
+
+// The index can change outside the visible hunks between display and
+// activation. Check the patch's Git blob ID before filling those gaps.
+async function matchesBase(contents: string, oid: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(contents);
+  const header = encoder.encode(`blob ${bytes.length}\0`);
+  const blob = new Uint8Array(header.length + bytes.length);
+  blob.set(header);
+  blob.set(bytes, header.length);
+  // Object identity is optional for editing. Fall back to the clicked
+  // coordinates if the browser cannot compute the Git object ID.
+  const hash = await crypto.subtle.digest("SHA-1", blob).catch(() => null);
+  if (hash === null) return false;
+  return Array.from(new Uint8Array(hash), (b) =>
+    b.toString(16).padStart(2, "0"),
+  )
+    .join("")
+    .startsWith(oid);
+}
+
+// Fill gaps between the displayed hunks from their verified base.
+// A hunk alone cannot establish uniqueness even for its context.
+export async function completeDiffCaret(
+  caret: DiffEditCaret,
+  base: string,
+): Promise<DiffEditCaret> {
+  const patch = caret.rows?.patch;
+  if (!patch?.prevObjectId || !(await matchesBase(base, patch.prevObjectId)))
+    return caret;
+  const old = base === "" ? [] : base.split(/(?<=\n)/);
+  const lines: string[] = [];
+  let cursor = 0;
+  for (const h of patch.hunks) {
+    const start = h.deletionStart - (h.deletionCount ? 1 : 0);
+    const target = h.additionStart - (h.additionCount ? 1 : 0);
+    if (
+      start < cursor ||
+      start + h.deletionCount > old.length ||
+      lines.length + start - cursor !== target
+    )
+      return caret;
+    while (cursor < start) lines.push(old[cursor++]);
+    // The blob ID identifies the base. With git diff -w, even the
+    // deletion side's context can carry the worktree's indentation.
+    cursor += h.deletionCount;
+    for (let i = 0; i < h.additionCount; i++)
+      lines.push(patch.additionLines[h.additionLineIndex + i]);
+  }
+  while (cursor < old.length) lines.push(old[cursor++]);
+  return { ...caret, rows: { lines, index: caret.lineNumber - 1 } };
 }
 
 // An index is useful as a boundary only when the line occurs once on
@@ -84,25 +135,28 @@ function mapClickedRow(
       ? match + 1
       : Math.min(lineNumber, lines.length);
 
-  const key = (line: string) => line.replace(/\s+/g, "");
-  const original = rows.lines.map(key);
-  return anchoredRow(original, lines.map(key), rows.index, fallback - 1) + 1;
+  if (rows.patch) return fallback;
+  return anchoredRow(rows.lines, lines, rows.index, fallback - 1) + 1;
 }
 
-// Use zero-based indices for both the contiguous hunk and the full file.
+// Count collisions ignoring whitespace, but require internal spaces to
+// agree before moving. ".card .title" and ".card.title" are different.
 function anchoredRow(
   original: readonly string[],
   current: readonly string[],
   clicked: number,
   fallback: number,
 ): number {
-  const oldRows = uniqueRows(original);
-  const newRows = uniqueRows(current);
+  const key = (line: string) => line.replace(/\s+/g, "");
+  const keys = original.map(key);
+  const oldRows = uniqueRows(keys);
+  const newRows = uniqueRows(current.map(key));
   let before: { index: number; shift: number } | undefined;
-  for (const [index, line] of original.entries()) {
+  for (const [index, line] of keys.entries()) {
     if (oldRows.get(line) !== index) continue;
     const target = newRows.get(line);
     if (target === undefined || target < 0) continue;
+    if (original[index].trim() !== current[target].trim()) continue;
     if (index === clicked) return target;
     if (line === "") continue;
     // Two unchanged rows with the same displacement bound a gap of
@@ -116,8 +170,8 @@ function anchoredRow(
     const row = clicked + shift;
     // A deletion and an insertion can cancel out. Don't move off a
     // matching copy onto different text just because the gap still fits.
-    if (current[row] === original[clicked]) return row;
-    if (current[fallback] === original[clicked]) return fallback;
+    if (current[row].trim() === original[clicked].trim()) return row;
+    if (current[fallback].trim() === original[clicked].trim()) return fallback;
     // Different text can only be pinned by two immediate neighbors.
     return index - before.index === 2 ? row : fallback;
   }
