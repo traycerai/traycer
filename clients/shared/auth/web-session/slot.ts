@@ -1,4 +1,5 @@
 import { readAccessTokenFamilyId } from "../jwt-exp";
+import { readSlotOwner, writeSlotOwner, type SlotOwner } from "./browser-key";
 import {
   parseWebSessionRecord,
   WEB_SESSION_KEY,
@@ -19,8 +20,9 @@ const RELOADED_FOR_KEY = "traycer-web-session-reloaded-for";
  * the write, and would then empty or spend what was just replaced. Measured in
  * Chromium: reads trailed by up to 11 ms with every core busy.
  * ponytail: a margin, not a proof, and nothing covers a tab that asks just after
- * the release; fence the slot in IndexedDB if either is hit. It is for renewals
- * and new sign-ins: a sign-out does not rest on it (`endWebSessionFamily`).
+ * the release. For the slot that leaves a renewal right after another tab's
+ * renewal; one sign-in after another does not rest on it (`isBehind`). Note the
+ * pair in the slot's owner too if that is hit.
  */
 const WRITE_ARRIVES_MS = 50;
 
@@ -37,6 +39,11 @@ export async function waitForStorageWrite(
 
 const ENDED_FAMILY_PREFIX = "traycer-web-ended-family:";
 const ENDED_FAMILIES_KEPT = 8;
+/** How long a tab waits to see the sign-in that its storage does not show yet. */
+const CATCH_UP_MS = 1_000;
+
+/** A renewal under way in this tab hears of a sign-out made in this tab. */
+const familyEndListeners = new Set<() => void>();
 
 const ownWriteListeners = new Set<() => void>();
 
@@ -89,42 +96,107 @@ export function isEndedByPerson(session: WebSession | null): boolean {
 
 /**
  * Ends the session family of `token` in every tab, before any lock: only for a
- * sign-out the person asked for. `false` when the token names no family.
+ * sign-out the person asked for. `false` when the token names no family, or the
+ * browser refuses the note because its storage is full: the caller empties the
+ * slot in any case.
  *
  * Each family has a key of its own, which no tab writes back or removes in
  * passing. So a tab that still sees the old slot, or whose renewal is answered
  * late, can store the old session again but cannot make it count. A new sign-in
- * is a new family. The key holds the family and, to drop the oldest, the time.
+ * is a new family. The value only orders the notes, to drop the oldest.
  */
 export function endWebSessionFamily(token: string): boolean {
   const familyId = readAccessTokenFamilyId(token);
   if (familyId === null) return false;
   const ended = ENDED_FAMILY_PREFIX + familyId;
-  localStorage.setItem(ended, String(Date.now()));
-  Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+  const others = Array.from({ length: localStorage.length }, (_, i) =>
+    localStorage.key(i),
+  )
     .filter((key) => key !== null)
     .filter((key) => key.startsWith(ENDED_FAMILY_PREFIX) && key !== ended)
-    .sort((a, b) => endedAt(b) - endedAt(a))
-    .slice(ENDED_FAMILIES_KEPT - 1)
-    .forEach((key) => localStorage.removeItem(key));
+    .sort((a, b) => noteNumber(b) - noteNumber(a));
+  const newest = others.length === 0 ? 0 : noteNumber(others[0]);
+  for (const key of others.slice(ENDED_FAMILIES_KEPT - 1)) {
+    localStorage.removeItem(key);
+  }
+  try {
+    localStorage.setItem(ended, String(newest + 1));
+  } catch {
+    return false;
+  }
+  for (const listener of familyEndListeners) listener();
   return true;
 }
 
-function endedAt(key: string): number {
-  return Number(localStorage.getItem(key));
+function noteNumber(key: string): number {
+  const number = Number(localStorage.getItem(key));
+  return Number.isFinite(number) ? number : 0;
+}
+
+/** Hears a family being ended, in this tab or another. Ask `isEndedByPerson`. */
+export function subscribeFamilyEnd(listener: () => void): () => void {
+  const stop = subscribeWebSession(listener);
+  familyEndListeners.add(listener);
+  return () => {
+    stop();
+    familyEndListeners.delete(listener);
+  };
+}
+
+/**
+ * Takes the tokens of a sign-in the person ended out of the slot, where a tab
+ * that closed or lagged can have left them. Any tab that sees one does it.
+ */
+export async function emptyEndedSlot(): Promise<void> {
+  if (!isEndedByPerson(storedRecord().session)) return;
+  await withWebSessionRecord(() => Promise.resolve());
+}
+
+/** `""` for a session whose token names no family. */
+function familyOf(session: WebSession | null): string | null {
+  return session === null
+    ? null
+    : (readAccessTokenFamilyId(session.token) ?? "");
+}
+
+/**
+ * Whether this tab's storage does not show the slot as its last writer left it.
+ * A session stored after the note is a build's that keeps no note.
+ */
+function isBehind(owner: SlotOwner | null): boolean {
+  if (owner === null) return false;
+  const { session } = storedRecord();
+  return (
+    familyOf(session) !== owner.family &&
+    !(session !== null && Date.parse(session.savedAt) > owner.at)
+  );
+}
+
+/** Whether the slot belongs to a sign-in that a tab which is behind must keep. */
+function isLive(owner: SlotOwner | null): boolean {
+  return (
+    owner !== null &&
+    owner.family !== null &&
+    localStorage.getItem(ENDED_FAMILY_PREFIX + owner.family) === null
+  );
 }
 
 /**
  * Runs `action` as the only writer across every tab. Only it can publish, and
- * it starts from what the slot holds once the lock is granted. Whoever holds the
- * lock also empties a slot whose session the person signed out of. Rejects, with
- * nothing written, for a newer build's record and in a browser with no Web
- * Locks.
+ * it starts from what the slot holds once the lock is granted. The lock does not
+ * bring this tab the other tabs' writes, so the slot's owner says whether it
+ * sees them all. While it does not, `action` gets a signed-out record, so it has
+ * nothing old to act on; `isReplaced` says that another sign-in is stored.
+ *
+ * The holder also takes an ended session out of the slot, unless the slot
+ * belongs to a live sign-in it does not see. Rejects, with nothing written, for
+ * a newer build's record and in a browser with no Web Locks.
  */
 export async function withWebSessionRecord<T>(
   action: (
     record: WebSessionRecord,
     publish: (record: WebSessionRecord) => void,
+    isReplaced: boolean,
   ) => Promise<T>,
 ): Promise<T> {
   const { locks }: { readonly locks?: LockManager } = navigator;
@@ -134,22 +206,40 @@ export async function withWebSessionRecord<T>(
   let wrote = false;
   try {
     return await locks.request(WEB_SESSION_LOCK, async () => {
+      const owner = await readSlotOwner();
+      const deadline = Date.now() + CATCH_UP_MS;
+      while (isBehind(owner) && isLive(owner) && Date.now() < deadline) {
+        await new Promise((settle) => setTimeout(settle, 10));
+      }
+      const behind = isBehind(owner);
+      const isReplaced = behind && isLive(owner);
+      let family = owner?.family;
       try {
         const publish = (record: WebSessionRecord): void => {
           const before = storedRecord().session?.user.id ?? null;
           localStorage.setItem(WEB_SESSION_KEY, JSON.stringify(record));
           wrote = true;
+          family = familyOf(record.session);
           if (record.session === null) removeWebAppHint();
           if ((record.session?.user.id ?? null) !== before) {
             openPersonChannel()?.postMessage(null);
           }
         };
-        const result = await action(readWebSessionRecord(), publish);
-        if (isEndedByPerson(storedRecord().session)) {
+        const result = await action(
+          behind ? { v: 1, session: null } : readWebSessionRecord(),
+          publish,
+          isReplaced,
+        );
+        const left = storedRecord().session;
+        const isLeftover = isEndedByPerson(left) || (behind && !wrote);
+        if (left !== null && isLeftover && !isReplaced) {
           publish({ v: 1, session: null });
         }
         return result;
       } finally {
+        if (family !== undefined && family !== owner?.family) {
+          await writeSlotOwner({ family, at: Date.now() });
+        }
         if (wrote) await waitForStorageWrite(locks, WEB_SESSION_LOCK);
       }
     });

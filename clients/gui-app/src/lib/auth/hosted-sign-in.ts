@@ -41,8 +41,8 @@ export async function goToSignIn(tokenStore: ITokenStore): Promise<void> {
 
 /**
  * For a stored sign-in that does not open the app: drops it and starts over.
- * Only the one stored now: a renewal or a sign-in another tab saves meanwhile
- * stays.
+ * Only the one stored now, with any renewal of it: a new sign-in that another
+ * tab saves meanwhile stays.
  */
 export async function signInAgain(tokenStore: ITokenStore): Promise<void> {
   const held = await tokenStore.get();

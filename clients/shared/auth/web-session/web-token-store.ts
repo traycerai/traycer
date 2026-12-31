@@ -15,6 +15,7 @@ import { newSignInVersion } from "./browser-key";
 import { SlotTooNewError, type WebSession } from "./record";
 import { rotateWebSessionOnce } from "./rotate";
 import {
+  emptyEndedSlot,
   endWebSessionFamily,
   readWebSessionRecord,
   reloadForNewerSlot,
@@ -37,6 +38,7 @@ export class WebTokenStore implements ITokenStore {
 
   constructor(private readonly authnBaseUrl: string) {
     subscribeWebSession(() => this.announce());
+    emptyLeftover();
   }
 
   async get(): Promise<StoredCredentials | null> {
@@ -176,23 +178,29 @@ export class WebTokenStore implements ITokenStore {
       (expectedToken === undefined ||
         sameSignInSession(expectedToken, session?.token ?? null));
     const { session: seen } = readWebSessionRecord();
-    if (seen !== null && isNamed(seen) && endWebSessionFamily(seen.token)) {
-      // Whoever holds the lock last empties the slot.
-      await withWebSessionRecord(() => Promise.resolve());
-      return deletionOf(seen);
-    }
+    const isSeen = seen !== null && isNamed(seen);
+    // Before the lock: a tab closed while it waits has still signed out.
+    if (isSeen) endWebSessionFamily(seen.token);
     return withWebSessionRecord(
-      async ({ session }, publish): Promise<AccountCredentialDeletion> => {
-        if (!isNamed(session)) {
-          return {
-            kind: "kept",
-            credentials: session === null ? null : credentialsOf(session),
-          };
+      async (
+        { session },
+        publish,
+        isReplaced,
+      ): Promise<AccountCredentialDeletion> => {
+        if (session !== null && isNamed(session)) {
+          publish({ v: 1, session: null });
+          // Again, or for the first time: emptying the slot made room for it.
+          endWebSessionFamily(session.token);
+          return deletionOf(session);
         }
-        if (session === null) return { kind: "absent" };
-        endWebSessionFamily(session.token);
-        publish({ v: 1, session: null });
-        return deletionOf(session);
+        if (session !== null) {
+          return { kind: "kept", credentials: credentialsOf(session) };
+        }
+        if (isReplaced) return { kind: "kept", credentials: null };
+        if (isSeen) return deletionOf(seen);
+        return isNamed(null)
+          ? { kind: "absent" }
+          : { kind: "kept", credentials: null };
       },
     );
   }
@@ -215,6 +223,7 @@ export class WebTokenStore implements ITokenStore {
         return;
       }
     }
+    emptyLeftover();
     const version = this.credentialVersion();
     if (version === this.announcedVersion) return;
     this.announcedVersion = version;
@@ -226,6 +235,11 @@ export class WebTokenStore implements ITokenStore {
     };
     for (const listener of this.changeListeners) listener(change);
   }
+}
+
+/** What stays when it fails cannot be used, and the next look tries again. */
+function emptyLeftover(): void {
+  emptyEndedSlot().catch(() => undefined);
 }
 
 /**

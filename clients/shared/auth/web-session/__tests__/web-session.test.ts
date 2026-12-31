@@ -1,15 +1,8 @@
 // The stored sign-in of a web address, driven through the real slot, refresh and
 // token store. Only the network (`fetch`), Web Locks and the browser globals are
 // doubled. One "tab" is one fresh module graph over the same storage.
-import {
-  afterAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
 import type { WebSessionRecord } from "../record";
 import {
@@ -18,6 +11,8 @@ import {
   local,
   reload,
   storageEvent,
+  installTabs,
+  Tab,
 } from "./web-page";
 
 const KEY = "traycer-web-session";
@@ -406,10 +401,8 @@ describe("a sign-out the person asked for", () => {
 
   it("notes only the family, for the last eight of them", async () => {
     const { store } = await openTab();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    onTestFinished(() => void vi.useRealTimers());
+    local.setItem(`${ENDED}family-broken`, "not a number");
     for (let n = 1; n <= 10; n += 1) {
-      vi.setSystemTime(n);
       seed(record(family(`family-${n}`, 1), "user-1"));
       await store.delete(undefined);
     }
@@ -431,6 +424,198 @@ describe("a sign-out the person asked for", () => {
 
     expect(local.length).toBe(1);
     expect(stored()).toEqual(signedOut);
+  });
+});
+
+describe("tabs that do not see each other's writes at once", () => {
+  const family = (familyId: string, iat: number): string =>
+    unsignedJwt({ familyId, iat });
+  const OLD = family("family-a", 1);
+  const OLD_RENEWED = family("family-a", 2);
+  const NEW = family("family-b", 1);
+  const signedOut = { v: 1, session: null };
+  const renewed = (): Response =>
+    json(200, { token: OLD_RENEWED, refreshToken: "refresh-2" });
+
+  async function newTab() {
+    const tab = new Tab();
+    const { store } = await tab.run(openTab);
+    return {
+      tab,
+      signIn: (token: string, userId: string) =>
+        tab.run(() =>
+          store.signIn(
+            { token, refreshToken: `refresh-of-${token}` },
+            { ...USER, id: userId },
+          ),
+        ),
+      signOut: () => tab.run(() => store.deleteIfAccount("user-1", OLD)),
+      renew: () =>
+        tab.run(() => store.rotate({ userId: "user-1", token: OLD })),
+      get: () => tab.run(() => store.get()),
+    };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    installTabs();
+  });
+
+  it("signs out when the storage is full", async () => {
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const other = await newTab();
+    const size = (): number =>
+      [...local.entries()].flat().reduce((sum, text) => sum + text.length, 0);
+    const full = size();
+    one.tab.refuse = (key, value) => {
+      const before = local.getItem(key);
+      const grows =
+        value.length - (before === null ? -key.length : before.length);
+      if (size() + grows > full) {
+        throw new DOMException("full", "QuotaExceededError");
+      }
+    };
+
+    expect((await one.signOut()).kind).toBe("deleted");
+
+    expect(stored()).toEqual(signedOut);
+    expect(await other.get()).toBeNull();
+    // Emptying the slot made room for the note against a stale tab.
+    expect(local.getItem("traycer-web-ended-family:family-a")).not.toBeNull();
+  });
+
+  it("stores nothing old again in a renewal that starts behind a sign-out", async () => {
+    serve(offline);
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const behind = await newTab();
+    behind.tab.fallBehind();
+    await one.signOut();
+
+    expect((await behind.renew()).outcome).toBe("deleted");
+
+    expect(sent).toEqual([]);
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it.each([
+    "the renewing tab, once it sees the sign-out",
+    "a tab opened later",
+  ])(
+    "takes the tokens out in %s when the signing-out tab closed",
+    async (which) => {
+      const reached = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<Response>();
+      serve(() => {
+        reached.resolve();
+        return held.promise;
+      });
+      const closing = await newTab();
+      await closing.signIn(OLD, "user-1");
+      const renewing = await newTab();
+      const renewal = renewing.renew();
+      await reached.promise;
+      renewing.tab.fallBehind();
+      void closing.signOut();
+      closing.tab.isClosed = true;
+      held.resolve(renewed());
+      await renewal;
+      expect(stored().session.token).toBe(OLD_RENEWED);
+
+      if (which === "a tab opened later") {
+        renewing.tab.isClosed = true;
+        await newTab();
+      } else {
+        renewing.tab.catchUp();
+      }
+
+      await vi.waitFor(() => expect(stored()).toEqual(signedOut));
+    },
+  );
+
+  it.each([
+    ["another person's", "user-2"],
+    ["the same person's", "user-1"],
+  ])("keeps %s new sign-in that it sees late", async (_whose, userId) => {
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const other = await newTab();
+    one.tab.fallBehind();
+    await other.signIn(NEW, userId);
+
+    const signOut = one.signOut();
+    setTimeout(() => one.tab.catchUp(), 11);
+
+    expect(await signOut).toMatchObject({
+      kind: "kept",
+      credentials: { token: NEW, user: { id: userId } },
+    });
+    expect((await other.get())?.token).toBe(NEW);
+  });
+
+  it("reports a sign-in that replaces the old one while it waits as kept", async () => {
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const other = await newTab();
+    const signIn = other.signIn(NEW, "user-1");
+
+    expect(await one.signOut()).toMatchObject({
+      kind: "kept",
+      credentials: { token: NEW },
+    });
+    await signIn;
+    expect((await one.get())?.token).toBe(NEW);
+  });
+
+  it("writes nothing over a new sign-in that it does not come to see", async () => {
+    serve(renewed);
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const renewing = await newTab();
+    const other = await newTab();
+    one.tab.fallBehind();
+    renewing.tab.fallBehind();
+    await other.signIn(NEW, "user-2");
+
+    expect(await one.signOut()).toEqual({ kind: "kept", credentials: null });
+    expect((await renewing.renew()).outcome).toBe("deleted");
+
+    expect(sent).toEqual([]);
+    expect(stored().session.token).toBe(NEW);
+  });
+
+  it("goes on with a sign-in stored by a build that keeps no note", async () => {
+    const one = await newTab();
+    await one.signIn(NEW, "user-2");
+    const later = record(OLD, "user-1");
+    if (later.session === null) throw new Error("the record has a session");
+    seed({
+      ...later,
+      session: {
+        ...later.session,
+        savedAt: new Date(Date.now() + 1_000).toISOString(),
+      },
+    });
+    serve(renewed);
+
+    expect((await one.renew()).outcome).toBe("applied");
+    expect(stored().session.token).toBe(OLD_RENEWED);
+  });
+
+  it("stops a renewal of its own tab", async () => {
+    const reached = Promise.withResolvers<void>();
+    serve(() => {
+      reached.resolve();
+      return new Promise<Response>(() => undefined);
+    });
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const renewal = one.renew();
+    await reached.promise;
+
+    expect((await one.signOut()).kind).toBe("deleted");
+    expect((await renewal).outcome).toBe("deleted");
   });
 });
 
