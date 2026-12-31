@@ -13,6 +13,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   readonly board: CanvasBoard | null;
   readonly note: CanvasNote | null;
   readonly live: boolean;
+  readonly readMode?: "visible" | "preload" | "paused";
   readonly play: boolean;
 }
 export type CanvasFlowNode = Node<CanvasNodeData>;

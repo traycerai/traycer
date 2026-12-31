@@ -30,12 +30,12 @@ import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-ena
 import { artifactPagePaths } from "@/lib/sandbox/artifact-serving";
 import type {
   SandboxBridgeHost,
-  SandboxSize,
   SandboxStatus,
 } from "@/lib/sandbox/bridge-host";
 import {
   ArtifactPagesFrame,
   type ArtifactPagesNavigator,
+  type ArtifactPagePreview,
   type ProvenPage,
 } from "./artifact-pages-frame";
 
@@ -127,23 +127,14 @@ function pageSourcesFor(
   return new Map(ordered.map((page) => [page, { ...served, entryPath: page }]));
 }
 
-/**
- * The page sized the way its caller lays it out: a tile fills its panel
- * (`height` null), a chat card follows its page's own height.
- */
-interface CommentFrameSizing {
+interface CommentFramePropsBase {
   readonly openingNotice?: ReactNode;
-  readonly height: number | null;
-  /** See `ArtifactPagesFrame`. */
-  readonly onCutPress?: () => void;
-  readonly className: string;
-  readonly onPageWaiting?: () => void;
-  readonly onSize: (size: SandboxSize) => void;
+  readonly preview?: ArtifactPagePreview;
   readonly onStatus: (status: SandboxStatus) => void;
 }
 
 export function HtmlArtifactCommentSurface(
-  props: CommentFrameSizing & {
+  props: CommentFramePropsBase & {
     readonly draftOwner: string;
     readonly commentCardId?: string;
     readonly epicId: string;
@@ -190,11 +181,7 @@ export function HtmlArtifactCommentSurface(
         source={props.source}
         title={props.artifactTitle}
         caption={props.caption}
-        height={props.height}
-        onCutPress={props.onCutPress}
-        className={props.className}
-        onPageWaiting={props.onPageWaiting}
-        onSize={props.onSize}
+        preview={props.preview}
         onStatus={props.onStatus}
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
@@ -223,7 +210,7 @@ export function HtmlArtifactOlderVersionComments(props: {
   );
 }
 
-interface CommentFrameProps extends CommentFrameSizing {
+interface CommentFrameProps extends CommentFramePropsBase {
   readonly source: ArtifactSource;
   readonly title: string;
   readonly caption: ReactNode;
@@ -239,6 +226,7 @@ interface CommentFrameProps extends CommentFrameSizing {
 function ProvidedCommentFrame(props: CommentFrameProps) {
   const events = useContext(CanvasFrameEventsContext);
   if (events === null) return null;
+  const frame = <HtmlArtifactCommentFrame {...props} events={events} />;
   return (
     // Around the draft as well as the frame: the draft is a sibling of the
     // frame, so an expansion raised inside the frame would leave it outside
@@ -249,7 +237,11 @@ function ProvidedCommentFrame(props: CommentFrameProps) {
       title={props.title}
       commentsInline={!props.raiseToComment}
     >
-      <HtmlArtifactCommentFrame {...props} events={events} />
+      {props.preview ? (
+        <div className="flex h-full flex-col">{frame}</div>
+      ) : (
+        frame
+      )}
     </ArtifactExpansion>
   );
 }
@@ -475,13 +467,9 @@ function HtmlArtifactCommentFrame(
         ref={pagesFrame}
         source={served}
         title={props.title}
-        className={props.className}
-        height={props.height}
-        onCutPress={props.onCutPress}
+        preview={props.preview}
         commenting={commenting}
         onCommentPage={setBoard}
-        onPageWaiting={props.onPageWaiting}
-        onSize={props.onSize}
         // The caller's own watch (a crash). A page says it is ready before it
         // becomes the board, so the board effect above tells the comment
         // machinery instead.

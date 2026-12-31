@@ -150,6 +150,7 @@ describe("every pre-commit hook runs in a pre-commit.yml job that can execute it
       'echo "executed=true" >> "$GITHUB_OUTPUT"',
     ]);
     expect([...skipped].sort()).toEqual([
+      "format-staged",
       "local-definition-ratchet",
       "workspace-checks",
     ]);
@@ -545,8 +546,7 @@ jobs:
     expect(run.map((hook) => hook.id)).toEqual([]);
   });
 
-  // CI splits the hook into lanes: the matrix runs the script once per lane,
-  // and the format check its `all` lane runs is its own job.
+  // CI runs the workspace script once per matrix lane.
   it("workspace-checks runs every lane of its script", () => {
     const hook = hooks.find(({ id }) => id === "workspace-checks");
     const runner = runnerOf(hook);
@@ -568,16 +568,12 @@ jobs:
       ({ lane }) => lane,
     );
     expect([...matrix].sort()).toEqual([...lanes].sort());
-    const formatJob = jobs.find((job) =>
-      job.steps.some((step) => runsCommand(step.run, "bun run format:check")),
-    );
-    expect(formatJob, "no step runs: bun run format:check").toBeDefined();
-    expectFailsRequiredCheck({
-      job: formatJob,
-      step: formatJob.steps.find((step) =>
-        runsCommand(step.run, "bun run format:check"),
-      ),
-    });
+  });
+
+  it("sets up Bun before running the format hook in CI", () => {
+    const hook = hooks.find(({ id }) => id === "format-staged");
+    const { job, step } = runnerOf(hook);
+    expect(setsUpBefore(job, step, "bun")).toBe(true);
   });
 
   for (const hook of preCommitHooks.filter((hook) => skipped.has(hook.id))) {

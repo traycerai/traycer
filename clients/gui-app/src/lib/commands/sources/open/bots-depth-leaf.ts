@@ -7,7 +7,7 @@ import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-dep
 export function botsDepthOpenerItem(ctx: CommandContext): CommandItem {
   return openerActionLeaf({
     id: "open:bots-depth",
-    label: "Workers",
+    label: "Workers in 3D",
     keywords: ["bots", "threads", "workers", "agents", "archived", "3d"],
     run: () => {
       const epicId = ctx.activeEpicId;

@@ -185,9 +185,6 @@ function treeOn(
           viewTabId="tab-1"
           source={source}
           caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={() => undefined}
           onStatus={() => undefined}
           toolbarControls={null}
           menuItems={null}
@@ -1175,9 +1172,7 @@ describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
               viewTabId="tab-1"
               source={SOURCE}
               caption={null}
-              height={null}
-              className="h-full w-full"
-              onSize={() => undefined}
+              {...(surface.card ? { preview: { open: null } } : {})}
               onStatus={() => undefined}
               toolbarControls={null}
               menuItems={null}

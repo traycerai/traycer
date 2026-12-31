@@ -56,6 +56,7 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { readSupportedChanges } from "@/lib/chat-role-change/supported-changes";
 import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import {
@@ -79,6 +80,7 @@ const phoneLayout = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
   useIsMobileViewport: () => phoneLayout.enabled,
+  useIsMobileViewportWhen: () => phoneLayout.enabled,
 }));
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
@@ -661,6 +663,40 @@ describe("the bots, threads and workers task window", () => {
       nextRow.compareDocumentPosition(frontRow) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("does not select or expand the phone fallback tile when no pane is active", async () => {
+    phoneLayout.enabled = true;
+    const { rig, tabId } = await openTaskForMountedWindow();
+    act(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openBotsPaneTileInTab(tabId, chatTile(parent));
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("The task canvas is missing");
+      const fallbackCanvas = { ...canvas, activePaneId: null };
+      expect(selectMobileTile(fallbackCanvas)?.ref.id).toBe(parent.chatId);
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          ...useEpicCanvasStore.getState().canvasByTabId,
+          [tabId]: fallbackCanvas,
+        },
+      });
+    });
+
+    render(mountedWindow(rig, tabId, true), { wrapper: rig.wrapper });
+    act(() => askForTaskChatsWindow(tabId));
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+
+    expect(
+      screen
+        .getByRole("button", { name: parent.chatId })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(
+      screen
+        .getByRole("button", { name: "1 worker" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
   });
 
   it("shows a completed change when its worker finishes after the window reopens", async () => {

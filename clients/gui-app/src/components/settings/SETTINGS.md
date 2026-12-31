@@ -1050,10 +1050,9 @@ Account; the rest is the app itself.
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
-  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
   **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
@@ -4095,6 +4094,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     NOT be matched by name alone: `github@openai-curated` is a catalog entry
     whose `enabled` says nothing about the installed copy.
 
+  - The MCP server and custom model provider dialogs ask before discarding
+    changed text. The question never includes field values.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
@@ -5436,8 +5437,18 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access.
   - **Read-only:** a team Viewer, and a team-owned computer
-    (`source === "team"`). An unreadable saved policy
-    (`storedPolicyUnreadable`) keeps its repair notice.
+    (`source === "team"`). A team computer keeps its unreadable-policy notice.
+  - **Unreadable own policy** (`storedPolicyUnreadable`): show "Couldn't read
+    these settings." and Retry in place of the editor. Defaults for running
+    chats cannot start a draft or confirm a save. Retry reads this computer
+    again. A read during a save supplies the tiers to restore on refusal.
+    A confirmed save supersedes that read. When the service accepts an edit,
+    keep the sent draft until the computer confirms it. A different answer
+    may still be behind. If a later edit is refused, restore the accepted
+    draft and keep the refusal visible even when the computer confirms the
+    earlier edit. Only a lost reply without a known acceptance can
+    be disproved by a different policy. Unfinished tiers stay local.
+    There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a

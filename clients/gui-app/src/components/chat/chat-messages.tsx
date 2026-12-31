@@ -391,6 +391,7 @@ import {
   type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
 import {
+  CourierTeammateChatContext,
   DetailedUnreadRowContext,
   RevealUnreadReplyContext,
 } from "@/components/courier/courier-thread-context";
@@ -912,9 +913,9 @@ interface PendingScrollRequestLanding {
   readonly viewOffset?: number | undefined;
   /**
    * Who is owed the outcome: the `owner` that passed the request, or no one
-   * for a local jump requested by New or the minimap.
+   * for a local jump requested by New.
    */
-  readonly source: "owner" | "new-line" | "minimap";
+  readonly source: "owner" | "new-line";
   readonly holdAt?: (ordinal: number | null) => void;
   readonly requestId: number;
   readonly messageId: string;
@@ -6857,6 +6858,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // (L-14). It is a pure view over rows the transcript already has, so
   // drawing one costs nothing the chat was not already paying.
   const minimapShown = useRegionShown("minimap") || minimapGhost;
+  const teammateChat = use(CourierTeammateChatContext);
   const quoteAreaActive = visible && !systemOverlayActive;
 
   // Dual-keys the global tool/subagent open
@@ -10382,35 +10384,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onMinimapItemSelect = useCallback(
     (messageId: string): void => {
-      if (!activityTargetsRef.current.has(messageId)) {
-        navigateToMessage(messageId, false, true, null);
-        return;
-      }
-      onReaderMovedRef.current?.();
-      const superseded = pendingScrollRequestLandingRef.current;
-      if (superseded) settleScrollRequest(superseded.requestId, "cancelled");
-      releaseForExplicitNavigation();
-      const landing: PendingScrollRequestLanding = {
-        kind: "message",
-        source: "minimap",
-        requestId: nextLocalLandingIdRef.current--,
-        messageId,
-        blockId: null,
-        glide: false,
-        state: "pending",
-        holdAt: holdActivityTarget(messageId),
-      };
-      pendingScrollRequestLandingRef.current = landing;
-      if (landScrollRequestRow(landing))
-        scrollRequestLandingIssuedRef.current = landing.requestId;
+      navigateToMessage(messageId, false, true, null);
     },
-    [
-      navigateToMessage,
-      holdActivityTarget,
-      landScrollRequestRow,
-      releaseForExplicitNavigation,
-      settleScrollRequest,
-    ],
+    [navigateToMessage],
   );
 
   const takeFindNavigation = useCallback(() => {
@@ -11573,18 +11549,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         ref={minimapHotspotRef}
                         rows={projectedRows}
                         picture={heldScreen?.rows ?? null}
-                        activity={
-                          activityTargets.size
-                            ? {
-                                source: unfoldedChatRows,
-                                opened: openedActivity,
-                                targets: activityTargets,
-                              }
-                            : undefined
-                        }
                         listStartRef={listStartRef}
                         transcriptWindow={transcriptWindow}
-                        senderFirst={false}
+                        teammateChat={teammateChat}
                         inViewRefreshRef={minimapInViewRefreshRef}
                         listRef={chatTimelineRef}
                         atEndRef={isAtEndRef}

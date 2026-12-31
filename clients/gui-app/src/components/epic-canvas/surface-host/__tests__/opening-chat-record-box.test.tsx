@@ -1,126 +1,166 @@
-/**
- * The message box of a new task's opening record (`OpeningChatRecordDock`)
- * starts from the text and caret the Send holds for its task, and writes each
- * edit and caret move back to that memory, which a box that mounts again, or a
- * task moved to new ids, reads. Setup: `chat-tile-startup-handoff-test-support`.
- */
-import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  phone,
+  pendingTask,
+  establishingSlot,
+  showTask,
+} from "./opening-chat-record-box-support";
 import {
   act,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  installChatTileStartupHandoffHooks,
   answers,
-  queryClient,
-  TILE,
   TooltipProvider,
 } from "@/components/chat/composer/__tests__/chat-tile-startup-handoff-test-support";
 
-installChatTileStartupHandoffHooks();
-
-// The box's folder controls read the host; they are no part of what is held.
-vi.mock(
-  "@/components/epic-canvas/renderers/chat-tile-opening-body",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/epic-canvas/renderers/chat-tile-opening-body")
-    >()),
-    OpeningWorkspaceControls: () => null,
-  }),
-);
-
-/** A Send of a new task under way, with the box's text and caret as the Send holds them. */
-async function pendingTask(text: string, caret: number) {
-  const { PendingTask, holdPendingTaskSelection, holdPendingTaskText } =
-    await import("@/stores/home/pending-task");
-  const fixture = await import("@/stores/home/__tests__/sending-draft-fixture");
-  const { registerInitialChatHandoff } =
-    await import("@/stores/epics/initial-chat-handoff-store");
-  const content = fixture.textDocument("hello");
-  const draftId = `draft-${crypto.randomUUID()}`;
-  const pending = new PendingTask(draftId, () => {
-    // The box is not given back in these cases.
+describe("a new task's opening box", () => {
+  it("keeps the dock inert if access fails with a phone draft instead of Stop", async () => {
+    phone.active = true;
+    onTestFinished(() => {
+      phone.active = false;
+    });
+    const { useStopOnlyDock } =
+      await import("@/components/chat/composer/text-only-allow-list");
+    const { ComposerSendButton } =
+      await import("@/components/home/composer/composer-send-button");
+    const { useState } = await import("react");
+    function Dock({ failed }: { readonly failed: boolean }) {
+      const [dock, setDock] = useState<HTMLDivElement | null>(null);
+      useStopOnlyDock(dock, !failed);
+      return (
+        <TooltipProvider>
+          <div data-testid="dock" inert={failed} ref={setDock}>
+            <ComposerSendButton
+              canSubmit
+              attachmentPending={false}
+              activeTurnStatus="running"
+              stopDisabled={false}
+              onStopTurn={vi.fn()}
+              disabledHint={null}
+              onSubmit={vi.fn()}
+            />
+          </div>
+        </TooltipProvider>
+      );
+    }
+    const view = render(<Dock failed={false} />);
+    const queue = screen.getByRole("button", { name: "Queue" });
+    const dock = screen.getByTestId("dock");
+    expect(queue.closest("[inert]")).not.toBeNull();
+    expect(dock.hasAttribute("inert")).toBe(false);
+    view.rerender(<Dock failed />);
+    expect(queue.closest("[inert]")).toBe(dock);
   });
-  const base = fixture.sendingBeginInput(content);
-  // The press saves its record as the Send does, which also opens the task.
-  expect(
-    pending.begin({
-      ...base,
-      saveHandoff: (ids) =>
+
+  it("does not apply a phone confirmation to a different Send in the same opening", async () => {
+    phone.active = true;
+    onTestFinished(() => {
+      phone.active = false;
+    });
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    await showTask({ ...task, environment });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("dialog");
+    const {
+      useInitialChatHandoffStore,
+      selectNewTaskHandoff,
+      registerInitialChatHandoff,
+    } = await import("@/stores/epics/initial-chat-handoff-store");
+    const row = selectNewTaskHandoff(
+      useInitialChatHandoffStore.getState(),
+      task.ids.epicId,
+      task.userId,
+    );
+    if (!row) throw new Error("Expected this Send");
+    act(() => {
+      expect(
         registerInitialChatHandoff({
-          hostId: fixture.SENDING_HOST_ID,
-          userId: fixture.SENDING_USER_ID,
-          epicId: ids.epicId,
-          chatId: ids.chatId,
-          content,
-          settings: base.launch.settings,
-          worktreeIntent: null,
-          placement: null,
-          opensNewTask: true,
-          messageId: ids.messageId,
-          clientActionId: ids.clientActionId,
-          createdAt: 1,
+          ...row,
+          chatId: task.ids.chatId,
+          messageId: crypto.randomUUID(),
+          clientActionId: crypto.randomUUID(),
           unsent: true,
         }),
-    }),
-  ).toBe(true);
-  const reservation = (
-    await import("@/stores/home/pending-task")
-  ).taskReservationsSnapshot();
-  const ids = reservation.get(draftId);
-  if (ids === undefined) throw new Error("Expected this draft reservation");
-  holdPendingTaskText(ids.epicId, fixture.textDocument(text));
-  holdPendingTaskSelection(ids.epicId, { from: caret, to: caret });
-  return {
-    ids,
-    hostId: fixture.SENDING_HOST_ID,
-    userId: fixture.SENDING_USER_ID,
-  };
-}
+      ).toBe(true);
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+  });
 
-describe("a new task's opening box", () => {
+  it("confirms the first message across takeover by the named live turn", async () => {
+    phone.active = true;
+    onTestFinished(() => {
+      phone.active = false;
+    });
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const registry = await import("@/lib/registries/chat-session-registry");
+    const sessions = registry.getChatSessionRegistry();
+    const environment = await establishingSlot(task.ids, task.hostId);
+    const dock = await showTask({ ...task, environment });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("dialog");
+    const {
+      createLegacyChatSessionHarness,
+      emitLegacySnapshot,
+      emitOpeningTurn,
+    } = await import("@/stores/chats/__tests__/chat-session-test-support");
+    const { useInitialChatHandoffStore } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const address = {
+      ...task.ids,
+      userId: task.userId,
+      hostId: task.hostId,
+      snapshotHostId: task.hostId,
+    };
+    const chat = createLegacyChatSessionHarness(address);
+    onTestFinished(() =>
+      sessions.forceRelease(address.epicId, address.chatId, address.hostId),
+    );
+    const callbacks = chat.callbacks();
+    act(() => {
+      sessions.acquire({ ...address, scopeKey: "opening" }, () => ({
+        ...chat.handle,
+        servingHostId: task.hostId,
+      }));
+      emitLegacySnapshot(callbacks, address, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+      emitOpeningTurn(callbacks, address, address.messageId, "live-turn");
+      useInitialChatHandoffStore.getState().consume(address);
+    });
+    dock.takeover(
+      vi.fn(() => null),
+      "ready",
+    );
+    expect(chat.sent).toHaveLength(0);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "live-turn" }]);
+  });
+
   it("starts from the held text and caret, and writes each edit and the caret back to the Send", async () => {
-    const task = await pendingTask("Fix the build", 4);
-    const { OpeningChatRecordDock } =
-      await import("@/components/epic-canvas/surface-host/opening-chat-record");
+    const task = await pendingTask("Fix the build", 4, null);
     const { pendingTaskSelection, pendingTaskText } =
       await import("@/stores/home/pending-task");
-    const { ThemeProvider } = await import("@/providers/theme-provider");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <TooltipProvider delayDuration={0}>
-            <OpeningChatRecordDock
-              opening={{
-                chat: {
-                  userId: task.userId,
-                  hostId: task.hostId,
-                  epicId: task.ids.epicId,
-                  chatId: task.ids.chatId,
-                },
-                tile: {
-                  ...TILE,
-                  epicId: task.ids.epicId,
-                  chatId: task.ids.chatId,
-                },
-              }}
-              environment={null}
-              presented
-              focused
-              composing={false}
-            >
-              {null}
-            </OpeningChatRecordDock>
-          </TooltipProvider>
-        </ThemeProvider>
-      </QueryClientProvider>,
-    );
+    await showTask(task);
     const editor = await screen.findByRole("textbox");
     expect(editor.textContent).toContain("Fix the build");
 
@@ -140,10 +180,7 @@ describe("a new task's opening box", () => {
 
 it("shows the connecting call on the reserved opening chat before create answers", async () => {
   answers.showToolbar = true;
-  const task = await pendingTask("Fix the build", 4);
-  const { OpeningChatRecordDock } =
-    await import("@/components/epic-canvas/surface-host/opening-chat-record");
-  const { ThemeProvider } = await import("@/providers/theme-provider");
+  const task = await pendingTask("Fix the build", 4, null);
   const { useVoiceSessionStore, DEFAULT_CALLED_BOT } =
     await import("@/stores/voice/voice-session-store");
   const end = vi.fn();
@@ -165,35 +202,7 @@ it("shows the connecting call on the reserved opening chat before create answers
       .sessionConnecting(task.ids.draftId, DEFAULT_CALLED_BOT);
   });
   expect(useVoiceSessionStore.getState().placedFrom).toBeNull();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <TooltipProvider delayDuration={0}>
-          <OpeningChatRecordDock
-            opening={{
-              chat: {
-                userId: task.userId,
-                hostId: task.hostId,
-                epicId: task.ids.epicId,
-                chatId: task.ids.chatId,
-              },
-              tile: {
-                ...TILE,
-                epicId: task.ids.epicId,
-                chatId: task.ids.chatId,
-              },
-            }}
-            environment={null}
-            presented
-            focused
-            composing={false}
-          >
-            {null}
-          </OpeningChatRecordDock>
-        </TooltipProvider>
-      </ThemeProvider>
-    </QueryClientProvider>,
-  );
+  await showTask(task);
   expect(await screen.findByTestId("composer-call-bar")).toBeDefined();
   const endButton = screen.getByTestId("composer-call-end");
   await waitFor(() => expect(endButton.closest("[inert]")).toBeNull());

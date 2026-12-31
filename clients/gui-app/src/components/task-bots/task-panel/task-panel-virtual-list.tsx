@@ -1,13 +1,18 @@
-import { use } from "react";
+import { PanelFocus } from "./panel-focus";
+import { PanelScrollContext, ShowWorkersContext } from "./panel-worker-context";
+import type { WorkerFold } from "./worker-outline";
+import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
+  Component,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
+  use,
   useState,
   type ReactNode,
 } from "react";
@@ -42,6 +47,8 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 
 export interface PanelVirtualRow {
+  readonly fold?: WorkerFold | undefined;
+  readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
   readonly estimate: number;
@@ -289,6 +296,7 @@ export function TaskPanelVirtualList(props: {
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow, regionRef } = props;
+  const workers = use(ShowWorkersContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
@@ -297,6 +305,7 @@ export function TaskPanelVirtualList(props: {
     },
     [regionRef],
   );
+  const [focus] = useState(() => new PanelFocus());
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));
@@ -821,6 +830,21 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  // The disclosure records its target before changing the rows. Keep it
+  // across virtual windows until the requested row is actually mounted.
+  useLayoutEffect(() => {
+    if (workers && region) return focus.attach(region);
+  }, [workers, focus, region]);
+  useLayoutEffect(() => {
+    if (workers && region)
+      focus.commit({
+        rows,
+        indexes: indexByKey,
+        canFocusRow,
+        pin: pins.pin,
+        supersedeWidthAnchor,
+      });
+  });
   const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
@@ -837,37 +861,117 @@ export function TaskPanelVirtualList(props: {
     ),
   }));
   return (
-    <VirtualRowPinContext.Provider value={pins}>
-      <div
-        ref={setRegion}
-        data-testid={props.testId}
-        onFocus={(event) => {
-          supersedeWidthAnchor();
-          const row = event.target.closest<HTMLElement>("[data-row-key]");
-          if (row !== null && event.currentTarget.contains(row))
-            setFocusedKey(row.dataset.rowKey ?? null);
-        }}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setFocusedKey(null);
-        }}
-        className="relative"
-        style={{ height: totalSize }}
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+    <PanelScrollContext value={focus.scroll}>
+      <VirtualRowPinContext.Provider value={pins}>
+        <div
+          ref={setRegion}
+          data-testid={props.testId}
+          onFocus={(event) => {
+            if (!focus.recovering) supersedeWidthAnchor();
+            const row = event.target.closest<HTMLElement>("[data-row-key]");
+            if (row !== null && event.currentTarget.contains(row))
+              setFocusedKey(row.dataset.rowKey ?? null);
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setFocusedKey(null);
+          }}
+          className="relative"
+          style={{ height: totalSize }}
         >
-          <span data-panel-font-probe="" className="block h-[1rem] w-0" />
-        </span>
-        {edges.top}
-        {props.arrange === null
-          ? mounted.map((row) => row.node)
-          : props.arrange(mounted)}
-        {edges.bottom}
-      </div>
-    </VirtualRowPinContext.Provider>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+          >
+            <span data-panel-font-probe="" className="block h-[1rem] w-0" />
+          </span>
+          {workers ? (
+            <WorkerListPosition
+              requested={() => focus.requested}
+              region={region}
+              indexes={indexByKey}
+              rows={rows}
+              restore={(anchor) => {
+                widthAnchor.current ??= anchor;
+              }}
+            />
+          ) : null}
+          {edges.top}
+          {props.arrange === null
+            ? mounted.map((row) => row.node)
+            : props.arrange(mounted)}
+          {edges.bottom}
+        </div>
+      </VirtualRowPinContext.Provider>
+    </PanelScrollContext>
   );
+}
+
+interface PositionProps {
+  requested: () => boolean;
+  region: HTMLElement | null;
+  indexes: ReadonlyMap<string, number>;
+  rows: readonly PanelVirtualRow[];
+  restore: (anchor: WidthAnchor) => void;
+}
+
+function survivingAnchor(
+  scroller: HTMLElement,
+  region: HTMLElement,
+  indexes: ReadonlyMap<string, number>,
+): WidthAnchor | null {
+  if (!scroller.scrollTop) return null;
+  const view = scroller.getBoundingClientRect();
+  const top =
+    scroller
+      .querySelector('[data-testid="task-panel-bots-search-bar"]')
+      ?.getBoundingClientRect().bottom ?? view.top;
+  for (const row of region.querySelectorAll<HTMLElement>("[data-row-key]")) {
+    const key = row.dataset.rowKey;
+    if (!key || !indexes.has(key)) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top && rect.top < view.bottom)
+      return {
+        key,
+        offset: view.top + scroller.clientTop - rect.top,
+        atEnd: false,
+      };
+  }
+  return null;
+}
+
+// Only displacement affects scroll anchoring. A focused action can
+// disappear even when all the row keys stay in the same places.
+class WorkerListPosition extends Component<
+  PositionProps,
+  unknown,
+  WidthAnchor | null
+> {
+  override getSnapshotBeforeUpdate(old: PositionProps): WidthAnchor | null {
+    const { region, indexes, rows } = this.props;
+    const scroller = region?.parentElement;
+    // A filtered link can leave even when its descendants preserve its rank.
+    // A pure append can't displace an existing key.
+    if (
+      this.props.requested() ||
+      !region ||
+      !scroller ||
+      old.rows === rows ||
+      old.rows.every((row, i) => row.key === rows[i]?.key)
+    )
+      return null;
+    return survivingAnchor(scroller, region, indexes);
+  }
+  override componentDidUpdate(
+    _old: PositionProps,
+    _state: unknown,
+    anchor: WidthAnchor | null,
+  ) {
+    if (anchor) this.props.restore(anchor);
+  }
+  override render() {
+    return null;
+  }
 }
 
 function VirtualPanelItem(props: {

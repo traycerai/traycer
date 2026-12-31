@@ -30,6 +30,7 @@ vi.mock("@/lib/settings-navigation", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   navigateMock.mockReset();
   openProvider.mockReset();
@@ -262,6 +263,8 @@ describe("RetrospectiveSheet", () => {
   ])(
     "names the upload from its evidence (version %s, at %s) without ever saying unknown",
     (evidenceVersion, evidenceAt, line) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(Date.UTC(2026, 9, 15, 12, 0, 0)));
       renderSheet({
         open: true,
         inventoryReady: true,
