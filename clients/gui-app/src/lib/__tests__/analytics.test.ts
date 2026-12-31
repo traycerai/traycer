@@ -397,6 +397,54 @@ describe("analytics", () => {
     ).toBe("timeout");
   });
 
+  it("dates an event back in the real SDK without splitting the session", async () => {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}"))),
+    );
+    try {
+      const posthog = (await import("posthog-js")).default;
+      const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
+      const analytics = Analytics.getInstance();
+      const captured: CaptureResult[] = [];
+      posthog.on("eventCaptured", (event: CaptureResult) => {
+        captured.push(event);
+      });
+      const at = new Date(Date.now() - 3_600_000);
+
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+      const capture = vi.spyOn(posthog, "capture");
+      analytics.trackAt(
+        AnalyticsEvent.CallEnded,
+        { reason: "app-closed", duration_seconds: 12 },
+        at,
+      );
+      // Its record is gone, so it does not wait in the SDK's batch queue.
+      expect(capture.mock.lastCall?.[2]).toEqual({ send_instantly: true });
+      capture.mockRestore();
+      analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+
+      expect(captured.map(({ event }) => event)).toEqual([
+        "call_started",
+        "call_ended",
+        "call_started",
+      ]);
+      const [before, dated, after] = captured;
+      expect(dated.timestamp).toEqual(at);
+      expect(dated.properties).not.toHaveProperty("$session_id");
+      expect(before.properties.$session_id).toEqual(expect.any(String));
+      expect(after.properties.$session_id).toBe(before.properties.$session_id);
+      expect(after.timestamp).not.toEqual(at);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("filters real SDK custom and identify CaptureResults after enrichment", async () => {
     const { POSTHOG_CONFIG, sanitizePostHogCaptureResult } =
       await import("@/lib/analytics");

@@ -333,6 +333,11 @@ export type AnalyticsCallSurface = "chat" | "start_page";
 
 /** Why a call never connected; `cancelled` is one ended while it dialled. */
 export type AnalyticsCallFailure = VoiceRefusal | "cancelled";
+/**
+ * `app-closed`: the app quit, reloaded or crashed during the call. Reported
+ * at the next start, dated when the length was last saved.
+ */
+export type AnalyticsCallEnd = VoiceEndReason | "app-closed";
 
 /** Session age of the renderer process at sample time. Resource retention
  * bugs show up as heap correlating with this bucket, so it is the axis every
@@ -1178,7 +1183,7 @@ export interface AnalyticsEventProperties {
     readonly reason: AnalyticsCallFailure;
   };
   readonly [AnalyticsEvent.CallEnded]: {
-    readonly reason: VoiceEndReason;
+    readonly reason: AnalyticsCallEnd;
     // From connected to ended, in whole seconds.
     readonly duration_seconds: number;
   };
@@ -1780,6 +1785,7 @@ const ANALYTICS_CALL_FAILURES = new Set<string>(
 const ANALYTICS_CALL_END_REASONS = new Set<string>(
   Object.keys({
     account: true,
+    "app-closed": true,
     background: true,
     connection: true,
     credits: true,
@@ -1791,7 +1797,7 @@ const ANALYTICS_CALL_END_REASONS = new Set<string>(
     unreachable: true,
     "voice-unavailable": true,
     "voice-unconfirmed": true,
-  } satisfies Record<VoiceEndReason, true>),
+  } satisfies Record<AnalyticsCallEnd, true>),
 );
 
 const ANALYTICS_EVENTS = new Set<string>(Object.values(AnalyticsEvent));
@@ -3129,6 +3135,9 @@ function stagedPersonProperties(
     : undefined;
 }
 
+/** The date of the event `trackAt` is capturing: the SDK captures at once. */
+let happenedAt: Date | null = null;
+
 export function sanitizePostHogCaptureResult(
   result: CaptureResult | null,
 ): CaptureResult | null {
@@ -3174,7 +3183,9 @@ export function sanitizePostHogCaptureResult(
   if (!isAnalyticsEvent(result.event)) return null;
   const identity = safeIngestionProperties(rawProperties, false);
   const globals = safeAppGlobals(rawProperties);
-  const session = safeSessionProperties(rawProperties);
+  // An event from before now belongs to no current session.
+  const session =
+    happenedAt === null ? safeSessionProperties(rawProperties) : {};
   const eventProperties = sanitizeAnalyticsProperties(
     result.event,
     rawProperties,
@@ -3185,7 +3196,7 @@ export function sanitizePostHogCaptureResult(
   return captureResult(
     result.event,
     { ...identity, ...globals, ...session, ...eventProperties },
-    result.timestamp,
+    happenedAt ?? result.timestamp,
   );
 }
 
@@ -3569,6 +3580,30 @@ export class Analytics {
     this.guarded(() =>
       posthog.capture(event, safeProperties, { send_instantly: true }),
     );
+    return true;
+  }
+
+  /** Whom reports go to now, by the SDK's own id; `null` when none go out. */
+  reporter(): string | null {
+    return this.guarded(() => posthog.get_distinct_id());
+  }
+
+  /**
+   * {@link trackNow}, for something that happened at `at`, before now. The SDK is
+   * not given that date: it would end the current session and start another.
+   */
+  trackAt<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+    at: Date,
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    happenedAt = at;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
+    happenedAt = null;
     return true;
   }
 }
