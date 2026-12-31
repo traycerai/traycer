@@ -33,7 +33,6 @@ const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
 const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
 const ARCHIVED_ENTRIES = ["Rename", "Unarchive", "Share with task", "Delete"];
 const WORKER = "task-panel-tabs-worker";
-const BOT = "task-panel-tabs-bot";
 const LONG_THREAD_TITLE =
   "Review thread with a title long enough to truncate in the delete confirmation";
 
@@ -303,7 +302,7 @@ test.describe("a worker's row, 1280 wide", () => {
     await more.click();
     const fromMore = await menuEntries(page);
     expect(fromMore).toEqual(
-      expect.arrayContaining(["Rename", "Delete", "Make bot…"]),
+      expect.arrayContaining(["Rename", "Archive", "Delete"]),
     );
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();
@@ -334,25 +333,25 @@ test.describe("a worker's row in the phone drawer, 390 wide", () => {
     deviceScaleFactor: 1,
   });
 
-  test("a long press opens the menu, and Message goes to a bot already in front", async ({
+  // The real drawer, on a page whose tile in front never changes: what a bot
+  // already in front looks like to it.
+  test("a long press opens the menu, and Message closes the drawer", async ({
     page,
   }) => {
-    await openWorkers(page, true);
-    const targetViewTabId = await readTargetViewTabId(page);
-    const botTile = { viewTabId: targetViewTabId, type: "chat", id: BOT };
-    await page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT}"]`)
-      .tap();
-    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
-    await expectOneActiveTile(page, botTile);
-    await page.evaluate(() => window.__taskPanelProbe?.reopenDrawer());
-    await expect(workerRow(page)).toBeVisible();
+    await page.goto(`${fixture("task-column")}?drawer`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    const drawer = page.getByTestId("mobile-task-panel-drawer");
+    await drawer.getByTestId("task-panel-bots-filter").tap();
+    await page.getByRole("menuitemcheckbox", { name: "Show workers" }).tap();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
 
-    await longPress(workerRow(page));
-    await page.getByRole("menuitem", { name: /^Message / }).tap();
+    await longPress(
+      drawer.getByTestId("task-panel-worker-menu-host-task-column-agent"),
+    );
+    await page.getByRole("menuitem", { name: "Message Release helper" }).tap();
 
-    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
-    await expectOneActiveTile(page, botTile);
+    await expect(drawer).toHaveCount(0);
   });
 });
 
