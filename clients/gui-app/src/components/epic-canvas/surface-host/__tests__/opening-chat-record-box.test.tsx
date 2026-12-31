@@ -199,6 +199,24 @@ async function showTask(task: {
   );
 }
 describe("a new task's opening box", () => {
+  it("enables Stop on the same button when ownership arrives", async () => {
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const { profile } = useAuthStore.getState();
+    useAuthStore.setState({profile:null});
+    await showTask(task);
+    const stop = screen.getByTestId("chat-stop-button");
+    expect(stop.closest("[inert]")).not.toBeNull();
+    await act(async () => { useAuthStore.setState({profile}); });
+    expect(screen.getByTestId("chat-stop-button")).toBe(stop);
+    expect(stop.hasAttribute("data-stop-turn")).toBe(true);
+    expect(stop.closest("[inert]")).toBeNull();
+    fireEvent.pointerDown(stop);
+    fireEvent.click(stop);
+    expect(screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it.each(["desktop", "phone", "refused", "edited"] as const)(
     "shows Stopping before the reserved task has a session on %s",
     async (screenType) => {
@@ -266,10 +284,7 @@ describe("a new task's opening box", () => {
     answers.showToolbar = true;
     const task = await pendingTask("", 1, null);
     const registry = await import("@/lib/registries/chat-session-registry");
-    const existing = vi
-      .spyOn(registry, "useExistingChatSessionHandle")
-      .mockReturnValue(null);
-    onTestFinished(() => existing.mockRestore());
+    const sessions = registry.getChatSessionRegistry();
     await showTask(task);
     act(() => {
       vi.advanceTimersByTime(300);
@@ -277,7 +292,7 @@ describe("a new task's opening box", () => {
     vi.useRealTimers();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     const dialog = await screen.findByRole("dialog");
-    const { createLegacyChatSessionHarness, emitLegacySnapshot } =
+    const { createLegacyChatSessionHarness, emitLegacySnapshot, emitOpeningTurn } =
       await import("@/stores/chats/__tests__/chat-session-test-support");
     const { useInitialChatHandoffStore } =
       await import("@/stores/epics/initial-chat-handoff-store");
@@ -288,35 +303,18 @@ describe("a new task's opening box", () => {
       snapshotHostId: task.hostId,
     };
     const chat = createLegacyChatSessionHarness(address);
-    onTestFinished(() => chat.handle.dispose());
+    onTestFinished(() => sessions.forceRelease(address.epicId, address.chatId, address.hostId));
     const callbacks = chat.callbacks();
-    existing.mockReturnValue({ ...chat.handle, servingHostId: task.hostId });
     act(() => {
+      sessions.acquire(
+        { ...address, scopeKey: "opening" },
+        () => ({ ...chat.handle, servingHostId: task.hostId }),
+      );
       emitLegacySnapshot(callbacks, address, {
         pendingFallback: undefined,
         pendingReturn: undefined,
       });
-      callbacks.onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        chatId: address.chatId,
-        epicId: address.epicId,
-        runStatus: "running",
-        activeTurn: {
-          status: "starting",
-          turnId: "live-turn",
-          userMessageId: address.messageId,
-          harnessId: "codex",
-          model: "codex",
-          startedAt: 1,
-          updatedAt: 1,
-          agentMode: "regular",
-          profileId: null,
-          reasoningEffort: null,
-          serviceTier: null,
-          sameTurnSteeringSupported: false,
-        },
-      });
+      emitOpeningTurn(callbacks,address,address.messageId,"live-turn");
       useInitialChatHandoffStore.getState().consume(address);
     });
     expect(chat.sent).toHaveLength(0);

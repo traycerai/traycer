@@ -7,6 +7,8 @@ import {
   it,
   onTestFinished,
 } from "vitest";
+import { deviceFile, docOfDeviceFiles } from "@/lib/composer/__tests__/file-computer-fixtures";
+import {createLegacyChatSessionHarness,emitLegacySnapshot,emitOpeningTurn} from "@/stores/chats/__tests__/chat-session-test-support";
 import { UNTITLED_EPIC_TITLE } from "@/lib/display-title";
 import {
   readComposerDraftSnapshot,
@@ -133,6 +135,38 @@ describe("PendingTask's reserved task", () => {
       ],
     ]);
     expect(pending.view.getState()?.failed).toBe(true);
+  });
+
+  it.each(["unchanged","edited"] as const)("keeps Stop on the unanswered create only for identical files when Retry fails (%s)", async variant => {
+    const content = docOfDeviceFiles([await deviceFile("original.csv")]);
+    const input = beginInput(content);
+    expect(pending.begin(input)).toBe(true);
+    const ids = reservedIds();
+    const sent = {...sendingAttempt(draftId, content), createStarted: true};
+    pending.attach(sent, HOST_ID);
+    pending.request(sent, CREATE_REQUEST, input.launch, () => Promise.resolve("unknown"));
+    pending.finish(sent);
+    expect(pending.begin(beginInput(content))).toBe(true);
+    expect(reservedIds().chatId).toBe(ids.chatId);
+    const retry = sendingAttempt(draftId, variant === "unchanged" ? content : docOfDeviceFiles([await deviceFile("other.csv")]));
+    pending.attach(retry, HOST_ID);
+    const stop = stopOpening({...ids, hostId: HOST_ID, userId: SENDING_USER_ID});
+    expect(stop.reserved).toBe(true);
+    pending.filesStopped(retry, "Missing file");
+    pending.finish(retry);
+    const entries = useInitialChatHandoffStore.getState().openingStops;
+    if(variant==="edited"){
+      expect(entries).toHaveLength(0);
+      return;
+    }
+    expect(entries.map(entry=>entry.stop.id)).toEqual([stop.id]);
+    const address={...ids,hostId: HOST_ID,snapshotHostId:HOST_ID,userId:SENDING_USER_ID};
+    const chat=createLegacyChatSessionHarness(address);
+    onTestFinished(()=>chat.handle.dispose());
+    entries[0].stop.follow(chat.handle.store.getState(), false);
+    emitLegacySnapshot(chat.callbacks(),address,{pendingFallback:undefined,pendingReturn:undefined});
+    emitOpeningTurn(chat.callbacks(),address,ids.messageId,"original-turn");
+    expect(chat.sent).toMatchObject([{kind:"stop",turnId:"original-turn"}]);
   });
 
   it.each(["fresh IDs", "failed save", "unknown"] as const)(

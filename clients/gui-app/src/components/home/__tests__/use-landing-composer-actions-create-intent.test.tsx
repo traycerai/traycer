@@ -4,6 +4,7 @@ import {
   jsonContentForPrompt,
   landingMocks,
   queryClientWrapper,
+  hostRuntimeWrapper,
   setupLandingComposerActions,
   SUBMITTED_PROMPT,
   TEST_HOST_ID,
@@ -85,9 +86,11 @@ import {
   type ComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { createLandingAttachmentFixture } from "./landing-attachment-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import * as registry from "@/lib/registries/chat-session-registry";
 import {
-  createLegacyChatSessionHarness,
+  createLegacyChatStream,
   emitLegacySnapshot,
 } from "@/stores/chats/__tests__/chat-session-test-support";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
@@ -765,7 +768,7 @@ describe("useLandingComposerActions durable create intent", () => {
     });
 
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
-    expect(follow).not.toHaveBeenCalled();
+    expect(leased()).toBe(false);
     const firstIds = sentIdsAt(0);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
@@ -1477,7 +1480,7 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   );
 
-  function stopReservedTask(draftId: string) {
+  async function stopReservedTask(draftId: string) {
     const reservation = taskReservationsSnapshot().get(draftId);
     if (!reservation?.userId)
       throw new Error("Expected a signed in reservation");
@@ -1489,20 +1492,35 @@ describe("useLandingComposerActions durable create intent", () => {
     act(() => {
       stopOpening(target);
     });
-    const chat = createLegacyChatSessionHarness(target);
-    const handle = { ...chat.handle, servingHostId: target.hostId };
-    const existing = vi
-      .spyOn(registry, "useExistingChatSessionHandle")
-      .mockReturnValue(null);
-    const follow = vi
-      .spyOn(registry, "useFollowedChatSessionHandle")
-      .mockReturnValue(handle);
-    onTestFinished(() => {
-      chat.handle.dispose();
-      existing.mockRestore();
-      follow.mockRestore();
+    const chat = createLegacyChatStream();
+    const { epicId, chatId, hostId, userId } = target;
+    const sessions = registry.getChatSessionRegistry();
+    const host = await createLandingAttachmentFixture({ userId, hostId, token:"test", teamEnvironments: [] });
+    const client = new QueryClient();
+    const Runtime = hostRuntimeWrapper(host.binding);
+    const Queries = queryClientWrapper(client);
+    const wrapper = ({children}: {readonly children: React.ReactNode}) => (
+      <RunnerHostContext value={host.runnerHost}><Runtime><Queries>{children}</Queries></Runtime></RunnerHostContext>
+    );
+    registry.__setChatStreamClientFactoryForTests((epic, id, callbacks, servingHost) => {
+      expect([epic,id,servingHost]).toEqual([epicId,chatId,hostId]);
+      return chat.streamClientFactory(epic,id,callbacks);
     });
-    const opening = render(<MountedOpeningIntentStreams />);
+    onTestFinished(() => {
+      registry.__setChatStreamClientFactoryForTests(null);
+      sessions.forceRelease(epicId, chatId, hostId);
+      host.dispose();
+      client.clear();
+    });
+    render(<MountedOpeningIntentStreams />, {wrapper});
+    const leased = () => sessions.hasSessionWhere(epicId, (id, computer, _handle, demand) =>
+      id === chatId && computer === hostId && demand > 0);
+    const reopen = () => {
+      const tile = renderHook(() => registry.useFollowedChatSessionHandle(epicId,chatId,hostId), {wrapper});
+      const handle = tile.result.current;
+      if (!handle) throw new Error("Expected an open session");
+      return handle;
+    };
     const snapshot = (withdrawn: boolean) => {
       const { messageId } = target;
       const callbacks = chat.callbacks();
@@ -1555,7 +1573,7 @@ describe("useLandingComposerActions durable create intent", () => {
         { pendingFallback: undefined, pendingReturn: undefined },
       );
     };
-    return { chat, target, existing, follow, opening, snapshot };
+    return { chat, target, leased, reopen, snapshot };
   }
 
   it("keeps Stop across a lost answer, then restores a withdrawal once Retry confirms the opening", async () => {
@@ -1567,8 +1585,7 @@ describe("useLandingComposerActions durable create intent", () => {
     const { result } = setupActionsHarness(draftId);
     loseFirstAnswer();
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-    const { chat, target, existing, follow, opening, snapshot } =
-      stopReservedTask(draftId);
+    const { chat, target, leased, reopen, snapshot } = await stopReservedTask(draftId);
     const { epicId, chatId, messageId, userId } = target;
     const queue = ["sent", "unsent"].map((text) => ({
       text,
@@ -1586,19 +1603,18 @@ describe("useLandingComposerActions durable create intent", () => {
       await completed;
       await locks.idle();
     });
-    expect(follow).not.toHaveBeenCalled();
+    expect(leased()).toBe(false);
     expect(epicCreateCalls()).toHaveLength(1);
     const saved = handoffOf(epicId);
     if (!saved) throw new Error("Expected retryable opening");
     expect(saved.opening?.committed).toBe(false);
     expect(saved.followUps).toEqual(queue);
-    existing.mockReturnValue({ ...chat.handle, servingHostId: target.hostId });
-    opening.rerender(<MountedOpeningIntentStreams />);
+    const handle = reopen();
     act(() => snapshot(false));
     expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
     const draftTarget = plainRestoreTarget(epicId, chatId);
     const options = {
-      handle: chat.handle,
+      handle,
       nodeId: chatId,
       profileUserId: userId,
       draftTarget,
@@ -1660,13 +1676,13 @@ describe("useLandingComposerActions durable create intent", () => {
     });
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
     const completed = submitUntilSettled(result.current.actions, draftId);
-    const { chat, follow, snapshot } = stopReservedTask(draftId);
+    const { chat, leased, snapshot } = await stopReservedTask(draftId);
     await act(async () => {
       answer.resolve();
       await completed;
       await locks.idle();
     });
-    expect(follow).not.toHaveBeenCalled();
+    expect(leased()).toBe(false);
     const stream = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
     if (!stream) throw new Error("Expected pending intent stream");
     const { intent } = createIntentAnswer(
@@ -1687,10 +1703,11 @@ describe("useLandingComposerActions durable create intent", () => {
       ),
     );
     await act(() => locks.idle());
-    expect(follow).toHaveBeenCalled();
+    expect(leased()).toBe(true);
     act(() => snapshot(false));
     expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
     act(() => snapshot(true));
+    expect(leased()).toBe(false);
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
   });
 

@@ -59,7 +59,11 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       .mockReturnValue(true);
     onTestFinished(() => phone.mockRestore());
     const { redraw, answerProviders } = await handOffDraft(signal, "codex");
-    const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+    const begun = Promise.withResolvers<LandingTaskBeginArgs>();
+    const begin = vi.fn((input: LandingTaskBeginArgs) => {
+      begun.resolve(input);
+      return true;
+    });
     host.realBeginTask = begin;
     vi.useFakeTimers({ toFake: ["Date"] });
     onTestFinished(() => {
@@ -71,9 +75,9 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
     answerProviders("company");
     host.companyModels = "luna";
     redraw();
-    vi.useRealTimers();
-    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
-    expect(begin.mock.calls[0]?.[0].stopDeadline).toBe(pressTime + 500);
+    const started = await begun.promise;
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(started.stopDeadline).toBe(pressTime + 500);
   });
 
   describe.for(["click", "Enter"] as const)("%s after handoff", (press) => {
