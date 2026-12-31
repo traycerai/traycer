@@ -604,8 +604,7 @@ export async function discardRolledBackDestination(
       );
     }
     const retained = await discardContents(journal, deps.nodePlatform);
-    if (retained.length > 0)
-      return stopped("blocked", journal, retained.slice(0, 50), null);
+    if (retained.length > 0) return stopped("blocked", journal, retained, null);
     return { kind: "done", journal };
   });
 }
