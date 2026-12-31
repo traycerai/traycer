@@ -51,7 +51,7 @@ export class HostPageConnection {
   /**
    * Whether the host's verdict (this session may not use the computer) asked
    * for this view to close. It ended the view only if the view then closed
-   * as `"closed"`; another cause may have won.
+   * as `"host-closed"`; another cause may have won.
    */
   get refusedByHost(): boolean {
     return this.refused;

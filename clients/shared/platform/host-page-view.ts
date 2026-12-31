@@ -21,7 +21,7 @@ export interface HostPageViewHandle {
   /**
    * Asks the device to close this view if it is still the open one, and says
    * whether it asked; once another view replaced it, does nothing. The view's
-   * `open` resolves `"closed"` if this close is what ended it.
+   * `open` resolves `"host-closed"` only when native confirms this request ended it.
    */
   close(): boolean;
 }
@@ -47,6 +47,7 @@ export type HostPageCloseReason =
   | "dismissed"
   | "background"
   | "closed"
+  | "host-closed"
   | "first-load-failed"
   | "failed"
   | "ended";

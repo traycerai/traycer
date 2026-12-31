@@ -740,6 +740,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
                 <>
                   <BrowserFieldPasteButton session={session} />
                   <OpenOnThisPhoneButton
+                    hostEntry={hostEntry}
                     scope={props.scope}
                     hostId={node.hostId}
                     url={chrome.controller.url}

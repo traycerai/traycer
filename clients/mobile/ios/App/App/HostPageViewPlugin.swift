@@ -161,12 +161,16 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         onConnection(call) { $0.endOutbound() }
     }
 
-    /// Ends the open view (sign-out); its open call then resolves.
+    /// A refusal targets one view. Sign-out also cancels any pending open.
     @objc func close(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            if let pending = self.pending { HostPageViewPlugin.resolveUnopened(pending) }
-            self.pending = nil
-            self.closeCurrent(reason: "closed")
+            if let target = call.getString("viewId") {
+                if self.current?.id == target { self.closeCurrent(reason: "host-closed") }
+            } else {
+                if let pending = self.pending { HostPageViewPlugin.resolveUnopened(pending) }
+                self.pending = nil
+                self.closeCurrent(reason: "closed")
+            }
             call.resolve()
         }
     }
@@ -299,6 +303,9 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
             if reason == "first-load-failed" {
                 result["reason"] = "failed"
                 result["firstLoadFailed"] = true
+            } else if reason == "host-closed" {
+                result["reason"] = "closed"
+                result["closedByRequest"] = true
             }
             self.notifyListeners("viewClosed", data: result)
             view.call.resolve(result)
@@ -337,7 +344,7 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     private let onClose: (String) -> Void
     private var webView: WKWebView?
     private var closed = false
-    /// The first document load has finished or failed.
+    /// The first document has committed or failed.
     private var firstLoadSettled = false
     private var openingNavigation: WKNavigation?
 
@@ -433,8 +440,15 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
         close(reason: original ? "first-load-failed" : "failed")
     }
 
+    // The page can follow a link before its last resource finishes loading.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        firstLoadSettled = true
+        openingNavigation = nil
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         firstLoadSettled = true
+        openingNavigation = nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

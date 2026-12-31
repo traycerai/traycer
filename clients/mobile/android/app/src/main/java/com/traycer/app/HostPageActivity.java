@@ -79,7 +79,9 @@ public class HostPageActivity extends ComponentActivity {
         @Override
         public void onReceive(Context context, Intent intent) {
             String target = intent.getStringExtra(EXTRA_VIEW_ID);
-            if (viewId != null && viewId.equals(target)) end("closed");
+            if (viewId != null && viewId.equals(target)) {
+                end(intent.getBooleanExtra(HostPageViewPlugin.EXTRA_HOST_CLOSE, false) ? "host-closed" : "closed");
+            }
         }
     };
 
@@ -144,13 +146,11 @@ public class HostPageActivity extends ComponentActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         webView.setWebViewClient(new WebViewClient() {
-            /** The first document load has finished or failed. */
-            private boolean firstLoadSettled = false;
-            private int mainFrameStarts = 0;
+            private final HostPageNavigation navigation = new HostPageNavigation(openingUrl);
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                mainFrameStarts++;
+                navigation.started();
             }
 
             @Override
@@ -172,18 +172,19 @@ public class HostPageActivity extends ComponentActivity {
             // Later failures are the page's own, as in any browser.
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (!request.isForMainFrame() || firstLoadSettled) return;
-                firstLoadSettled = true;
-                // A replacement can target the same URL. Only name the port
-                // for the first navigation, never for a later one or a redirect.
-                boolean original = mainFrameStarts == 1 && !request.isRedirect()
-                    && request.getUrl().toString().equals(openingUrl);
-                end(original ? "first-load-failed" : "failed");
+                if (!request.isForMainFrame()) return;
+                String reason = navigation.failure(request.getUrl().toString(), request.isRedirect());
+                if (reason != null) end(reason);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                navigation.committed();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                firstLoadSettled = true;
+                navigation.committed();
             }
         });
         FrameLayout frame = pageFrame(this);
