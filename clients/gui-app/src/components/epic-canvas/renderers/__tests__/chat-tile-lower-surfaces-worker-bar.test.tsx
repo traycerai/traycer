@@ -200,6 +200,7 @@ describe("the bar in a worker's chat", () => {
     const parts = [...barElement().children];
     expect(parts.map((part) => part.tagName)).toEqual(["svg", "SPAN", "DIV"]);
     expect(parts[2].childNodes).toHaveLength(0);
+    expect(parts[2].classList.contains("empty:hidden")).toBe(true);
   });
 
   it("offers no Make thread while the worker has no place to be one", async () => {
