@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -6,6 +14,7 @@ import {
   fireEvent,
   render as renderWithLibrary,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -406,21 +415,27 @@ function renderDialog(
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  const dialog = (current: WorktreeScriptsContext) => (
+  const dialog = (
+    current: WorktreeScriptsContext,
+    shown: WorktreeWorkspaceSummaryV14,
+  ) => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
         onOpenChange={onOpenChange}
-        target={{ workspacePath: WORKSPACE, summary }}
+        target={{ workspacePath: WORKSPACE, summary: shown }}
         context={current}
       />
     </TooltipProvider>
   );
-  const { rerender } = render(dialog(context));
+  const { rerender, container } = render(dialog(context, summary));
   return {
+    container,
     onOpenChange,
-    rerender: () => rerender(dialog(context)),
-    moveTo: (next: WorktreeScriptsContext) => rerender(dialog(next)),
+    refreshTo: (next: WorktreeWorkspaceSummaryV14) =>
+      rerender(dialog(context, next)),
+    rerender: () => rerender(dialog(context, summary)),
+    moveTo: (next: WorktreeScriptsContext) => rerender(dialog(next, summary)),
   };
 }
 
@@ -785,6 +800,170 @@ describe("<WorktreeScriptsDialog />", () => {
       workspacePath: "/wt/a",
       setup: osScript("build"),
       teardown: osScript(""),
+    });
+  });
+
+  describe("scripts that change while the window is open", () => {
+    const outside = "/outside/Topic";
+    const newScripts = {
+      updatedAt: 1,
+      setup: osScript("new setup"),
+      teardown: osScript("new teardown"),
+    };
+    const closeButton = () => screen.getByText("Close", { selector: "button" });
+
+    // Opens one kind of target. The result delivers the host's next answer.
+    function openTarget(
+      kind: string,
+      scripts: typeof newScripts | null,
+    ): {
+      readonly onOpenChange: Mock;
+      readonly arrive: (next: typeof newScripts | null) => void;
+    } {
+      if (kind === "Local") {
+        useWorktreeIntentStagingStore
+          .getState()
+          .setIntent(STAGING_KEY, stagedLocalIntent());
+        const local = renderDialog(PRE_CREATE_CONTEXT, summaryWith(scripts));
+        return {
+          onOpenChange: local.onOpenChange,
+          arrive: (next) => local.refreshTo(summaryWith(next)),
+        };
+      }
+      if (kind === "a listed worktree") {
+        answerListing(scripts);
+        const listed = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+        return {
+          onOpenChange: listed.onOpenChange,
+          arrive: (next) => {
+            answerListing(next);
+            listed.rerender();
+          },
+        };
+      }
+      pickWorktree(outside);
+      mocks.listAllForHost.mockReturnValue({
+        data: { worktrees: [] },
+        isSuccess: true,
+        error: null,
+      });
+      answerPicked(outside, scripts);
+      const picked = renderDialog(PRE_CREATE_CONTEXT, pickedSummary(outside));
+      return {
+        onOpenChange: picked.onOpenChange,
+        arrive: (next) => {
+          answerPicked(outside, next);
+          picked.rerender();
+        },
+      };
+    }
+
+    describe.each(["Local", "a listed worktree", "an outside worktree"])(
+      "%s",
+      (kind) => {
+        it("shows them in an untouched form, with Save off and nothing to discard", () => {
+          const { arrive, onOpenChange } = openTarget(kind, null);
+          expect(setupDefaultField().value).toBe("");
+          arrive(newScripts);
+          expect(setupDefaultField().value).toBe("new setup");
+          expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+          fireEvent.click(closeButton());
+          expect(onOpenChange).toHaveBeenCalledWith(false);
+        });
+
+        it("keeps shown scripts when an answer has none, then follows the next ones", () => {
+          const { arrive } = openTarget(kind, initialWorktreeScripts);
+          arrive(null);
+          expect(setupDefaultField().value).toBe("make setup");
+          expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+          arrive(newScripts);
+          expect(setupDefaultField().value).toBe("new setup");
+          expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+        });
+
+        it("keeps typed text, and asks before discarding it", () => {
+          const { arrive, onOpenChange } = openTarget(
+            kind,
+            initialWorktreeScripts,
+          );
+          fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+          arrive(newScripts);
+          expect(setupDefaultField().value).toBe("mine");
+          fireEvent.click(closeButton());
+          expect(onOpenChange).not.toHaveBeenCalled();
+          // Back at the text the window opened with, nothing is typed.
+          fireEvent.change(setupDefaultField(), {
+            target: { value: "make setup" },
+          });
+          expect(setupDefaultField().value).toBe("new setup");
+          expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+        });
+      },
+    );
+
+    it("asks before discarding typed text while a failed branch read runs again", () => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+      const answerBranch = (isError: boolean) =>
+        mocks.readScriptsAtRef.mockReturnValue({
+          data: undefined,
+          isSuccess: false,
+          isError,
+        });
+      answerBranch(true);
+      const { rerender, onOpenChange } = renderDialog(
+        PRE_CREATE_CONTEXT,
+        summaryWith(null),
+      );
+      fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+      answerBranch(false);
+      rerender();
+      expect(setupDefaultField().value).toBe("mine");
+      expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(closeButton());
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+
+    it("keeps an untouched form through a gap in the list, then follows the next answer", () => {
+      answerListing(initialWorktreeScripts);
+      const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+      const field = setupDefaultField();
+      mocks.listAllForHost.mockReturnValue({
+        data: { worktrees: [] },
+        isSuccess: true,
+        error: null,
+      });
+      rerender();
+      expect(setupDefaultField()).toBe(field);
+      expect(field.value).toBe("make setup");
+      answerListing(newScripts);
+      rerender();
+      expect(field.value).toBe("new setup");
+    });
+
+    it("shows one window's save in another, and only where nothing was typed", async () => {
+      answerListing(initialWorktreeScripts);
+      const [saving, untouched, typing] = [0, 1, 2].map(() => {
+        const opened = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+        const inside = within(opened.container);
+        return {
+          rerender: opened.rerender,
+          field: inside.getByLabelText<HTMLTextAreaElement>(
+            "Setup script (Default)",
+          ),
+          save: inside.getByRole("button", { name: "Save" }),
+        };
+      });
+      fireEvent.change(typing.field, { target: { value: "mine" } });
+      fireEvent.change(saving.field, { target: { value: "new setup" } });
+      await userEvent.setup().click(saving.save);
+      expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+      answerListing(newScripts);
+      for (const each of [untouched, typing]) each.rerender();
+      expect(untouched.field.value).toBe("new setup");
+      expect(untouched.save.hasAttribute("disabled")).toBe(true);
+      expect(typing.field.value).toBe("mine");
     });
   });
 

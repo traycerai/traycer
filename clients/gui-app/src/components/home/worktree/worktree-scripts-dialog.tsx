@@ -614,9 +614,9 @@ function sourceRefForStagedEntry(
     : stagedEntry.branch.name;
 }
 
-// A refresh can briefly omit the row. Keep the first verified seed for
-// this editor only. The dialog body is keyed by host.
-function useFirstWorktreeScripts(
+// A refresh can briefly omit the row. Keep the last verified seed for this
+// editor only. The dialog body is keyed by host.
+function useLastWorktreeScripts(
   path: string | null,
   scripts: RepoScriptsSeed | null | undefined,
 ) {
@@ -624,11 +624,10 @@ function useFirstWorktreeScripts(
     path: string;
     scripts: RepoScriptsSeed | null;
   } | null>(null);
-  if (held?.path === path) return held.scripts;
-  const seed =
-    path !== null && scripts !== undefined ? { path, scripts } : null;
-  if (seed !== held) setHeld(seed);
-  return seed?.scripts;
+  const last = held?.path === path ? held.scripts : undefined;
+  if (path === null || scripts === undefined || scripts === last) return last;
+  setHeld({ path, scripts });
+  return scripts;
 }
 
 function rowAtPath<Row extends { readonly worktreePath: string }>(
@@ -670,7 +669,7 @@ function useExistingScripts(
   const picked = usePickedScripts(client, pickedPath);
   const own = managed ?? picked.row;
   const loading = hostWorktrees.isPending || picked.loading;
-  const scripts = useFirstWorktreeScripts(existingPath, own?.scripts);
+  const scripts = useLastWorktreeScripts(existingPath, own?.scripts);
   const pending = existingPath !== null && scripts === undefined;
   return {
     scripts: scripts ?? null,

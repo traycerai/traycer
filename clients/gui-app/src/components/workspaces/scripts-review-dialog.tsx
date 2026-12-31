@@ -2,7 +2,6 @@ import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -92,19 +91,14 @@ export function ScriptsReviewDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const seedFailed = props.seedPending && props.errorNote !== null;
-  const [waiting, setWaiting] = useState(props.seedPending);
-  const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
-    repoScriptsValueFromScripts(props.scriptSeed),
+  const { waiting, scripts, setScripts, typed } = useScriptsForm(
+    props.scriptSeed,
+    props.seedPending,
   );
-  // Loading the scripts must not remount Branch naming.
-  if (waiting && !props.seedPending) {
-    setScripts(repoScriptsValueFromScripts(props.scriptSeed));
-    setWaiting(false);
-  }
   const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
       scripts,
-      scriptSeed: props.scriptSeed,
+      typed,
       seedPending: props.seedPending,
       onSave: props.onSave,
       onOpenChange: props.onOpenChange,
@@ -112,7 +106,9 @@ export function ScriptsReviewDialog(props: {
 
   const { ask, question, onFocusCapture } = useDiscardChanges();
   const close = () =>
-    canSave ? ask(() => handleOpenChange(false)) : handleOpenChange(false);
+    typed && !saveBusy
+      ? ask(() => handleOpenChange(false))
+      : handleOpenChange(false);
   return (
     <Dialog open onOpenChange={close}>
       {question}
@@ -210,10 +206,38 @@ export function ScriptsReviewDialog(props: {
   );
 }
 
+function useScriptsForm(
+  scriptSeed: RepoScriptsSeed | null,
+  seedPending: boolean,
+) {
+  const [waiting, setWaiting] = useState(seedPending);
+  // What the person started from. An untouched form follows newer scripts, but
+  // never an answer without any: the file can also be unreadable just then. A
+  // typed form keeps its text, and Save and discarding compare it with these.
+  const [openedWith, setOpenedWith] = useState(scriptSeed);
+  const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
+    repoScriptsValueFromScripts(scriptSeed),
+  );
+  const typed = !worktreeScriptsEqual(
+    repoScriptsRequestPayload(scripts),
+    repoScriptsRequestPayload(repoScriptsValueFromScripts(openedWith)),
+  );
+  // Loading the scripts must not remount Branch naming.
+  if (
+    !seedPending &&
+    (waiting || (!typed && scriptSeed !== null && scriptSeed !== openedWith))
+  ) {
+    setOpenedWith(scriptSeed);
+    setScripts(repoScriptsValueFromScripts(scriptSeed));
+    setWaiting(false);
+  }
+  return { waiting, scripts, setScripts, typed };
+}
+
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
 function useScriptsReviewSave(props: {
   readonly scripts: RepoScriptsValue;
-  readonly scriptSeed: RepoScriptsSeed | null;
+  readonly typed: boolean;
   readonly seedPending: boolean;
   readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
@@ -229,19 +253,6 @@ function useScriptsReviewSave(props: {
     }
   }, []);
 
-  const initialScripts = useMemo(
-    () => repoScriptsValueFromScripts(props.scriptSeed),
-    [props.scriptSeed],
-  );
-  const scriptsChanged = useMemo(
-    () =>
-      !worktreeScriptsEqual(
-        repoScriptsRequestPayload(scripts),
-        repoScriptsRequestPayload(initialScripts),
-      ),
-    [initialScripts, scripts],
-  );
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -251,7 +262,7 @@ function useScriptsReviewSave(props: {
   }, [clearSaveTimers]);
 
   const saveBusy = saveState !== "idle";
-  const canSave = !saveBusy && !props.seedPending && scriptsChanged;
+  const canSave = !saveBusy && !props.seedPending && props.typed;
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && saveBusy) return;
