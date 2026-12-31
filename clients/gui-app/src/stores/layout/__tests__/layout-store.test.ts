@@ -377,6 +377,17 @@ describe("useLayoutStore", () => {
   });
 
   describe("rehydration", () => {
+    it("keeps message buttons below the message on the next launch", async () => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+
+      const { basePreset, overrides } = (await relaunchStore()).state();
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("below");
+    });
+
     it("drops a value this build has no case for and a region it does not know, and keeps a pick the base already makes", async () => {
       await rehydrateFrom({
         basePreset: "compact",
@@ -385,14 +396,19 @@ describe("useLayoutStore", () => {
           // and it costs nothing, since nothing measures presence (L-133).
           model: { style: "bars" },
           mic: { shown: "sideways" },
+          messageButtons: { position: "floating" },
           nowhere: { shown: "hidden" },
           timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
-      expect(getLayoutSnapshot().basePreset).toBe("compact");
-      expect(getLayoutSnapshot().overrides).toEqual({
+      const { basePreset, overrides } = getLayoutSnapshot();
+      expect(basePreset).toBe("compact");
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("above");
+      expect(overrides).toEqual({
         model: { style: "bars" },
         timestamps: { shown: "hidden" },
       });
@@ -435,11 +451,10 @@ describe("useLayoutStore", () => {
      * it on again returns the layout the user left rather than a full row
      * they never asked for.
      *
-     * G1-G2 rides the same record: the Message queue was a dock region for a
-     * while and stopped being one, so a record from that window carries a
-     * `queue` value bag and a `queue` dock entry. This build reads neither
-     * back - `resolvePersistedOverrides` has no `queue` key to fill, and
-     * `mergeOrder` drops an id the canonical dock order does not name.
+     * The same record can carry a `queue` value bag and a `queue` dock
+     * entry, from builds that had the Message queue as a dock region. Neither
+     * is read back: its size is `messageQueue` here, and `mergeOrder` drops an
+     * id the canonical dock order does not name.
      */
     it("materialises the new dock members a stored record predates, sizes intact, and drops a stale queue", async () => {
       await rehydrateFrom({

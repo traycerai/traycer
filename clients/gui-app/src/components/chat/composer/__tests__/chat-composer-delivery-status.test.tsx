@@ -62,6 +62,28 @@ describe("<ChatComposerDeliveryStatus />", () => {
     },
   );
 
+  it("keeps delivery uncertainty visible instead of retrying the moving computer", () => {
+    render(
+      <QueuedMessageStagesContext
+        value={{
+          ...NO_QUEUED_MESSAGE_STAGES,
+          streamReconnecting: true,
+          unconfirmedSendActionIds: new Set(["action-1"]),
+          onCheckDelivery: vi.fn(),
+        }}
+      >
+        <ChatReconnectClock hideReconnecting={false}>
+          <ChatComposerDeliveryStatus computerMoving />
+        </ChatReconnectClock>
+      </QueuedMessageStagesContext>,
+    );
+    expect(screen.getByRole("status").textContent).toContain(
+      "Delivery not confirmed.",
+    );
+    expect(screen.getByRole("button", { name: "Check delivery" })).toBeTruthy();
+    expect(screen.queryByText(/reconnecting|offline/iu)).toBeNull();
+  });
+
   it("keeps Retry visible when a sandbox or move hides a stalled connection", () => {
     const retry = vi.fn();
     renderWithVisibility(

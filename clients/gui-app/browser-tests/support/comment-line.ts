@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import type { CountingWindow } from "./place-answers.ts";
+
 // The first line of a comment's box: what the comment is on, and, while that
 // cannot be seen, why, with which way it is.
 
@@ -22,6 +24,13 @@ export const ANOTHER_PAGE: LineSays = {
 };
 export const PAGE_CHANGED: LineSays = { notice: "Page changed", arrow: null };
 export const NOT_FOUND: LineSays = { notice: "Not found", arrow: null };
+
+// The red text of a comment that found no element to be saved on.
+export const GO_BACK =
+  "Go back to the element to send this. Your text is kept.";
+export const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
+export const NOT_SAVED = "The comment could not be saved. Try again.";
 
 const NOTICE = /^(Out of view|On another page|Page changed|Not found) ·$/;
 
@@ -46,6 +55,27 @@ export async function lineSays(box: Locator): Promise<LineSays> {
         )
       : null,
   };
+}
+
+/**
+ * Waits until a comment's box says `line` above its field and `error` in red
+ * under it, `null` for no red text. Read together, so that two that contradict
+ * each other fail.
+ */
+export async function expectSays(
+  box: Locator,
+  line: LineSays,
+  error: string | null,
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const red = await box.getByRole("alert").allInnerTexts();
+      return {
+        line: await lineSays(box),
+        error: red.length === 0 ? null : red.join(" "),
+      };
+    })
+    .toEqual({ line, error });
 }
 
 /** How many degrees lie between two turns. */
@@ -74,6 +104,11 @@ export interface PaintedBox {
   readonly y: number;
   /** The notice its line shows, "" for none, or `NO_BOX`. */
   readonly notice: string;
+  /**
+   * How many messages the recorders of `place-answers.ts` had counted when it
+   * was read: an answer with a `receipt` no higher had arrived by then.
+   */
+  readonly received: number;
 }
 
 interface FrameWindow extends Window {
@@ -98,13 +133,15 @@ export async function recordBox(
         const box = document.querySelector(
           '[data-slot="anchored-draft-popover"]',
         );
+        const received = (window as CountingWindow).__receipts ?? 0;
         if (box === null)
-          return { x: Number.NaN, y: Number.NaN, notice: noBox };
+          return { x: Number.NaN, y: Number.NaN, notice: noBox, received };
         const { x, y } = box.getBoundingClientRect();
         const spans = box.querySelectorAll(":scope > button span");
         return {
           x,
           y,
+          received,
           notice: Array.from(spans)
             .filter(
               (span) =>

@@ -16,12 +16,7 @@ import {
   useCanEditProposals,
   useCanWriteBesideProposals,
 } from "./trigger-proposal-context";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { chatRow } from "@/components/task-bots/chat-rows";
-import { taskChatRowOf } from "@/components/task-bots/task-panel/task-bots-model";
-import { startedByViewer } from "@/components/task-bots/task-panel/task-thread-state";
 import { useGitlabForBot } from "@/hooks/bot-connectors/use-bot-gitlab";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useContext,
   useLayoutEffect,
@@ -1078,38 +1073,17 @@ function useProposalVerdict(locked: boolean, settled: boolean): boolean {
 }
 
 /**
- * The chat's bot goes on GitLab once the card's Connect ends. The server lets
- * only the person whose bot it is add it, so anybody else's Connect leaves
- * that to them.
+ * The chat's bot goes on GitLab once the card's Connect ends. The server says
+ * who may add it: a person's own bot is theirs, a team's is every member's.
  */
 function useCardForBot(
   catalogueId: string,
   reader: ProposalReader,
 ): ConnectorForBot | null {
   const bot = useContext(TriggerProposalContext)?.bot ?? null;
-  const somebodyElses = useStartedBySomebodyElse(bot);
   return useGitlabForBot(
-    catalogueId === "gitlab" && reader === "answer" && !somebodyElses
-      ? bot
-      : null,
+    catalogueId === "gitlab" && reader === "answer" ? bot : null,
   );
-}
-
-/**
- * On the team's own computer every member answers a team bot's cards, so whose
- * bot it is takes the chat's record. One that names nobody leaves it to the
- * server.
- */
-function useStartedBySomebodyElse(bot: ConnectorBotKey | null): boolean {
-  const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
-  return useMaybeEpicStore((state) => {
-    if (bot === null || !bot.botOwnerKey.startsWith("env_")) return false;
-    const chat = chatRow(state.chats.byId, bot.botChatId);
-    return (
-      chat !== null &&
-      !startedByViewer(taskChatRowOf(chat, state.chatRecordStarters), viewerId)
-    );
-  }, false);
 }
 
 function useLiveProposalView(

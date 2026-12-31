@@ -8,8 +8,8 @@ Thanks for helping improve Traycer! This repo holds the open-source clients, CLI
   `curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.4"` (Windows:
   `iex "& {$(irm https://bun.sh/install.ps1)} -Version 1.4.4"`); the unversioned
   installers and `bun upgrade` fetch the latest release instead
-- **Node 24.6 or later**: the update-signing tests generate ML-DSA keys with
-  Node's own crypto, which has them from 24.6
+- **Node 24.15 or later in the 24.x line, or Node 26 or later** for the
+  native build tools and the update-signing tests
 - **jq** on macOS and Linux: the desktop tests run the npm publish workflow's
   steps, which use it
 

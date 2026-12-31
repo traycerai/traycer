@@ -681,7 +681,7 @@ describe("the list header, in both hosts (R3-11)", () => {
     });
 
     expect(instructionOf(heading)).toContain(
-      "The message queue stays next to the message box.",
+      "The message queue keeps its own place.",
     );
   });
 });

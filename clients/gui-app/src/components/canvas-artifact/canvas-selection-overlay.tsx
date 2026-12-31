@@ -34,7 +34,10 @@ import {
   CanvasSelectionAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
@@ -178,12 +181,16 @@ export function CanvasSelectionOverlay(props: {
   const frame = entry.frame;
   const bridge = entry.bridge;
   const { onRetire, onPick, boardPath, pointerInPage } = props;
-  useEffect(
-    () => () => {
-      onRetire(boardPath);
-    },
-    [onRetire, boardPath],
+  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
+    isBoardOnShow(props.registry, boardPath),
   );
+  // As the board is taken down, or stays loaded behind another page.
+  useEffect(() => {
+    if (!isOnShow) return;
+    return () => {
+      onRetire(boardPath);
+    };
+  }, [onRetire, boardPath, isOnShow]);
   useEffect(() => {
     if (!pointerInPage || bridge === null) return;
     return bridge.onPageActivity((activity) => {
@@ -255,7 +262,7 @@ export function CanvasSelectionOverlay(props: {
   }, [frame]);
   useEffect(() => {
     if (bridge === null || marker === undefined || tid === undefined) return;
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const current = useCanvasSelectionStore.getState().selection;
       if (
         !selectionMatches(current, {
@@ -490,7 +497,9 @@ export function CanvasSelectionOverlay(props: {
         hideAction={
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }
-        concealAction={Boolean(props.concealAction)}
+        // Every view has the one selection, and the bar stands over the whole
+        // canvas: a view that has the board out of sight must not offer it.
+        concealAction={Boolean(props.concealAction) || !isOnShow}
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}

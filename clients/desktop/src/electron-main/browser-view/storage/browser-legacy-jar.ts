@@ -115,7 +115,12 @@ export async function keepLegacyBrowserForgetsIn(
     (await fileExists(paths.markerPath)) ||
     (await fileExists(paths.legacyForgetsPath));
   if (alreadyKept) {
-    pending = await store.load();
+    try {
+      pending = await store.loadStrict();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      pending = NO_LEGACY_FORGETS;
+    }
   } else {
     pending = {
       accounts: await accountsBeforeTheUpdate(paths),

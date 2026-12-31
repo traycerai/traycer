@@ -1,7 +1,9 @@
+import { writeHeldHashKeys } from "@/lib/composer/landing-image-store";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { setMobileApp } from "@/lib/mobile-app";
+import { annotationRecord } from "@/lib/persist/__tests__/chat-draft-send-recovery.fixture";
 import { persistKey } from "@/lib/persist/keys";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
@@ -549,9 +551,11 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     },
   );
 
-  it("Undo restores the buffer and bumps resetEpoch so every mounted sibling sees it", async () => {
+  it("Undo restores the buffer and annotations and bumps resetEpoch so every mounted sibling sees it", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
+    const annotation = annotationRecord("a".repeat(64));
+    useComposerDraftStore.getState().addBrowserAnnotation(ADDRESS, annotation);
     releaseDraftMirrorSession(HOST_ID);
     const epochBefore =
       useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
@@ -571,6 +575,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     if (!outcome.deleted || outcome.undo === null) {
       throw new Error("expected an undoable delete");
     }
+    expect.soft(writeHeldHashKeys()).toContain(annotation.imageHash);
     expect(await outcome.undo(currentWritePress())).toBe(true);
 
     const after =
@@ -581,6 +586,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(after?.resetEpoch ?? 0).toBeGreaterThan(epochBefore + 1);
     // A fresh identity: the old id is on its way out as a tombstone.
     expect(after?.draftId).not.toBe(draftId);
+    expect(after?.browserAnnotations).toEqual([annotation]);
   });
 
   it.each(["initial save", "Retry"])(

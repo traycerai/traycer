@@ -1,7 +1,14 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useStore } from "zustand";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { create, useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -58,6 +65,17 @@ import {
 } from "@/components/epic-canvas/canvas/split-container";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
 import type { CanvasRemoteDrag } from "@/components/canvas-artifact/canvas-layout-store";
 import {
@@ -267,6 +285,14 @@ interface PlayProbe {
   readonly seedSidebarPinLayout: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
+  /** Keeps the computer's answer about the next id written into a board. */
+  readonly holdNextIdWrite: () => void;
+  /** True once an id asked for is waiting on its answer. */
+  readonly isIdWriteHeld: () => boolean;
+  /** Answers it as a computer does whose file has changed under the request. */
+  readonly refuseHeldIdWrite: () => void;
+  /** Writes it after all, and says so. */
+  readonly answerHeldIdWrite: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
   readonly holdBoardReloadRead: () => void;
   /** True once a reloaded board read is waiting on the hold gate. */
@@ -325,6 +351,8 @@ const bytesBySha = new Map<string, Uint8Array>([
 let stampCount = 0;
 let createdCount = 0;
 let refusesNextCreate = false;
+let holdsNextIdWrite = false;
+let answerIdWrite: ((refused: boolean) => void) | null = null;
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
@@ -404,6 +432,7 @@ const artifact: ArtifactProjection = {
 };
 
 const query = new URLSearchParams(window.location.search);
+const TABS = query.has("tabs");
 // `?rowTitle` puts a title over the row of boards where an agent puts one, 150
 // canvas pixels above them, and sizes text as the app does: the tools bar it
 // has to open clear of is sized in rem.
@@ -699,6 +728,8 @@ const runnerHost: IRunnerHost = Object.assign(
   Object.create(MockRunnerHost.prototype) as IRunnerHost,
   mockRunnerHost,
   { sandboxArtifacts: artifactBridge },
+  // A canvas tile draws only in the desktop or the mobile app.
+  TABS ? { menu: { platform: "linux" } } : {},
 );
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -773,6 +804,18 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             splices: [],
           };
         }
+        if (holdsNextIdWrite) {
+          holdsNextIdWrite = false;
+          const refused = await new Promise<boolean>((answer) => {
+            answerIdWrite = answer;
+          });
+          if (refused)
+            return {
+              ok: false as const,
+              reason: "stale",
+              detail: "The board changed.",
+            };
+        }
         const current = bytesBySha.get(request.servedSha256);
         if (current === undefined) {
           return {
@@ -837,9 +880,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         createdCount += 1;
         const threadId =
-          createdCount === 1
+          request.ids?.threadId ??
+          (createdCount === 1
             ? "thread-posted"
-            : `thread-posted-${String(createdCount)}`;
+            : `thread-posted-${String(createdCount)}`);
+        const commentId = request.ids?.commentId ?? `${threadId}-c1`;
         const anchor = request.anchor;
         if (anchor?.kind === "element") {
           const existing = epicHandle.store.getState().commentThreads
@@ -850,7 +895,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             createdAt: 10 + createdCount,
             comments: [
               {
-                commentId: `${threadId}-c1`,
+                commentId,
                 content: request.content,
                 createdAt: 10 + createdCount,
                 updatedAt: null,
@@ -871,10 +916,91 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             },
           });
         }
-        return { threadId, commentId: `${threadId}-c1` };
+        return { threadId, commentId };
       },
     },
   });
+
+// `?tabs` draws the task's panes as the app does, each with its tab strip: two
+// views of the canvas as tabs of one pane, and a third in a pane beside it. The
+// task can be left for another. Alt+1 and Alt+2 (the first pane's tabs) and
+// Alt+3 (the task) stand for the app's own shortcuts, heard as it hears them.
+function canvasTileRef(instanceId: string, name: string): EpicCanvasTileRef {
+  return {
+    id: ARTIFACT_ID,
+    instanceId,
+    type: "canvas",
+    name,
+    hostId: HOST_ID,
+  };
+}
+if (TABS) {
+  const first = canvasTileRef("play-tile", "First");
+  const behind = canvasTileRef("play-tile-behind", "Behind");
+  const beside = canvasTileRef("play-tile-beside", "Beside");
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC_ID, name: "Play" },
+    },
+    canvasByTabId: {
+      [VIEW_TAB_ID]: {
+        activePaneId: "pane-first",
+        root: {
+          kind: "group",
+          id: "split",
+          direction: "horizontal",
+          children: [
+            {
+              kind: "pane",
+              id: "pane-first",
+              tabInstanceIds: [first.instanceId, behind.instanceId],
+              activeTabId: first.instanceId,
+              previewTabId: null,
+              activationHistory: [first.instanceId, behind.instanceId],
+            },
+            {
+              kind: "pane",
+              id: "pane-beside",
+              tabInstanceIds: [beside.instanceId],
+              activeTabId: beside.instanceId,
+              previewTabId: null,
+              activationHistory: [beside.instanceId],
+            },
+          ],
+        },
+        tilesByInstanceId: {
+          [first.instanceId]: first,
+          [behind.instanceId]: behind,
+          [beside.instanceId]: beside,
+        },
+        sizesByGroupId: { split: [0.5, 0.5] },
+      },
+    },
+  });
+  epicHandle.store.setState({
+    permissionRole: "owner",
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  });
+}
+const useTaskShown = create(() => ({ shown: true }));
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (!TABS || !event.altKey) return;
+    if (event.code === "Digit3")
+      useTaskShown.setState(({ shown }) => ({ shown: !shown }));
+    else if (event.code === "Digit1" || event.code === "Digit2")
+      useEpicCanvasStore
+        .getState()
+        .setActiveTileTab(
+          VIEW_TAB_ID,
+          "pane-first",
+          event.code === "Digit1" ? "play-tile" : "play-tile-behind",
+        );
+  },
+  true,
+);
 
 // `?inPane` draws the canvas in the only pane of the task's split view, read
 // from the real canvas store, so a spec can split that pane and close the new
@@ -899,7 +1025,7 @@ if (query.has("inPane")) {
     name: "Play",
     hostId: HOST_ID,
   });
-} else {
+} else if (!TABS) {
   putInFront("play-tile");
 }
 const canvasPaneId =
@@ -1156,6 +1282,18 @@ probeWindow.__playProbe = {
         allIds: [ARTIFACT_ID],
       },
     }),
+  holdNextIdWrite: () => {
+    holdsNextIdWrite = true;
+  },
+  isIdWriteHeld: () => answerIdWrite !== null,
+  refuseHeldIdWrite: () => {
+    answerIdWrite?.(true);
+    answerIdWrite = null;
+  },
+  answerHeldIdWrite: () => {
+    answerIdWrite?.(false);
+    answerIdWrite = null;
+  },
   holdBoardReloadRead: () => {
     holdBoardReloadRead = true;
     heldBoardReloadReads = 0;
@@ -1428,7 +1566,126 @@ function CanvasStage(): ReactNode {
   );
 }
 
+// These bring in every kind of tile there is. Only `?tabs` draws them, so every
+// other test's page loads without them.
+const TabGroupView = lazy(async () => {
+  const { TabGroupView } =
+    await import("@/components/epic-canvas/canvas/tab-group-view");
+  return { default: TabGroupView };
+});
+const NotificationsBell = lazy(async () => {
+  const { NotificationsBell } =
+    await import("@/components/notifications/notifications-bell");
+  return { default: NotificationsBell };
+});
+
+function TaskPane(props: SplitPaneComponentProps): ReactNode {
+  return (
+    <section
+      data-testid={props.pane.id}
+      className="relative flex h-full min-h-0 flex-col"
+    >
+      <TabGroupView epicId={EPIC_ID} tabId={VIEW_TAB_ID} pane={props.pane} />
+    </section>
+  );
+}
+
+// `?tabs&overlays` adds what covers a task without leaving it, the bell's
+// notifications and a dialog, and the settings page. The app's own bridge tells
+// the tiles of them, by the route and by what is open.
+const overlaysRouter = query.has("overlays") ? createOverlaysRouter() : null;
+
+function createOverlaysRouter() {
+  const rootRoute = createRootRoute({ component: CanvasPlayFixture });
+  const at = (path: string) =>
+    createRoute({ getParentRoute: () => rootRoute, path });
+  return createRouter({
+    routeTree: rootRoute.addChildren([at("/"), at("/settings")]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+}
+
+function Overlays(): ReactNode {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => overlaysRouter?.history.push("/settings")}
+      >
+        Settings
+      </button>
+      <Dialog>
+        <DialogTrigger asChild>
+          <button type="button">Open dialog</button>
+        </DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Over the task</DialogTitle>
+        </DialogContent>
+      </Dialog>
+      <NotificationsBell />
+      <TileFindOwnerBridge />
+    </>
+  );
+}
+
+/** The task's split view, and the way to another task and back. */
+function TaskStage(): ReactNode {
+  const shown = useTaskShown((state) => state.shown);
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  // `?dock` puts the comment box in a dock under the page, as a phone does.
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  if (canvas === undefined) return null;
+  return (
+    <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+      <header style={{ display: "flex", gap: 8 }}>
+        <button
+          type="button"
+          onClick={() => useTaskShown.setState({ shown: false })}
+        >
+          Other task
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            useTaskShown.setState({ shown: true });
+            overlaysRouter?.history.push("/");
+          }}
+        >
+          This task
+        </button>
+        {overlaysRouter === null ? null : <Overlays />}
+      </header>
+      <div
+        className={shown ? "relative min-h-0 flex-1" : "hidden"}
+        data-fixture-task
+      >
+        <SurfacePresentationBoundary visible={shown} focused={shown}>
+          <TileDockContext value={dock}>
+            <SplitContainer
+              root={canvas.root}
+              sizesByGroupId={canvas.sizesByGroupId}
+              PaneComponent={TaskPane}
+              onResizeGroup={() => undefined}
+            />
+          </TileDockContext>
+        </SurfacePresentationBoundary>
+      </div>
+      {query.has("dock") ? <div ref={setDock} data-fixture-dock /> : null}
+    </div>
+  );
+}
+
 export function CanvasPlayFixture(): ReactNode {
+  if (TABS)
+    return (
+      <div style={{ width: "100vw", height: "100vh" }}>
+        <Suspense fallback={null}>
+          <TaskStage />
+        </Suspense>
+      </div>
+    );
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
@@ -1510,7 +1767,11 @@ createRoot(container).render(
                       },
                     }}
                   >
-                    <CanvasPlayFixture />
+                    {overlaysRouter === null ? (
+                      <CanvasPlayFixture />
+                    ) : (
+                      <RouterProvider router={overlaysRouter} />
+                    )}
                   </CanvasArtifactFixtureProvider>
                 </TooltipProvider>
               </TabHostContext.Provider>

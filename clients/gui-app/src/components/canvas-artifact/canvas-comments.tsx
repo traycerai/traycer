@@ -37,6 +37,7 @@ import {
   isStillAt,
   registerCommentEditor,
   revealedThread,
+  selectOpened,
   subscribeToReveals,
   type AttachedBoardReveal,
   type AttachedCommentPlace,
@@ -84,6 +85,7 @@ import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import {
   adoptedFrameText,
   boardPinsShown,
+  isBoardOnShow,
   type CanvasCommentView,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
@@ -145,7 +147,9 @@ export function CanvasCommentAction(
             queryClient,
             isCurrent: () =>
               props.registry.get(props.selection.boardPath).bridge ===
-                entry.bridge && isSelectedOnCanvas(props.selection),
+                entry.bridge &&
+              isBoardOnShow(props.registry, props.selection.boardPath) &&
+              isSelectedOnCanvas(props.selection),
           })
             .then(setMessage)
             .catch(() =>
@@ -381,7 +385,8 @@ export function CanvasCommentPins(props: {
       const inView = await bringIntoView();
       if (inView === null ? !isCurrent() : !isPageOnShow()) return;
       if (!finishRevealedThread(revealed)) return;
-      if (inView !== null && inView !== "quote") await select(inView);
+      if (inView !== null && inView !== "quote")
+        await selectOpened(revealed, () => select(inView));
     };
     void showOpened().catch(() => undefined);
     return () => {
@@ -792,7 +797,7 @@ export function CanvasCommentIndex(props: {
         // Its page selects the thread's element there once it is ready.
         if (turnsOn || view.commenting)
           useCanvasSelectionStore.getState().clear();
-        return true;
+        return "in-page";
       },
       revealAttached: (place) =>
         revealAttachedBoard(place, scope.artifactType, view),

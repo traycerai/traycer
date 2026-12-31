@@ -204,6 +204,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             item={item}
             displayTitle={displayTitle}
             selectionMode={selectionMode}
+            canDelete={canDelete}
             isRenaming={isRenaming}
             isDeleting={isDeleteInFlight}
             describedBy={marksId}
@@ -549,6 +550,7 @@ function RowActivationOverlay(props: {
   readonly item: HistoryItem;
   readonly displayTitle: string;
   readonly selectionMode: boolean;
+  readonly canDelete: boolean;
   readonly isRenaming: boolean;
   readonly isDeleting: boolean;
   readonly describedBy: string;
@@ -568,6 +570,7 @@ function RowActivationOverlay(props: {
       <button
         type="button"
         aria-label={`Toggle selection for ${props.displayTitle}`}
+        aria-disabled={!props.canDelete}
         aria-describedby={props.describedBy}
         className={overlayClassName}
         onClick={props.onActivate}

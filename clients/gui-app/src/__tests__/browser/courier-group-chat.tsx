@@ -261,7 +261,10 @@ const SETTINGS: ChatRunSettings = {
 declare global {
   interface Window {
     __courierGroupChat?: {
-      /** Appends a message by `who` and gives the id of its row. */
+      /**
+       * Appends a message by `who` and gives the id of its row. A teammate's
+       * makes the chat known as a team's.
+       */
       readonly addMessage: (who: "viewer" | "teammate") => string;
     };
   }
@@ -454,6 +457,8 @@ function messageActionsInput(
 
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
+  // The two long conversations open before the chat is known to be a team's.
+  const [teamChat, setTeamChat] = useState(!REFLOW && !WRAP);
   const nextIndex = useRef(messages.length);
   useLayoutEffect(() => {
     window.__courierGroupChat = {
@@ -461,6 +466,7 @@ function Conversation(): ReactNode {
         const row = appended(nextIndex.current, who);
         nextIndex.current += 1;
         setMessages((current) => [...current, row]);
+        if (who === "teammate") setTeamChat(true);
         return row.id;
       },
     };
@@ -483,7 +489,7 @@ function Conversation(): ReactNode {
     transcriptWindow: null,
   });
   return (
-    <CourierTeamChatContext value>
+    <CourierTeamChatContext value={teamChat}>
       <CourierSkinContext value>
         <ChatQuoteJumpContext value={quoteJump}>
           <div

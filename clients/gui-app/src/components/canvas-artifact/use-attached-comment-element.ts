@@ -7,6 +7,7 @@ import {
   awaitedAttachedComment,
   finishAttachedComment,
   isStillAt,
+  selectOpened,
   subscribeToReveals,
   type AwaitedAttachedComment,
 } from "@/lib/comments/comment-editor-registry";
@@ -223,7 +224,7 @@ export function useAttachedCommentElement({
       useCanvasSelectionStore.getState().select(found.selection);
       selected.current = useCanvasSelectionStore.getState().generation;
     };
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const found = await find();
       if (!isWanted() || !isPageOnShow()) return;
       if (typeof found === "string") {
@@ -233,7 +234,8 @@ export function useAttachedCommentElement({
       const isInView = await bridge.revealElement(found.locator);
       if (!isPageOnShow()) return;
       if (!isInView) giveUp(CHANGED);
-      else if (finishAttachedComment(awaitedHere)) await select();
+      else if (finishAttachedComment(awaitedHere))
+        await selectOpened(awaitedHere, select);
     });
   }, [
     awaitedHere,

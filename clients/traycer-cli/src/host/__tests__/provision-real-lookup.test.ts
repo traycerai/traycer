@@ -59,6 +59,7 @@ beforeEach(() => {
     devSlot: null,
   });
   readHostInstallRecordMock.mockResolvedValue({
+    executablePath: process.execPath,
     version: "1.7.2",
     runtimeVersion: null,
   });

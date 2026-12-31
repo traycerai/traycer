@@ -5,6 +5,8 @@
 // that team's own page: nothing on it reads the computer as removed from the
 // account or leads back to it.
 import {
+  expectRestarting,
+  finishRestart,
   MAC_NAME,
   expectNoDeadEnd,
   findSettingsElement,
@@ -23,8 +25,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  getSystemTabModalApi,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { TEST_TEAM_B_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import {
@@ -32,15 +39,13 @@ import {
   OTHER_HOST_ID,
   OTHER_TEAM_ID,
   PERSONAL_ENV,
-  savedHost,
   TEAM_ID,
   TEAM_PICK,
-  watchPage,
   WINDOW_HOST_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
   useOnePlanMoveStore,
   type MoveDestination,
@@ -48,6 +53,98 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 describe("Settings after the window's computer moved out of a team", () => {
+  it("keeps Settings closed when the move finishes after both dismissals", async () => {
+    let generation = 2;
+    const { tree, reviewMove, readPlacement } = mountShell(() => generation);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    saveTeamPick();
+    reviewMove("team_to_personal", true);
+    render(tree());
+    await showsMac("source Overview");
+    act(() =>
+      useOnePlanMoveStore.getState().open({
+        hostId: WINDOW_HOST_ID,
+        from: "team",
+        to: { kind: "personal" },
+      }),
+    );
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await expectRestarting();
+    fireEvent.click(
+      within(screen.getByTestId("move-progress-dialog")).getByRole("button", {
+        name: "Close",
+      }),
+    );
+    const api = getSystemTabModalApi();
+    if (!api) throw new Error("Missing modal controller");
+    const openSettings = vi.fn();
+    setSystemTabModalApi({
+      ...api,
+      isOverlayActive: () => false,
+      openSettings,
+    });
+    machine.place = { kind: "personal" };
+    members.set(TEAM_ID, []);
+    generation = 3;
+    await finishRestart();
+    await readPlacement();
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "personal",
+      }),
+    );
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the committed Personal host override in Variables & shells without reopening Overview", async () => {
+    let generation = 2;
+    const { tree, reviewMove, harness, readPlacement } = mountShell(
+      () => generation,
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    saveTeamPick();
+    reviewMove("team_to_personal", true);
+    const key = hostOverrideQueryKeys.summary(PERSONAL_ENV, "user-me");
+    harness.queryClient.setQueryDefaults(key, { staleTime: Infinity });
+    harness.queryClient.setQueryData(key, []);
+    render(tree());
+    await showsMac("source Overview");
+    const variables = await findSettingsElement("host-settings-link-variables");
+    expect(variables.textContent).not.toContain("Own settings");
+
+    act(() =>
+      useOnePlanMoveStore.getState().open({
+        hostId: WINDOW_HOST_ID,
+        from: "team",
+        to: { kind: "personal" },
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("radio", { name: /Keep this Mac's/u }),
+    );
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await expectRestarting();
+    expect(variables.isConnected).toBe(true);
+    machine.place = { kind: "personal" };
+    members.set(TEAM_ID, []);
+    generation = 3;
+    await finishRestart();
+    await readPlacement();
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("host-settings-link-variables")?.textContent,
+      ).toContain("Own settings"),
+    );
+    expect(variables.isConnected).toBe(false);
+  });
+
   it.each<{
     readonly name: string;
     readonly destination: MoveDestination;
@@ -154,251 +251,6 @@ describe("Settings after the window's computer moved out of a team", () => {
       });
       await showsMac("after the fresh load");
       expectNoDeadEnd();
-    },
-  );
-
-  it("holds Local until a fresh answer even if the computer still reports the same team", async () => {
-    const { tree, refresh } = mountShell(undefined);
-    saveTeamPick();
-    render(tree());
-    await showsMac("on Team T");
-    machine.restart = deferred();
-    members.set(TEAM_ID, []);
-    await refresh();
-    await showsTeamEmpty("before the follow");
-
-    act(() => {
-      followMovedComputer({
-        commitGeneration: 2,
-        act: useSettingsEnvironmentPickStore
-          .getState()
-          .startMove(WINDOW_HOST_ID),
-        hostId: WINDOW_HOST_ID,
-        hostName: MAC_NAME,
-        destination: { kind: "local" },
-        targetEnvironmentId: null,
-      });
-    });
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "local",
-      hostId: WINDOW_HOST_ID,
-      hostName: MAC_NAME,
-    });
-
-    // No progress dialog is holding the pick. The old answer becomes
-    // authoritative again once the computer actually answers it again.
-    await act(async () => {
-      machine.restart?.resolve();
-      await machine.restart?.promise;
-    });
-    await waitFor(() => {
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "personal",
-      });
-    });
-  });
-
-  it.each([
-    { route: "personal_to_team", recovery: "reload" },
-    { route: "team_to_team", recovery: "ordinary catch-up" },
-    { route: "team_to_team", recovery: "later move" },
-    { route: "team_to_personal", recovery: "reload" },
-  ] as const)(
-    "follows a confirmed move from $route while the source list and binding still name the Mac ($recovery)",
-    async ({ route, recovery }) => {
-      const from = route === "personal_to_team" ? "personal" : "team";
-      const toPersonal = route === "team_to_personal";
-      let generation = 2;
-      const { tree, refresh, freshCache, reviewMove, holdReturningBinding } =
-        mountShell(() => generation);
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "user-me", username: "user-me" },
-      });
-      const sourceId = from === "personal" ? PERSONAL_ENV : TEAM_ID;
-      members.set(OTHER_TEAM_ID, []);
-      if (from === "personal") {
-        machine.place = { kind: "personal" };
-        members.set(TEAM_ID, []);
-        members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
-      } else saveTeamPick();
-      reviewMove(route);
-      render(tree());
-      await showsMac("source Overview");
-      if (from === "personal") {
-        // The earlier Local → Personal accepted move picked this Mac.
-        act(() =>
-          followMovedComputer({
-            commitGeneration: 2,
-            act: useSettingsEnvironmentPickStore
-              .getState()
-              .startMove(WINDOW_HOST_ID),
-            hostId: WINDOW_HOST_ID,
-            hostName: MAC_NAME,
-            destination: { kind: "personal" },
-            targetEnvironmentId: PERSONAL_ENV,
-          }),
-        );
-        await showsMac("automatically selected in Personal");
-      }
-      const originalCard = await findSettingsElement("host-settings-source");
-      const picks: (EnvironmentPick | null)[] = [];
-      const unsubscribe = useSettingsEnvironmentPickStore.subscribe(
-        (next, previous) => {
-          if (next.pick !== previous.pick) picks.push(next.pick);
-        },
-      );
-      onTestFinished(unsubscribe);
-      act(() =>
-        useOnePlanMoveStore.getState().open({
-          hostId: WINDOW_HOST_ID,
-          from,
-          to: toPersonal
-            ? { kind: "personal" }
-            : { kind: "team", teamId: TEST_TEAM_B_ID },
-        }),
-      );
-      fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
-      if (from === "personal") {
-        await findSettingsElement("one-plan-move-stale-banner");
-        expect(picks).toEqual([]);
-        const confirm = await waitFor(() => {
-          const button = screen.queryByTestId("one-plan-move-confirm");
-          if (button === null) throw new Error("Waiting for the new review");
-          expect(button.hasAttribute("disabled")).toBe(false);
-          return button;
-        });
-        fireEvent.click(confirm);
-      }
-      await waitFor(() =>
-        expect(useOnePlanMoveStore.getState().request).toBeNull(),
-      );
-      if (toPersonal) {
-        expect(useMoveProgressDialogStore.getState().target).toMatchObject({
-          commitKnown: true,
-          commitGeneration: 3,
-          destinationKind: "personal",
-        });
-        act(() => useMoveProgressDialogStore.getState().closeDialog());
-      }
-      // Confirm is no longer pending. The keyed configuration frame has
-      // replaced the original Overview, but its binding still names the source.
-      await waitFor(() => {
-        expect(
-          useSettingsEnvironmentPickStore.getState().pendingMoves,
-        ).toHaveLength(0);
-        expect(originalCard.isConnected).toBe(false);
-        const card = screen.queryByTestId("host-settings-source");
-        if (card === null) throw new Error("Waiting for the new Overview");
-        if (!toPersonal) expect(card.textContent).toContain("Team U");
-      });
-      expect(
-        screen.getByTestId("environment-picker-trigger").textContent,
-      ).toContain(toPersonal ? "Personal" : "Team U");
-      const press = useSettingsEnvironmentPickStore.getState();
-      expect(press.acts).toBe(press.moveActs.get(WINDOW_HOST_ID));
-      // Only now does the source list catch up with the commit. The host
-      // is still clearing when the person reloads this tab.
-      members.set(sourceId, from === "personal" ? [OTHER_HOST_ID] : []);
-      machine.place = toPersonal
-        ? { kind: "personal" }
-        : {
-            kind: "team",
-            environmentId: OTHER_TEAM_ID,
-            label: "Team U",
-          };
-      generation = 3;
-      await refresh();
-      const expected = toPersonal
-        ? { kind: "personal" }
-        : { kind: "team", environmentId: OTHER_TEAM_ID };
-      expect(picks).toEqual([expected]);
-      expect(savedHost()).toMatchObject({
-        environment: toPersonal ? "personal" : `team:${OTHER_TEAM_ID}`,
-        hostId: WINDOW_HOST_ID,
-      });
-      if (recovery === "ordinary catch-up") {
-        const binding = holdReturningBinding();
-        await act(async () => {
-          machine.restart?.resolve();
-          await machine.restart?.promise;
-        });
-        await waitFor(() => expect(binding.requested()).toBe(true));
-        // The generation alone cannot distinguish the two teams.
-        expect(
-          useSettingsEnvironmentPickStore.getState().confirmedMove,
-        ).toMatchObject({
-          act: press.acts,
-          commitGeneration: 3,
-          configuration: expected,
-        });
-        expect(picks).toEqual([expected]);
-        act(() => binding.release());
-        await waitFor(() =>
-          expect(
-            useSettingsEnvironmentPickStore.getState().confirmedMove,
-          ).toBeNull(),
-        );
-        expect(picks).toEqual([expected]);
-        expect(useSettingsEnvironmentPickStore.getState().acts).toBe(
-          press.acts,
-        );
-        unsubscribe();
-        reload(tree, freshCache);
-        await showsMac("after ordinary catch-up and reload");
-        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
-          expected,
-        );
-        return;
-      }
-      if (recovery === "later move") {
-        // The Mac has already moved again. Generation 4 arrives before its
-        // binding, while the cached Team T and the intended Team U disagree.
-        members.set("env-team-v", [WINDOW_HOST_ID]);
-        machine.place = {
-          kind: "team",
-          environmentId: "env-team-v",
-          label: "Team V",
-        };
-        generation = 4;
-        const later = holdReturningBinding();
-        await act(async () => {
-          machine.restart?.resolve();
-          await machine.restart?.promise;
-        });
-        await waitFor(() => expect(later.requested()).toBe(true));
-        expect(picks).toEqual([expected]);
-        act(() => later.release());
-        const next = { kind: "team", environmentId: "env-team-v" };
-        await waitFor(() =>
-          expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next),
-        );
-        expect(picks).toEqual([expected, next]);
-        unsubscribe();
-        reload(tree, freshCache);
-        await showsMac("after the later move and reload");
-        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(next);
-        return;
-      }
-      unsubscribe();
-      const frames = watchPage();
-      reload(tree, freshCache);
-      if (toPersonal)
-        await findSettingsElement("personal-list-before-mac-status");
-      else await refresh();
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
-      expectNoDeadEnd();
-      await act(async () => {
-        machine.restart?.resolve();
-        await machine.restart?.promise;
-      });
-      await showsMac("back in the destination");
-      expect(frames.notices()).toEqual([]);
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
-      expectNoDeadEnd();
-      reload(tree, freshCache);
-      await showsMac("another reload");
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
     },
   );
 

@@ -2,6 +2,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -186,6 +187,13 @@ export function useWorkspaceFileListSubscription(args: {
   const [consumerId] = useState(() => Symbol("workspace-file-list-consumer"));
 
   const { epicId, hostId, workspacePath, enabled, onPrunedOverride } = args;
+  const prune = useEffectEvent((directoryPaths: ReadonlyArray<string>) => {
+    if (onPrunedOverride !== null) {
+      onPrunedOverride(directoryPaths);
+    } else if (hostId !== null && workspacePath !== null) {
+      pruneExpandedPaths(epicId, hostId, workspacePath, directoryPaths);
+    }
+  });
   const watchPaths = useMemo(
     () => selectWatchableDirectoryPaths(expandedPaths),
     [expandedPaths],
@@ -234,13 +242,7 @@ export function useWorkspaceFileListSubscription(args: {
     }
 
     shared.refCount += 1;
-    shared.pruneListeners.set(consumerId, (directoryPaths) => {
-      if (onPrunedOverride !== null) {
-        onPrunedOverride(directoryPaths);
-      } else {
-        pruneExpandedPaths(epicId, hostId, workspacePath, directoryPaths);
-      }
-    });
+    shared.pruneListeners.set(consumerId, (paths) => prune(paths));
     // A joining consumer may find a GC-collected query slot (the listings
     // themselves live on the shared entry, and an idle workspace produces no
     // later frame to refill it), so republish on join.
@@ -267,8 +269,6 @@ export function useWorkspaceFileListSubscription(args: {
     enabled,
     epicId,
     hostId,
-    pruneExpandedPaths,
-    onPrunedOverride,
     queryClient,
     workspacePath,
     wsStreamClient,
@@ -307,6 +307,7 @@ export function useWorkspaceFileListSubscription(args: {
     epicId,
     hostId,
     hostUpdateRetries,
+    queryClient,
     requestedWatchPaths,
     workspacePath,
     wsStreamClient,

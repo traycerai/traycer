@@ -1,5 +1,5 @@
 import { useStore } from "zustand";
-import { useRef, useLayoutEffect } from "react";
+import { useCallback, useRef, useLayoutEffect } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { currentDraftOwnerEpoch } from "@/lib/persist/draft-owner";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
@@ -206,7 +206,7 @@ export function ComposerBody({
     change(content, selection);
   };
 
-  const onSubmit = () => {
+  const handleSubmit = () => {
     pendingPress.current = null;
     if (!imageJobs || !(imageJobs.pending || isIngestingImages)) return send();
     if (!enabled) return;
@@ -230,6 +230,14 @@ export function ComposerBody({
         toolbarStore.getState().selection.modelSlug === modelSlug) &&
       unchanged();
   };
+
+  // Keep the toolbar idle when a hidden draft's parent renders. A press
+  // must still see the latest committed image jobs, editor and Send action.
+  const latestSubmit = useRef(handleSubmit);
+  useLayoutEffect(() => {
+    latestSubmit.current = handleSubmit;
+  });
+  const onSubmit = useCallback(() => latestSubmit.current(), []);
 
   useLayoutEffect(() => {
     const current = pendingPress.current;

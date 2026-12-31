@@ -8,11 +8,7 @@ import { GETTING_STARTED } from "@/components/settings/panels/getting-started-se
 import { epicAccessToast } from "@/lib/toast/channels";
 import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 import { setMobileApp } from "@/lib/mobile-app";
-import {
-  MOVE_INVITATION_TOAST_ID,
-  markMoveInvitationShown,
-  markMoveInvitationAnswered,
-} from "@/lib/toast/onboarding-reminder-toast";
+import { publishOnboardingToast } from "@/lib/toast/onboarding-reminder-toast";
 import {
   openMoveDialog,
   useOnePlanMoveStore,
@@ -26,16 +22,16 @@ function publishAccessNotice(): void {
 }
 
 function publishMoveInvitation(): void {
-  markMoveInvitationShown();
+  const card = publishOnboardingToast("invitation", "user", "this-computer");
   toast(
     <OfferToastContent
-      toastId={MOVE_INVITATION_TOAST_ID}
+      toastId={card.id}
       eyebrow={null}
       title={GETTING_STARTED.definitions.move.label}
       description={GETTING_STARTED.definitions.move.description ?? ""}
       actionLabel="Move to Personal"
       onAction={() => {
-        markMoveInvitationAnswered();
+        card.retire();
         openMoveDialog({
           hostId: "this-computer",
           from: "local",
@@ -46,7 +42,7 @@ function publishMoveInvitation(): void {
       onLater={() => undefined}
     />,
     {
-      id: MOVE_INVITATION_TOAST_ID,
+      id: card.id,
       description: null,
       duration: Infinity,
       cancel: null,

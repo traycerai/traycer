@@ -1,11 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, fireEvent } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createElement } from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GitGetCapabilitiesResponse } from "@traycer/protocol/host";
+import { withRouter } from "@/__tests__/connector-router";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { CapabilityGate } from "../capability-gate";
 
 const request = vi.fn();
@@ -13,6 +19,19 @@ const mockHostClient = {
   request,
   requestWithSignal: request,
 };
+
+vi.mock("@/components/settings/host-scope/use-settings-host-entry", () => ({
+  useHostEntryResolution: (hostId: string) => ({
+    outcome:
+      hostId === "remote-host"
+        ? {
+            kind: "complete",
+            host: { hostId, name: "Remote" },
+            pick: { kind: "personal" },
+          }
+        : null,
+  }),
+}));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
@@ -41,8 +60,10 @@ function makeWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
+  return withRouter({
+    Wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
 }
 
 function childrenRegion() {
@@ -56,6 +77,8 @@ describe("CapabilityGate", () => {
 
   afterEach(() => {
     cleanup();
+    useSettingsHostScopeStore.getState().reset();
+    resetSettingsOpenIntentForTests();
   });
 
   it("renders skeleton while pending", () => {
@@ -156,7 +179,7 @@ describe("CapabilityGate", () => {
     });
   });
 
-  it("renders HostUnsupported with MethodNotFound error message", async () => {
+  it("opens Updates for the panel’s host when Git methods are missing", async () => {
     const error = new HostRpcError({
       code: "RPC_ERROR",
       message: "Method not found",
@@ -169,7 +192,7 @@ describe("CapabilityGate", () => {
 
     const wrapper = makeWrapper();
     render(
-      <CapabilityGate hostId="test-host" runningDir="/test/dir">
+      <CapabilityGate hostId="remote-host" runningDir="/test/dir">
         {childrenRegion()}
       </CapabilityGate>,
       { wrapper },
@@ -185,6 +208,13 @@ describe("CapabilityGate", () => {
       ).toBeDefined();
     });
     expect(screen.queryByRole("region", { name: "Test children" })).toBe(null);
+    fireEvent.click(screen.getByText("Update Traycer Host"));
+    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+      section: "host",
+      tab: "updates",
+      hostId: "remote-host",
+    });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("treats RPC_ERROR without 'method' in message as regular error", async () => {

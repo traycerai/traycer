@@ -1,3 +1,7 @@
+import { useMoveActivities } from "@/stores/settings/move-activity";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { unavailableHostOption } from "./host-scope-model";
+import { withListTrigger } from "@/lib/list-reads";
 import { useMemo } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -278,7 +282,7 @@ export function useHostOptions(): HostOptions {
   const sandboxes = sandboxListQuery.data ?? null;
   const sandboxListFailed = sandboxListQuery.isError;
 
-  const hosts = useMemo(
+  const listed = useMemo(
     () =>
       sharedHostScopeOptions(
         {
@@ -316,6 +320,27 @@ export function useHostOptions(): HostOptions {
     ],
   );
 
+  const activities = useMoveActivities();
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId);
+  const hosts = useMemo(() => {
+    if (activities.size === 0) return listed;
+    const rows = new Map(listed.map((host) => [host.hostId, host]));
+    for (const move of activities.values()) {
+      if (move.userId !== viewer || move.stopped || move.silent) continue;
+      const host =
+        rows.get(move.hostId) ??
+        unavailableHostOption(move.hostId, move.hostName);
+      rows.set(move.hostId, {
+        ...host,
+        name: move.hostName,
+        movingFrom: move.sourceEnvironmentId,
+        terminalRunNote: null,
+        health: { ...host.health, label: "Moving…", detail: null },
+      });
+    }
+    return Array.from(rows.values());
+  }, [activities, listed, viewer]);
+
   // `data !== undefined` rather than `!isLoading`, because a background refetch
   // of an already-resolved list must not re-open the "still loading" window and
   // un-say `vanished`. The rule itself — including that an error is an ANSWER —
@@ -351,8 +376,12 @@ export function useHostOptions(): HostOptions {
     listsFailed: lists.failed || sandboxesUnread,
     retryLists: () => {
       void directoryQuery.refetch();
-      void registryQuery.refetch();
-      void sandboxListQuery.refetch();
+      void withListTrigger(queryClient, "registry-query:user-action", () =>
+        registryQuery.refetch(),
+      );
+      void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+        sandboxListQuery.refetch(),
+      );
     },
     nowMs,
     localHost: localHostReading(

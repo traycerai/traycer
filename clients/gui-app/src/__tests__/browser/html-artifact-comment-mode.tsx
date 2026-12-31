@@ -46,6 +46,9 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostClients,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
@@ -152,7 +155,14 @@ function entryPage(above: string): string {
   );
 }
 
-const PAGE_HTML = entryPage("");
+/**
+ * `?drawing` puts a drawing in a short list above the entry page's first
+ * paragraph, with room in the list for all of the drawing to be scrolled out.
+ */
+const DRAWING = new URLSearchParams(window.location.search).has("drawing")
+  ? `<div style="height:300px"></div><div data-list style="height:60px;overflow:auto"><svg width="200" height="300" style="display:block"><rect id="shape" data-tid="shape" x="20" y="10" width="100" height="40" fill="teal"/></svg><div style="height:400px"></div></div>`
+  : "";
+const PAGE_HTML = entryPage(DRAWING);
 const DETAIL_HTML = pageDocument(
   `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );
@@ -614,8 +624,15 @@ epicHandle.store.setState({
   artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
   commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
 });
+/**
+ * `?savesInBackground` has a computer that takes a first comment with its own
+ * ids, so the box closes at the press and the comment is saved from there on.
+ */
+const SAVES_IN_BACKGROUND = new URLSearchParams(window.location.search).has(
+  "savesInBackground",
+);
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createCommentThread": { major: 1, minor: 3 },
+  "epic.createCommentThread": { major: 1, minor: SAVES_IN_BACKGROUND ? 4 : 3 },
 });
 
 const queryClient = createAppQueryClient();
@@ -763,7 +780,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       },
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
         createdCount += 1;
-        const threadId = `thread-posted-${String(createdCount)}`;
+        const threadId =
+          request.ids?.threadId ?? `thread-posted-${String(createdCount)}`;
+        const commentId = request.ids?.commentId ?? `${threadId}-c1`;
         const anchor = request.anchor;
         if (anchor !== undefined && anchor.kind === "element") {
           const thread: CommentThreadWire = {
@@ -772,7 +791,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             createdAt: 10 + createdCount,
             comments: [
               {
-                commentId: `${threadId}-c1`,
+                commentId,
                 content: request.content,
                 createdAt: 10 + createdCount,
                 updatedAt: null,
@@ -794,7 +813,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           if (pendingStamp?.path === anchor.artboard) publishStamp();
         }
         lastCreatedThreadId = threadId;
-        return { threadId, commentId: `${threadId}-c1` };
+        return { threadId, commentId };
       },
     },
   });
@@ -804,6 +823,15 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   const sessionHostClient = useHostClientForHostId(HOST_ID);
   const [ready, setReady] = useState(false);
+  // A comment saved in the background goes out through the task's registered
+  // session, with its own client.
+  useEffect(() => {
+    if (!SAVES_IN_BACKGROUND || !ready || sessionHostClient === null) return;
+    getOpenEpicRegistry().acquireMounted(EPIC_ID, () => epicHandle);
+    handleHostIds.set(epicHandle, HOST_ID);
+    handleHostClients.set(epicHandle, sessionHostClient);
+    epicHandle.store.setState({ hostTransportStatus: "open" });
+  }, [ready, sessionHostClient]);
   useEffect(() => {
     if (ready || binding === null) return;
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));

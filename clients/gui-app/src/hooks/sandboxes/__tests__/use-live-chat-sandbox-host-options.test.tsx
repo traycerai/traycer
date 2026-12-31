@@ -323,6 +323,9 @@ it("asks what ended a new sandbox only after a fresh list repeats an older omiss
   await waitFor(() =>
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
   );
+  expect(binding.auth.listSandboxes.mock.calls[1]).toEqual([
+    "sandbox-query:mismatch",
+  ]);
   expect(binding.auth.getSandbox).not.toHaveBeenCalled();
   next.resolve({ kind: "ok", response: { sandboxes: [] } });
   await waitFor(() =>

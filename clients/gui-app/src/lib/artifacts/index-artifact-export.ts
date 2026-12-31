@@ -1,3 +1,4 @@
+import { artifactDocumentBundle } from "@/editor-core";
 import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type {
@@ -23,6 +24,7 @@ import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import {
   serializeArtifactMarkdown,
+  type ArtifactExportFormat,
   type ArtifactExportSource,
 } from "./artifact-export";
 
@@ -167,23 +169,23 @@ function openPlan(
   };
 }
 
+interface BodyReadOptions {
+  signal: AbortSignal;
+  park: () => boolean;
+  format: ArtifactExportFormat | undefined;
+}
+
 async function readBody(
   client: ExportStreamClient,
   entry: ExportBodyIdentity & { readonly epicId: string },
-  signal: AbortSignal,
-  park: () => boolean,
+  options: BodyReadOptions,
 ): Promise<string | null | typeof BODY_RETRY> {
   const request = { ...entry, identityGuard: null };
   const open = (): Promise<BodyRead> => {
-    signal.throwIfAborted();
+    options.signal.throwIfAborted();
     if (!supportsCurrentExportBody(client.getMethodSchemaVersion(BODY_METHOD)))
       return Promise.resolve(null);
-    return waitForBody(
-      client.subscribe(BODY_METHOD, request),
-      entry,
-      signal,
-      park,
-    );
+    return waitForBody(client.subscribe(BODY_METHOD, request), entry, options);
   };
   const first = await open();
   if (first !== BODY_MOVED) return first;
@@ -198,8 +200,7 @@ type BodyRead = string | null | typeof BODY_MOVED | typeof BODY_RETRY;
 function waitForBody(
   session: IStreamSession,
   entry: ExportBodyIdentity,
-  signal: AbortSignal,
-  park: () => boolean,
+  { signal, park, format }: BodyReadOptions,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
   let doc: Y.Doc | null = null;
@@ -209,10 +210,13 @@ function waitForBody(
   const finish = () => {
     if (doc === null || sync === "syncing" || pongs !== pings) return;
     try {
+      const fragment = doc.getXmlFragment(
+        artifactBodyFragmentName(entry.artifactId),
+      );
       result.resolve(
-        serializeArtifactMarkdown(
-          doc.getXmlFragment(artifactBodyFragmentName(entry.artifactId)),
-        ),
+        format === "pdf"
+          ? JSON.stringify(artifactDocumentBundle.snapshot(fragment))
+          : serializeArtifactMarkdown(fragment),
       );
     } catch {
       result.resolve(null);
@@ -333,6 +337,7 @@ type RememberExportProgress = (
 
 export async function readArtifactExportBodies({
   client,
+  format,
   epicId,
   authorityEpoch,
   sources,
@@ -342,6 +347,7 @@ export async function readArtifactExportBodies({
   signal,
 }: {
   readonly client: ExportStreamClient;
+  readonly format?: ArtifactExportFormat;
   readonly epicId: string;
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
@@ -402,17 +408,19 @@ export async function readArtifactExportBodies({
             return;
           }
         }
-        const markdown = await readBody(
+        const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
-          bodySignal,
-          park,
+          { signal: bodySignal, park, format },
         );
         bodySignal.throwIfAborted();
-        if (markdown === BODY_RETRY) {
+        if (body === BODY_RETRY) {
           pending.add(entry);
-        } else if (markdown !== null) {
-          artifacts[index] = { ...source, markdown };
+        } else if (body !== null) {
+          artifacts[index] =
+            format === "pdf"
+              ? { ...source, markdown: null, pdfBody: body }
+              : { ...source, markdown: body };
           read += 1;
         }
       })
@@ -482,6 +490,7 @@ export async function readArtifactExportBodies({
 
 export async function readIndexedArtifactExport(args: {
   readonly client: ExportStreamClient;
+  readonly format?: ArtifactExportFormat;
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
@@ -524,6 +533,7 @@ export async function readIndexedArtifactExport(args: {
           throw interrupted();
         return await readArtifactExportBodies({
           client,
+          format: args.format ?? "markdown",
           epicId: request.epicId,
           authorityEpoch,
           sources,

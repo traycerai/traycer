@@ -11,6 +11,8 @@ export interface CommentedPlace {
   readonly whole: CanvasBox;
   /** Where it was when it was pressed: its page has not said where it is now. */
   readonly asPressed?: boolean;
+  /** It is there with none of it to see, as in a list scrolled past it. */
+  readonly isCutOff?: boolean;
 }
 
 /**
@@ -27,6 +29,11 @@ export type CommentedAway =
   | "not-found";
 
 export type CommentedWhere = CommentedPlace | CommentedAway;
+
+/** Whether the reader has the page or board in front that the subject is on. */
+export function isAtElement(where: CommentedWhere): boolean {
+  return where !== "another-page" && where !== "not-shown";
+}
 
 /** The view a comment is written in, as far as the comment's box needs it. */
 export interface CommentedSurface {
@@ -47,6 +54,11 @@ export interface CommentedSurface {
   readonly bringIntoView: (draft: AnchoredCommentDraft) => void;
   /** Takes a wheel turned over the box, where the view moves under it. */
   readonly takeWheel?: (event: WheelEvent) => void;
+  /**
+   * Uses an Escape pressed outside the box, as on the tab of its tile, for
+   * something closer to undo there. `false` leaves it to the box.
+   */
+  readonly takeEscape?: () => boolean;
 }
 
 type Pane = { readonly current: HTMLElement | null };

@@ -1,3 +1,7 @@
+import {
+  beginMove,
+  useMoveActivityBridge,
+} from "@/stores/settings/move-activity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -783,6 +787,58 @@ describe("<HostReadyGate />", () => {
     }
   });
 
+  it("keeps the pressing phone mounted when its only host drops and releases the hold without marking it ready", () => {
+    vi.useFakeTimers();
+    try {
+      useAuthStore.setState({
+        contextMetadata: { userId: "phone", username: "Phone" },
+      });
+      useSelectionAuthorityStore.setState({ targetHostId: "mac" });
+      function AboveGate() {
+        useMoveActivityBridge("phone");
+        return null;
+      }
+      render(<AboveGate />);
+      const harness = renderGate({ kind: "ready" }, PRESENTATION);
+      const main = screen.getByRole("main");
+      const attemptId = crypto.randomUUID();
+      act(() => {
+        beginMove({
+          attemptId,
+          hostId: "mac",
+          hostName: "Atlas",
+          userId: "phone",
+          direction: "team_to_personal",
+          sourceEnvironmentId: "source",
+          targetEnvironmentId: "personal",
+          destinationKind: "personal",
+          commitGeneration: 5,
+          lastAnswer: Date.now(),
+          committed: false,
+          acceptanceId: null,
+          stopped: false,
+        });
+        useSelectionAuthorityStore.setState({ targetHostId: null });
+      });
+      harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+      expect(screen.getByRole("main")).toBe(main);
+      act(() => {
+        vi.advanceTimersByTime(59_999);
+      });
+      expect(screen.getByRole("main")).toBe(main);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.getByTestId("host-ready-gate").dataset.readiness).toBe(
+        "mobile-no-host",
+      );
+      harness.setReadiness({ kind: "ready" }, PRESENTATION);
+      expect(screen.getByRole("main")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still full-screens mobile-no-host after the gate has latched", () => {
     // The one post-latch splash exception: a mobile shell with no host at all
     // has no app worth keeping mounted, and is not reachable via a desktop
@@ -800,7 +856,7 @@ describe("<HostReadyGate />", () => {
     const end = vi.fn();
     useVoiceSessionStore.setState({
       phase: "live",
-      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
     });
     const harness = renderGate({ kind: "ready" }, PRESENTATION);
     expect(end).not.toHaveBeenCalled();
@@ -814,7 +870,7 @@ describe("<HostReadyGate />", () => {
     const end = vi.fn();
     useVoiceSessionStore.setState({
       phase: "live",
-      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
     });
     routerState.pathname = "/settings/shell";
     const harness = renderGate({ kind: "ready" }, PRESENTATION);
@@ -861,7 +917,12 @@ describe("<HostReadyGate />", () => {
       const end = vi.fn();
       useVoiceSessionStore.setState({
         phase: "live",
-        driver: { start: vi.fn(), end, setMuted: vi.fn() },
+        driver: {
+          start: vi.fn(),
+          startLanding: vi.fn(),
+          end,
+          setMuted: vi.fn(),
+        },
       });
       stageLandingSandbox();
       const harness = renderGate({ kind: "ready" }, PRESENTATION);

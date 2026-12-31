@@ -39,10 +39,17 @@ const WAITING_PROFILE_REQUIREMENT = {
   version: providersListV1024.schemaVersion,
 };
 
+export interface PendingOpeningScope {
+  readonly environmentId: string;
+  readonly identity: string;
+  readonly current: () => boolean;
+}
+
 interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
   /** Only a held sandbox chat can repeat its priority hint. */
   readonly pendingSandbox?: {
     readonly fullEntryHash: string;
+    readonly opening: PendingOpeningScope | null;
     readonly hintBuilt: (attempt: 1 | 2) => void;
   };
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -158,11 +165,14 @@ function stillCurrent(
   return state?.dataUpdatedAt === updatedAt && state.data === data;
 }
 
-function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
+function useScopedRead(input: FirstMessageAccountInput, expired: boolean) {
   const { client, requestId } = input;
   const { onlyProvider, waitingProfileId, arriving } =
     useFirstMessageScope(input);
+  const opening = input.pendingSandbox?.opening;
+  const episode = opening?.identity;
   const hint = useRef<{
+    episode: string | undefined;
     requestId: string;
     client: FirstMessageAccountInput["client"];
     hostId: string | null;
@@ -173,14 +183,24 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
   } | null>(null);
   const cache = useQueryClient().getQueryCache();
   const mayRepeat = useRef<() => boolean>(() => false);
+  const environment = input.providers?.profileRecordsEnvironmentId;
+  const notify = input.pendingSandbox?.hintBuilt;
   const scoped = useHostQuery<HostRpcRegistry, "providers.list">({
     client: onlyProvider === null ? null : client,
     method: "providers.list",
     params:
-      onlyProvider === null ? { native: null } : { native: null, onlyProvider },
+      onlyProvider === null
+        ? { native: null }
+        : {
+            native: null,
+            onlyProvider,
+            ...(opening && { expectedEnvironmentId: opening.environmentId }),
+          },
+    ...(opening && { dispatchIsCurrent: opening.current }),
     cacheKeyIdentity: [
       "first-message",
       onlyProvider === null ? null : requestId,
+      ...(opening ? [opening.identity, input.profileId] : []),
     ],
     // A concurrent registry write can invalidate the first hint. Reuse one
     // later read, keeping the priority field out of the query key.
@@ -193,9 +213,9 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
       )
         return params;
       const first = hint.current;
-      if (first?.requestId === requestId) {
+      if (first?.requestId === requestId && first.episode === episode) {
         if (
-          !input.pendingSandbox ||
+          !notify ||
           first.repeated ||
           !mayRepeat.current() ||
           first.client !== client ||
@@ -205,18 +225,19 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
         )
           return params;
         first.repeated = true;
-        input.pendingSandbox.hintBuilt(2);
+        notify(2);
       } else {
         hint.current = {
+          episode,
           requestId,
           client,
           hostId: input.hostId,
           provider: onlyProvider,
           profile: waitingProfileId,
-          environment: input.providers?.profileRecordsEnvironmentId,
+          environment,
           repeated: false,
         };
-        input.pendingSandbox?.hintBuilt(1);
+        notify?.(1);
       }
       return { ...params, waitingProfileId };
     },
@@ -232,7 +253,6 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
       poll: false,
     },
   });
-  const environment = input.providers?.profileRecordsEnvironmentId;
   const scopedEnvironment = scoped.data?.profileRecordsEnvironmentId;
   // Use the last committed answers even when an invalidation dispatches the read.
   useLayoutEffect(() => {
@@ -274,6 +294,12 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
         input.providerUpdatedAt,
       ) && stillCurrent(cache, entryHash, data, dataUpdatedAt);
   });
+  return { scoped, onlyProvider, arriving, opening, scopedEnvironment };
+}
+
+function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
+  const { scoped, onlyProvider, arriving, opening, scopedEnvironment } =
+    useScopedRead(input, expired);
   // A missing row in a partial answer says nothing about the carried account.
   // Keep the last answer visible to the disabled-login guard even after
   // the timer has stopped this query from refetching.
@@ -281,6 +307,13 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
     scoped.isEnabled || (expired && onlyProvider !== null)
       ? scoped.data?.providers.find((row) => row.providerId === onlyProvider)
       : undefined;
+  if (
+    opening &&
+    (!opening.current() ||
+      (scopedEnvironment !== undefined &&
+        scopedEnvironment !== opening.environmentId))
+  )
+    return { provider: undefined, scoped };
   if (input.providers !== undefined && provider !== undefined) {
     // A filtered answer can settle this one login only. Keep the full
     // answer on ties, alias changes, removals and incomplete probes.
@@ -300,7 +333,7 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
 }
 
 /**
- * Ask alongside the catalog at handoff. Only the account decision can use
+ * A pending opening may ask while settings apply. Only the account decision can use
  * this answer. The caller still decides when launch is ready to start the
  * message's wait, using the full list and the catalog as before.
  */

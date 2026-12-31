@@ -655,60 +655,12 @@ describe("R4 (3, drive-red): cancelling the steer dialog cancels its re-inline c
 describe("R4 (4): repeated confirmation is single-flighted", () => {
   it("starts exactly one read and sends exactly once", async () => {
     const taskId = "chat-r4-4-double-confirm";
-    let release: (() => void) | null = null;
-    resolveMocks.resolveDraftImageBytes.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve(new Uint8Array([1, 2, 3, 4]));
-        }),
-    );
-    setHostHeldImageHashes(taskId, null, [HASH_A]);
-    const editor = mutableFakeEditor(
-      docWith(paragraph("hello"), hashOnlyImageNode(HASH_A)),
-    );
-    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
-    const { result } = mountSteerConflict({
-      taskId,
-      editor: editor.handle,
-      onSubmitMessage: submit,
-    });
-
-    openSteerConflict(result);
-
-    act(() => {
-      result.current.steerConflict.onRestart();
-      result.current.steerConflict.onRestart();
-    });
-    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      release?.();
-      await Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(submit).toHaveBeenCalledTimes(1);
-    });
-    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("R4 (5): the submit intent is re-checked after the read", () => {
-  it("abandons the send when the document is REPLACED (resetEpoch bump) while the read is outstanding", async () => {
-    const taskId = "chat-r4-5-intent-bump";
-    let release: (() => void) | null = null;
-    resolveMocks.resolveDraftImageBytes.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve(new Uint8Array([1, 2, 3, 4]));
-        }),
-    );
-    // Same memo-confirmed + capability-drop shape as R4 (3): an inherited
-    // host-held hash never becomes ineligible, so it would not enter the
-    // re-inline branch this test needs to interrupt.
-    const confirmedHash = await seedConfirmedHash();
+    const read = Promise.withResolvers<Uint8Array>();
+    const hash = await seedConfirmedHash();
+    resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
     let bridgeSupported = true;
     const editor = mutableFakeEditor(
-      docWith(paragraph("hello"), hashOnlyImageNode(confirmedHash)),
+      docWith(paragraph("hello"), hashOnlyImageNode(hash)),
     );
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result } = mountSteerConflict({
@@ -719,32 +671,73 @@ describe("R4 (5): the submit intent is re-checked after the read", () => {
     });
 
     openSteerConflict(result);
-
     bridgeSupported = false;
     act(() => {
       result.current.steerConflict.onRestart();
+      result.current.steerConflict.onRestart();
     });
-    // A document REPLACEMENT (not a keystroke) bumps `resetEpoch` - the same
-    // distinction F1's queue-edit-intent suite exercises for the ordinary
-    // submit path.
-    act(() => {
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(
-          epic1Chat(taskId),
-          docWithText("unrelated replacement"),
-          null,
-        );
-    });
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
 
     await act(async () => {
-      release?.();
-      await Promise.resolve();
+      read.resolve(new Uint8Array([1, 2, 3, 4]));
+      await read.promise;
     });
-
-    expect(submit).not.toHaveBeenCalled();
-    expect(editor.clearCount).toBe(0);
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("R4 (5): the submit intent is re-checked after the read", () => {
+  it.each(["edited", "replaced"])(
+    "abandons the send when the draft is %s while an image is loading",
+    async (change) => {
+      const taskId = "chat-r4-5-intent-bump";
+      const read = Promise.withResolvers<Uint8Array>();
+      resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
+      const confirmedHash = await seedConfirmedHash();
+      let bridgeSupported = true;
+      const editor = mutableFakeEditor(
+        docWith(paragraph("hello"), hashOnlyImageNode(confirmedHash)),
+      );
+      const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+      const { result } = mountSteerConflict({
+        taskId,
+        editor: editor.handle,
+        onSubmitMessage: submit,
+        bridgeSupported: () => bridgeSupported,
+      });
+
+      openSteerConflict(result);
+
+      bridgeSupported = false;
+      act(() => {
+        result.current.steerConflict.onRestart();
+      });
+      expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
+      const next = docWithText("changed during image read");
+      act(() => {
+        if (change === "edited") editor.setJSON(next);
+        else
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(epic1Chat(taskId), next, null);
+      });
+
+      await act(async () => {
+        read.resolve(new Uint8Array([1, 2, 3, 4]));
+        await read.promise;
+      });
+      if (change === "edited") {
+        expect(result.current.steerConflict.open).toBe(false);
+        expect(editor.handle.getJSON()).toEqual(next);
+      }
+      expect(submit).not.toHaveBeenCalled();
+      expect(editor.clearCount).toBe(0);
+    },
+  );
 });
 
 // ─── R5: the capability getter is read live, never cached ─────────────────

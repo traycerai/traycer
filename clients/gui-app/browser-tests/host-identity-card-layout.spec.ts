@@ -55,6 +55,28 @@ test("on desktop host actions remain beside the name", async ({ page }) => {
   }
 });
 
+for (const width of [768, 1280]) {
+  test(`at ${String(width)}px every host's header is the same height`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openCards(page);
+
+    const heights: number[] = [];
+    for (const id of ["fixture-windows", "fixture-failed", "fixture-offline"]) {
+      const card = page.getByTestId(id);
+      const top = await box(card.getByTestId("host-identity-card"));
+      const below = await box(card.getByText("Host settings"));
+      heights.push(below.y - top.y);
+      for (const button of await card.getByRole("button").all()) {
+        const control = await box(button);
+        expect(control.x + control.width).toBeLessThanOrEqual(width);
+      }
+    }
+    expect(new Set(heights).size).toBe(1);
+  });
+}
+
 test("at 390px Host details wraps within the pane", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openCards(page);

@@ -10,6 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -429,10 +430,10 @@ type TestWriteRequestEvidence =
 
 const successfulPoolWriteHandlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.updateTitle": () => ({ updated: true }),
-  "epic.renameArtifact": () => ({ updated: true }),
-  "epic.updateArtifactStatus": () => ({ updated: true }),
-  "epic.reparentArtifact": () => ({ updated: true }),
-  "epic.deleteArtifact": () => ({ deleted: true }),
+  "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.updateArtifactStatus": () => ({ updated: true, committedSeq: null }),
+  "epic.reparentArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.deleteArtifact": () => ({ deleted: true, committedSeq: null }),
 };
 
 function safeRequeueTitleWriteHandlers(
@@ -19474,6 +19475,31 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       expect(presentations.at(-1)?.kind).toBe("ready");
     });
+  });
+
+  it("retries a mounted task that never acquired a session when its own computer finishes moving", () => {
+    resetAuth("signed-in", "owner-1");
+    const epicId = "unopened-task";
+    const tabId = "unopened-tab";
+    const controller = getEpicSessionController();
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      throw new Error("Worker not ready");
+    });
+    openTestEpicTab(tabId, epicId, "");
+    const detach = controller.attachSurface(epicId, tabId);
+    try {
+      expect(
+        controller.readEntryStatusForTests(epicId)?.presentation.kind,
+      ).toBe("failed");
+      __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+      moveComputer("host-b", "owner-1", "personal")();
+      const finish = moveComputer("host-a", "owner-1", "personal");
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).toBeNull();
+      finish();
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).not.toBeNull();
+    } finally {
+      detach();
+    }
   });
 
   it("a person's retry of a failed open redials the computer the failure names", () => {

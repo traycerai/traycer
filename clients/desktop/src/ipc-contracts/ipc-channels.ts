@@ -109,6 +109,9 @@ export const RunnerHostInvoke = {
   cancelSandboxSetupBuild: "runnerHost:sandboxes:setup:cancel",
   useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
+  prepareSandboxList: "runnerHost:sandboxes:list:prepare",
+  sendSandboxList: "runnerHost:sandboxes:list:send",
+  finishSandboxList: "runnerHost:sandboxes:list:finish",
   // The environment directory (`/api/environments`), same reason.
   listEnvironments: "runnerHost:environments:list",
   // The account's auto-approve policy (`/api/traycer/auto-policy`), same reason.

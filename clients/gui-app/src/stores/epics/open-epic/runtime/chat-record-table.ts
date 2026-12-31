@@ -1763,7 +1763,7 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
-    applyUnlistedRows: ({ read, kept, ended }) => {
+    applyUnlistedRows: ({ read, kept, streamed, ended }) => {
       observeViewer();
       return published(
         table.applyTogether(() => {
@@ -1786,6 +1786,7 @@ export function createChatRecordTable(
             table.holdUnlisted(key);
           }
           for (const row of kept) table.holdUnlisted(chatRefKey(row));
+          for (const row of streamed) table.holdStreamed(chatRefKey(row));
         }),
       );
     },

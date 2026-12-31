@@ -18,6 +18,7 @@ import {
   type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
+  type CanvasElementName,
   type CanvasImageState,
   type CanvasMode,
   type CanvasPageActivity,
@@ -291,6 +292,8 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** Nor a press on what is in it. */
+const KEEP_IN_VIEW_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -622,8 +625,8 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Hears what a commentable html page reports while the app has it in Edit;
-   * returns the way to stop listening.
+   * Hears what a commentable html page reports while the app has it in Edit, and
+   * a change of sight from any page; returns the way to stop listening.
    */
   onPageActivity(listener: (activity: CanvasPageActivity) => void): () => void {
     this.pageActivityListeners.add(listener);
@@ -722,13 +725,34 @@ export class SandboxBridgeHost {
   }
 
   /** `null` where the page gives no answer, which says nothing of the element. */
-  async elementPlace(
+  elementPlace(
     locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
-    const result = await this.canvasRequest("element-box", locator);
-    if (result === null) return null;
-    if (result.box === null) return "not-there";
-    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
+  }
+
+  /**
+   * As `elementPlace`, and the page watches from then on whether any of the
+   * element is to be seen, and reports a change of that as `sight`. It does so of
+   * one element, the last asked for, until `stopWatchingSight`.
+   */
+  watchElementPlace(
+    name: CanvasElementName,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", {
+      ...name,
+      watchesSight: true,
+    }).then(parseElementPlace);
+  }
+
+  /** Wants no answer, so it goes out also while the page owes every one it may. */
+  stopWatchingSight(): void {
+    if (!this.canvasEnabled()) return;
+    this.post({
+      jsonrpc: "2.0",
+      method: "traycer/canvas/stop-watching-sight",
+      params: { nonce: this.options.document.nonce },
+    });
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
@@ -737,9 +761,18 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** Brings an element into view only if some of it is out of it. */
-  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
-    await this.canvasRequest("keep-element-in-view", locator);
+  /**
+   * Brings an element into view only if some of it is out of it, and answers
+   * with its place then. `null` where the page has not answered in time.
+   */
+  keepElementInView(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequestWithin(
+      "keep-element-in-view",
+      locator,
+      KEEP_IN_VIEW_TIMEOUT_MS,
+    ).then(parseElementPlace);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -896,7 +929,12 @@ export class SandboxBridgeHost {
    * parsing is not rate-limited.
    */
   private receivePageActivity(activity: CanvasPageActivity): void {
-    if (this.isCanvasBoard() || this.requestedMode !== "edit") return;
+    // A change of sight only has the app ask again, whatever page says so.
+    if (
+      activity.kind !== "sight" &&
+      (this.isCanvasBoard() || this.requestedMode !== "edit")
+    )
+      return;
     this.pendingPageActivity.set(activity.kind, activity);
     if (this.pageActivityFrame !== null) return;
     this.pageActivityFrame = window.requestAnimationFrame(() => {
@@ -1874,6 +1912,16 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     this.options.post(message);
   }
+}
+
+function parseElementPlace(
+  result: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (result === null) return null;
+  if (result.box === null) return "not-there";
+  if (result.drawn !== true) return "not-drawn";
+  const box = parseCanvasBox(result.box);
+  return box === null ? null : { ...box, isCutOff: result.cutOff === true };
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

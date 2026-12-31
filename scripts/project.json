@@ -5,6 +5,7 @@
   },
   "targets": {
     "test": {
+      "cache": false,
       "executor": "nx:run-commands",
       "options": {
         "command": "vitest run --config scripts/vitest.config.ts",

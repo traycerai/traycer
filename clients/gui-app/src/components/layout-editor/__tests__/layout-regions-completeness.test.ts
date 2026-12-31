@@ -54,6 +54,9 @@ const STATE_WORDS: ReadonlyArray<string> = [
   "Icon and label",
   "Left",
   "Right",
+  "Above",
+  "Beside",
+  "Below",
   // The two bar readings say both halves of where they are (L-156).
   "Status bar, left",
   "Status bar, right",
@@ -114,8 +117,6 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   todo: { shown: "hidden" },
   goal: { shown: "hidden" },
   attachImage: { shown: "hidden" },
-  // Access, Model and Tool activity have no Shown - each floor is never
-  // hidden.
   mic: { shown: "hidden" },
   call: { shown: "hidden" },
   railBots: { shown: "hidden" },
@@ -176,9 +177,10 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-nine regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(29);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(29);
+  it("lists every region once, grouped by surface", () => {
+    expect([...LAYOUT_REGION_IDS].sort()).toEqual(
+      Object.keys(SHIPPED_DEFAULT_VALUES).sort(),
+    );
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -214,8 +216,8 @@ describe("the region registry covers every region", () => {
    * (L-139, L-142). Todo, Goal and Sandboxes have exactly the semantics the
    * other three have, so the claim is that nothing about their grammar reads
    * differently - not that one more id exists somewhere. Message queue is
-   * deliberately NOT one of these (G1-G2): it is a fixed slot, never a dock
-   * region.
+   * deliberately NOT one of these: it has the two sizes, but its place is
+   * fixed and it can't be hidden.
    */
   it("gives every dock member the same size-and-order grammar", () => {
     const dockMembers = LAYOUT_REGION_IDS.filter((id) =>
@@ -241,6 +243,14 @@ describe("the region registry covers every region", () => {
       expect(entry.quickVerbs.includes("chip"), id).toBe(true);
       expect(entry.quickVerbs.includes("full"), id).toBe(true);
     }
+  });
+
+  it("gives the Message queue its two sizes, with no place to drag and no Hide", () => {
+    const entry = regionFacts("messageQueue");
+    expect(entry.surface).toBe("composer");
+    expect(entry.rows).toEqual([]);
+    expect(SHIPPED_DEFAULT_VALUES.messageQueue).toEqual({ size: "chip" });
+    expect([...entry.quickVerbs].sort()).toEqual(["chip", "full"]);
   });
 
   it("names the rail panels after the sidebar's own titles", () => {
@@ -318,7 +328,6 @@ describe("state words", () => {
   it("says Hidden wherever the region is switched off", () => {
     const hidden = effectiveLayoutValues("default", EVERY_REGION_HIDDEN);
     for (const id of LAYOUT_REGION_IDS) {
-      // Access and Model have no Shown - never reads Hidden.
       if (!("shown" in SHIPPED_DEFAULT_VALUES[id])) continue;
       // Bots always stays shown: a saved Hidden reads Shown (see below).
       if (id === "railBots") continue;

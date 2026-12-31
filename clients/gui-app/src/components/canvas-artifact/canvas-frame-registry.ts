@@ -95,6 +95,8 @@ export interface CanvasCommentView {
    * comment mode, since they would cover it.
    */
   readonly playedBoard: string | null;
+  /** The canvas's page on show, `null` for an html artifact. */
+  readonly page: string | null;
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
   /**
@@ -139,6 +141,38 @@ export function boardPinsShown(
   if (view === null) return true;
   if (view.play) return view.commenting && view.playedBoard === path;
   return view.commenting || view.playedBoard !== path;
+}
+
+/**
+ * Whether the reader has that board in front of them. One of another page can
+ * stay loaded, and says nothing of being out of sight.
+ */
+export function isBoardOnShow(
+  { view }: CanvasFrameRegistry,
+  path: string,
+): boolean {
+  if (view === null) return true;
+  if (view.play) return view.playedBoard === path;
+  // An html artifact places no boards. On a canvas, one without a place is gone.
+  if (view.page === null) return true;
+  return view.placedBoards.get(path)?.page === view.page;
+}
+
+/**
+ * Whether an outline on that board's page is drawn here. A board being tried
+ * out draws none, nor do the others then: what is selected would take the
+ * Escape that stops it.
+ */
+export function boardOutlineShown(
+  registry: CanvasFrameRegistry,
+  path: string,
+): boolean {
+  const { view } = registry;
+  return (
+    registry.get(path).bridge !== null &&
+    isBoardOnShow(registry, path) &&
+    (view === null || view.playedBoard === null || view.commenting)
+  );
 }
 
 /** The mounted frame's immutable source identity and current DOM geometry. */

@@ -729,15 +729,12 @@ export function EnvironmentsPage(): ReactNode {
     host: EnvironmentHostPreviewItem,
   ): void => {
     const envVal = environmentPickValue(targetEnv);
-    useSettingsHostScopeStore.setState((state) => ({
-      hostByEnvironment: {
-        ...state.hostByEnvironment,
-        [envVal]: { hostId: host.hostId, name: host.name },
-      },
-    }));
     if (environmentPickValue(activePick) !== envVal) {
       setPick(targetEnv);
     }
+    useSettingsHostScopeStore
+      .getState()
+      .selectHost(targetEnv, { hostId: host.hostId, name: host.name });
     clearAfterSwitch();
     navigateToSettingsSection("host");
   };

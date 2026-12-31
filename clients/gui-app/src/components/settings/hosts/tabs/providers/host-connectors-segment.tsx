@@ -653,11 +653,12 @@ export function HostConnectorsSegment(props: {
           })}
 
           {addedServers.map((row) => {
+            const native = row.origin === "provider_config";
             const name = row.key.slice(prefix.length);
             const parsed = hostMcpServerValueSchema.safeParse(row.value);
             const validServer = parsed.success ? parsed.data : null;
             const enabled =
-              validServer !== null ? (validServer.enabled ?? true) : false;
+              validServer !== null && validServer.enabled !== false;
             const detail =
               validServer !== null
                 ? (validServer.url ?? validServer.command ?? "")
@@ -670,7 +671,7 @@ export function HostConnectorsSegment(props: {
                   else rowRefs.current.delete(name);
                 }}
                 tabIndex={-1}
-                data-host-override-row=""
+                data-host-override-row={native ? undefined : ""}
                 className="@container flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -680,7 +681,7 @@ export function HostConnectorsSegment(props: {
                         {name}
                       </span>
                       <span className="shrink-0 text-ui-xs text-muted-foreground">
-                        {enabled ? "Connected" : "Disabled"}
+                        {enabled ? "Connected" : "Off"}
                       </span>
                     </div>
                     {detail.length > 0 ? (
@@ -692,8 +693,8 @@ export function HostConnectorsSegment(props: {
                   </div>
                   <div className="flex max-w-full min-w-0 items-center gap-2 @xl:max-w-1/2">
                     <HostValueSource
-                      kind="host-only"
-                      environmentName={environmentName}
+                      kind={native ? "inherited" : "host-only"}
+                      environmentName={native ? providerName : environmentName}
                       className={undefined}
                     />
                     {canEdit && environmentId !== null ? (
@@ -770,7 +771,7 @@ function ConnectorToggleSource(props: {
       <HostValueSource
         kind={overrideRevision === null ? "inherited" : "overridden"}
         environmentName={props.environmentName}
-        className={undefined}
+        className={overrideRevision === null ? undefined : "shrink-0"}
       />
       {overrideRevision !== null && props.canReset ? (
         <UseDefaultButton

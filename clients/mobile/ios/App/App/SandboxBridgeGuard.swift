@@ -6,11 +6,8 @@ import WebKit
 /// Agent pages, wireframes and MCP Apps render in the bundled sandbox loader
 /// (`/sandbox/index.html`) inside an opaque `<iframe sandbox>`. WebKit exposes
 /// `window.webkit.messageHandlers.bridge` to every frame regardless of origin,
-/// and Capacitor's handler never asks which frame a message came from - so
-/// without this, any page could call any plugin.
-///
-/// iOS links Capacitor from the `capacitor-swift-pm` binary package, so this is
-/// app-target code rather than a patch of Capacitor's sources.
+/// and Capacitor restricts its handler to the main frame. Check the app
+/// origin here as well before forwarding the message.
 final class SandboxBridgeGuard: NSObject, WKScriptMessageHandler {
     static let handlerName = "bridge"
 

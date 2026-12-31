@@ -1,4 +1,7 @@
-import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
+import {
+  canRenameTerminalTab,
+  type TerminalTabControl,
+} from "@/components/epic-canvas/canvas/use-terminal-tab-control";
 import {
   useRenameCanvasTab,
   useTabRenameEditor,
@@ -51,10 +54,7 @@ export function useTileTitleRename(args: {
     tile.id,
     "epic.renameChat",
   );
-  const terminalRenamable =
-    terminalControl === null ||
-    terminalControl.mode === "legacy" ||
-    (terminalControl.mode === "capable" && terminalControl.canMutate);
+  const terminalRenamable = canRenameTerminalTab(terminalControl);
   const rename = useRenameCanvasTab(epicId, tabId);
   const { mutate: renameLegacyTerminal } =
     useTerminalRenameFor(terminalHostClient);
@@ -76,5 +76,10 @@ export function useTileTitleRename(args: {
     !startBlocked &&
     chatWriteRoute === "registry-rpc" &&
     terminalRenamable;
-  return { editable, commit, editor, isBlocked };
+  return {
+    editable,
+    commit,
+    editor,
+    isBlocked: () => (tile.type === "terminal" && !editable) || isBlocked(),
+  };
 }

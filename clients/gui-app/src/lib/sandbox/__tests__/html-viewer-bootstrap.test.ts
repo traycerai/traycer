@@ -186,6 +186,56 @@ describe("the plain-page viewer prelude", () => {
     );
   });
 
+  it("keeps the pinch's content point under its moving center", () => {
+    const page = runViewerPage();
+    let scrollX = 200;
+    Object.defineProperties(page.window, {
+      scrollX: { get: () => scrollX },
+      scrollTo: {
+        value: ({ left }: ScrollToOptions) => {
+          scrollX = left ?? scrollX;
+        },
+      },
+      scrollBy: {
+        value: ({ left }: ScrollToOptions) => {
+          scrollX += left ?? 0;
+        },
+      },
+    });
+    page.deliver(viewMessage(true, 1), page.window);
+
+    const touch = (clientX: number) => ({ clientX, clientY: 10 });
+    const dispatchPinch = (
+      type: "touchstart" | "touchmove",
+      center: number,
+      distance: number,
+    ) => {
+      const event = new page.window.Event(type, {
+        bubbles: true,
+        cancelable: true,
+      });
+      const touches = [
+        touch(center - distance / 2),
+        touch(center + distance / 2),
+      ];
+      Object.defineProperty(event, "touches", {
+        value: { length: 2, item: (index: number) => touches[index] ?? null },
+      });
+      page.window.dispatchEvent(event);
+    };
+
+    dispatchPinch("touchstart", 100, 10);
+    dispatchPinch("touchmove", 120, 20);
+
+    expect(page.zoomReports().at(-1)).toBe(2);
+    expect(page.window.scrollX).toBe(480);
+
+    dispatchPinch("touchmove", 120, 50);
+    expect(page.zoomReports().at(-1)).toBe(4);
+    dispatchPinch("touchmove", 140, 60);
+    expect(page.window.scrollX).toBe(1060);
+  });
+
   it("does not hijack an ordinary wheel scroll while zoom is enabled", () => {
     const page = runViewerPage();
     page.deliver(viewMessage(true, 1), page.window);

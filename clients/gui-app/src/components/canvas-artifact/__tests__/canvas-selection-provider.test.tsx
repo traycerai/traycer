@@ -36,6 +36,7 @@ import {
   canvasCommentView,
   disposeBridges,
   realBridgeWithPages,
+  placeInView,
 } from "./canvas-edit-test-support";
 import { BoardFiles } from "./live-board-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
@@ -47,6 +48,11 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  clearCommentEditorRegistryForTests,
+  countTurn,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
 import {
   activateTile,
   leaveEveryTile,
@@ -208,6 +214,7 @@ interface MountedProvider {
   readonly reportedView: () => CanvasCommentView | null;
   /** Moves the provider's pane in or out of focus without remounting it. */
   readonly setPaneFocused: (focused: boolean) => void;
+  readonly unmount: () => void;
 }
 
 function mountProvider(artifactId: string): MountedProvider {
@@ -338,6 +345,7 @@ function mountProviderView(
     boardSelects,
     reportedView: () => reportedView,
     setPaneFocused: (focused) => view.rerender(paneTree(focused)),
+    unmount: view.unmount,
   };
 }
 
@@ -375,6 +383,7 @@ afterEach(() => {
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useCanvasSelectionStore.getState().clear();
   resetCommentThreads();
+  clearCommentEditorRegistryForTests();
   leaveEveryTile();
 });
 
@@ -668,6 +677,48 @@ async function settle(): Promise<void> {
 
 describe("CanvasSelectionProvider comment mode", () => {
   const EPIC_ID = "epic-1";
+
+  // Turning from the board lets go of the pick, and its page still says what was
+  // pressed.
+  it.each([
+    { held: "nothing selected", before: () => undefined },
+    {
+      // A chip's selection belongs to no view, so it outlasts the turn.
+      held: "an attached comment's element selected",
+      before: () =>
+        useCanvasSelectionStore.getState().select({
+          artifactId: "artifact-a",
+          boardPath: BOARD,
+          page: null,
+          servedSha256: SHA,
+          element: element("div.attached"),
+          textRange: null,
+        }),
+    },
+  ])(
+    "opens no box for a pick answered once the canvas has turned from its board, with $held",
+    async ({ before }) => {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      act(before);
+      const picked = provider.pick();
+      act(() =>
+        provider.events().onCanvasView?.({
+          ...canvasCommentView(true, () => undefined, []),
+          page: "second",
+          placedBoards: new Map([
+            [BOARD, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+          ]),
+        }),
+      );
+
+      await answer(picked, element("div.a"));
+      await settle();
+
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined();
+    },
+  );
 
   it("clears the active comment thread on a pick while commenting, without touching the mode itself", async () => {
     const provider = mountProvider("artifact-a");
@@ -1138,6 +1189,7 @@ describe("CanvasSelectionProvider Escape", () => {
         setCommenting: () => undefined,
         outlinesSelection: true,
         order: [],
+        page: null,
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
@@ -1169,6 +1221,7 @@ describe("CanvasSelectionProvider Escape", () => {
         setCommenting: () => undefined,
         outlinesSelection: true,
         order: [],
+        page: null,
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
@@ -1687,6 +1740,183 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       },
     );
 
+    // The canvas lets go of its selection as its task loses the focus.
+    it.each([
+      {
+        commented: "without an id, on a page that is as it was",
+        tid: null,
+        changed: false,
+        selected: "div.a",
+      },
+      {
+        commented: "without an id, on a page changed meanwhile",
+        tid: null,
+        changed: true,
+        selected: null,
+      },
+      {
+        commented: "with its own id",
+        tid: "t-a",
+        changed: false,
+        selected: "div.a",
+      },
+      {
+        commented: "with its own id, on a page changed meanwhile",
+        tid: "t-a",
+        changed: true,
+        selected: "div.a",
+      },
+    ])(
+      "outlines $selected again as the task has the focus again, for an element $commented",
+      async ({ tid, changed, selected }) => {
+        const { first, second } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        for (const provider of [first, second]) provider.setPaneFocused(false);
+        expect(selectedSelector()).toBeNull();
+        if (changed) for (const view of [first, second]) serveChangedPage(view);
+
+        for (const provider of [first, second]) provider.setPaneFocused(true);
+
+        expect(selectedSelector()).toBe(selected);
+      },
+    );
+
+    // Both views are of one canvas, and either could draw the outline. The one
+    // the comment is in makes the selection, so the other leaving keeps it.
+    it("outlines it once, from the view the comment is in, as the task has the focus again", async () => {
+      const { first, second } = await writingOnElement(element("div.a"));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+      const picks = vi.spyOn(
+        useCanvasSelectionStore.getState(),
+        "selectCommented",
+      );
+
+      for (const provider of [first, second]) provider.setPaneFocused(true);
+
+      expect(picks).toHaveBeenCalledOnce();
+      second.setPaneFocused(false);
+      expect(selectedSelector()).toBe("div.a");
+      first.setPaneFocused(false);
+      expect(selectedSelector()).toBeNull();
+    });
+
+    /** The commented page is loaded again, and says where the element is. */
+    async function showPageAgain(
+      provider: MountedProvider,
+      place: CanvasElementPlace,
+    ): Promise<void> {
+      vi.spyOn(provider.host, "status", "get").mockReturnValue("ready");
+      const measure = vi
+        .spyOn(provider.host, "watchElementPlace")
+        .mockResolvedValue(place);
+      act(() => {
+        provider.events().onBridge(BOARD, null);
+        provider.events().onBridge(BOARD, provider.host);
+      });
+      await settle();
+      expect(measure).toHaveBeenCalled();
+    }
+
+    // Only a page that draws the element says where its outline goes.
+    it.each([
+      {
+        says: "has it",
+        place: placeInView(element("div.a").box),
+        outlined: "div.a",
+      },
+      { says: "has no such element", place: "not-there", outlined: null },
+      { says: "draws nothing of it", place: "not-drawn", outlined: null },
+    ] as const)(
+      "outlines $outlined as a page that $says is shown",
+      async ({ place, outlined }) => {
+        const { first } = await writingOnElement({
+          ...element("div.a"),
+          tid: "t-a",
+        });
+        act(() => useCanvasSelectionStore.getState().clear());
+
+        await showPageAgain(first, place);
+
+        expect(selectedSelector()).toBe(outlined);
+      },
+    );
+
+    // As when another comment has been opened, which outlines its element.
+    it("leaves another element's outline as the commented page is shown again", async () => {
+      const { first } = await writingOnElement({
+        ...element("div.a"),
+        tid: "t-a",
+      });
+      const other = { ...element("p.b"), tid: "t-b" };
+      act(() =>
+        useCanvasSelectionStore.getState().select({
+          artifactId: openDraft().artifactId,
+          boardPath: BOARD,
+          page: null,
+          servedSha256: SHA,
+          element: other,
+          textRange: null,
+        }),
+      );
+
+      await showPageAgain(first, placeInView(element("div.a").box));
+
+      expect(selectedSelector()).toBe("p.b");
+    });
+
+    // The other view of the canvas has no comment of its own to outline.
+    it("outlines nothing as the pane beside the comment's has the focus again", async () => {
+      const { first, second } = await writingOnElement(element("div.a"));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+
+      second.setPaneFocused(true);
+
+      expect(selectedSelector()).toBeNull();
+    });
+
+    // Outlining is a pick of its own, which would drop the reader's.
+    it("leaves a pick the reader is still making, as the commented page is shown again", async () => {
+      const commented = { ...element("div.a"), tid: "t-a" };
+      const { first } = await writingOnElement(commented);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      const measure = vi
+        .spyOn(first.host, "watchElementPlace")
+        .mockResolvedValue(placeInView(commented.box));
+      // No outline is on, as after Escape, as the reader picks.
+      act(() => useCanvasSelectionStore.getState().clear());
+      const request = first.pick();
+
+      // The same page, loaded again.
+      act(() => {
+        first.events().onBridge(BOARD, null);
+        first.events().onBridge(BOARD, first.host);
+      });
+      await settle();
+      expect(measure).toHaveBeenCalled();
+      await answer(request, element("p.b"));
+      await settle();
+
+      // The reader gave up the words for what they pressed, and it is that
+      // which is outlined.
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(selectedSelector()).toBe("p.b");
+    });
+
+    it("outlines nothing as the task has the focus again, once the comment is gone", async () => {
+      const { first, second, draftId } = await writingOnElement(
+        element("div.a"),
+      );
+      act(() => useAnchoredDraftStore.getState().clearDraft(EPIC_ID, draftId));
+      for (const provider of [first, second]) provider.setPaneFocused(false);
+
+      for (const provider of [first, second]) provider.setPaneFocused(true);
+
+      expect(selectedSelector()).toBeNull();
+    });
+
     // Only an element's own id says it is the same one after such a change.
     it("selects the commented element after Cancel once the page changed, for one with its own id", async () => {
       const { first } = await writingOnElement({
@@ -1721,11 +1951,11 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { first } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
-      vi.spyOn(first.host, "elementPlace").mockResolvedValue(
-        element("div.a").box,
+      vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
+        placeInView(element("div.a").box),
       );
       serveChangedPage(first);
-      expect(openDraft().selectAgain).toBe(true);
+      expect(openDraft().elementLost).toBeDefined();
 
       // The page as it was.
       act(() => first.events().onServedSource?.(BOARD, SHA));
@@ -1734,6 +1964,93 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(openDraft()).toMatchObject({
+        content: WORDS,
+        selection: { element: { selector: "div.a" } },
+      });
+    });
+
+    // Nothing about where the reader is takes it back, or sets it.
+    it("keeps the fact that the element is lost through a renewed view and another page", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      // What a refused save leaves on the draft.
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(EPIC_ID, draftId, { elementLost: "save" }),
+      );
+      const view = canvasCommentView(true, () => undefined, [
+        BOARD,
+        OTHER_BOARD,
+      ]);
+
+      act(() => {
+        first.events().onCanvasView?.(null);
+        first.events().onCanvasView?.(view);
+      });
+      act(() =>
+        first.events().onCanvasView?.({ ...view, playedBoard: OTHER_BOARD }),
+      );
+
+      expect(openDraft().elementLost).toBe("save");
+    });
+
+    // A page takes back only what it said itself.
+    it.each([
+      { by: "save" as const, after: "save" },
+      { by: "page" as const, after: undefined },
+    ])(
+      "leaves the fact $after once a page has lost the element and has it again, with it set by the $by",
+      async ({ by, after }) => {
+        const { first, draftId } = await writingOnElement(element("div.a"));
+        vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+        vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
+          placeInView(element("div.a").box),
+        );
+        act(() =>
+          useAnchoredDraftStore
+            .getState()
+            .updateDraft(EPIC_ID, draftId, { elementLost: by }),
+        );
+        serveChangedPage(first);
+
+        // The page as it was.
+        act(() => first.events().onServedSource?.(BOARD, SHA));
+        await settle();
+
+        expect(openDraft().elementLost).toBe(after);
+      },
+    );
+
+    // A view mounted again has heard nothing of the element until its page
+    // answers, and that first answer takes back what a page said before.
+    it("takes back a page's word that the element is lost at the first answer to a view mounted again", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(EPIC_ID, draftId, { elementLost: "page" }),
+      );
+      first.unmount();
+      const again = mountProviderInTile("tile-first");
+      vi.spyOn(again.host, "status", "get").mockReturnValue("ready");
+      vi.spyOn(again.host, "watchElementPlace").mockResolvedValue(
+        placeInView(element("div.a").box),
+      );
+      readyToComment(again);
+
+      // Its page loads, and shows the element in place.
+      act(() => {
+        again.events().onServedSource?.(BOARD, null);
+        again.events().onServedSource?.(BOARD, SHA);
+      });
+      await settle();
+
+      expect(openDraft().elementLost).toBeUndefined();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await pickIn(again, { ...element("div.b"), marker: 2 });
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        draftId,
         content: WORDS,
         selection: { element: { selector: "div.a" } },
       });
@@ -1758,7 +2075,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       );
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       const answers: ((place: CanvasElementPlace) => void)[] = [];
-      vi.spyOn(first.host, "elementPlace").mockImplementation(
+      vi.spyOn(first.host, "watchElementPlace").mockImplementation(
         () => new Promise((resolve) => answers.push(resolve)),
       );
       await pickIn(first, element("div.a"));
@@ -1775,24 +2092,36 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     });
 
     // Picked again, one that may be saved already would be saved twice.
-    it("does not ask for a new pick of a comment that may be saved already, as its page changes", async () => {
+    it("asks about another pick for a comment that may be saved already, though its page changed", async () => {
       const { first, draftId } = await writingOnElement(element("div.a"));
       act(() =>
         useAnchoredDraftStore.getState().updateDraft(EPIC_ID, draftId, {
-          submission: {
-            epicId: EPIC_ID,
-            artifactId: openDraft().artifactId,
-            artifactType: "canvas",
-            content: openDraft().content ?? { type: "doc" },
-            quotedText: "",
-            anchor: { kind: "artifact" },
-          },
+          submissions: [
+            {
+              epicId: EPIC_ID,
+              artifactId: openDraft().artifactId,
+              artifactType: "canvas",
+              content: openDraft().content ?? { type: "doc" },
+              quotedText: "",
+              anchor: { kind: "artifact" },
+            },
+          ],
         }),
       );
 
       serveChangedPage(first);
 
-      expect(openDraft().selectAgain).toBeUndefined();
+      expect(openDraft().elementLost).toBe("page");
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickIn(first, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        content: WORDS,
+        selection: { element: { selector: "div.a" } },
+      });
     });
 
     // Another artifact's view cannot tell whether someone changed the page the
@@ -1835,12 +2164,123 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
     // A board out of view lets its page go, and with it what the view knows of
     // the page's revision.
-    it("selects nothing after Cancel to a pick on another board while the commented board has no page", async () => {
+    it.each([
+      { known: "without an id", tid: null },
+      { known: "by its id", tid: "kept" },
+    ])(
+      "selects nothing after Cancel to a pick on another board while the commented board has no page, its element known $known",
+      async ({ tid }) => {
+        const { first, draftId } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        act(() => {
+          first.events().onServedSource?.(BOARD, null);
+          first.events().onBridge(BOARD, null);
+          first.events().onBridge(OTHER_BOARD, first.host);
+          first.events().onServedSource?.(OTHER_BOARD, SHA);
+          first
+            .events()
+            .onFrame?.(OTHER_BOARD, document.createElement("iframe"));
+        });
+
+        await answer(first.pickOn(OTHER_BOARD), {
+          ...element("div.b"),
+          marker: 2,
+        });
+        await settle();
+
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(selectedSelector()).toBeNull();
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
+
+    // None of these moves the selection or the keyboard, which alone would not
+    // tell that the reader has moved on by the time the page answers.
+    it.each([
+      {
+        since: "nothing",
+        run: () => undefined,
+        selected: "div.a",
+        given: 1,
+      },
+      {
+        since: "a thread opened in another tile",
+        run: () =>
+          requestCommentThreadAnchorReveal(
+            {
+              epicId: EPIC_ID,
+              artifactId: "artifact-a",
+              viewTabId: "tab-1",
+              tileInstanceId: "tile-elsewhere",
+            },
+            "thread-a",
+          ),
+        selected: null,
+        given: 0,
+      },
+      {
+        since: "a turn of what is on show",
+        run: countTurn,
+        selected: null,
+        given: 0,
+      },
+    ])(
+      "gives the comment kept at the question its outline, and the keyboard $given times, with $since done before the page answered",
+      async ({ run: readerDoes, selected, given }) => {
+        const { first, draftId } = await writingOnElement(element("div.a"));
+        // The box's own question, which the reader answers by keeping it.
+        const discard = vi.fn(() => false);
+        const focus = vi.fn<() => void>();
+        onTestFinished(
+          registerOpenDraftBox(EPIC_ID, { draftId, discard, focus }),
+        );
+        const picked = first.pickOn(BOARD);
+
+        act(readerDoes);
+        await answer(picked, { ...element("div.b"), marker: 2 });
+        await settle();
+
+        expect(discard).toHaveBeenCalledOnce();
+        expect(selectedSelector()).toBe(selected);
+        expect(focus).toHaveBeenCalledTimes(given);
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
+
+    it("answers a request to select the element again with a pick in the other pane", async () => {
+      const { second, draftId } = await writingOnElement(element("div.a"));
+      // What a failed save leaves on the box.
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(EPIC_ID, draftId, { elementLost: "save" }),
+      );
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickIn(second, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        tileId: "tile-second",
+        content: WORDS,
+        selection: { element: { selector: "div.b" } },
+      });
+      expect(openDraft().elementLost).toBeUndefined();
+    });
+
+    // The element asked for is one of its own board's.
+    it("asks before a pick on another board takes the words, though asked to select again", async () => {
       const { first, draftId } = await writingOnElement(element("div.a"));
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(EPIC_ID, draftId, { elementLost: "save" }),
+      );
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       act(() => {
-        first.events().onServedSource?.(BOARD, null);
-        first.events().onBridge(BOARD, null);
         first.events().onBridge(OTHER_BOARD, first.host);
         first.events().onServedSource?.(OTHER_BOARD, SHA);
         first.events().onFrame?.(OTHER_BOARD, document.createElement("iframe"));
@@ -1853,29 +2293,11 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       await settle();
 
       expect(confirm).toHaveBeenCalledOnce();
-      expect(selectedSelector()).toBeNull();
-      expect(openDraft()).toMatchObject({ draftId, content: WORDS });
-    });
-
-    it("answers a request to select the element again with a pick in the other pane", async () => {
-      const { second, draftId } = await writingOnElement(element("div.a"));
-      // What a failed save leaves on the box.
-      act(() =>
-        useAnchoredDraftStore
-          .getState()
-          .updateDraft(EPIC_ID, draftId, { selectAgain: true }),
-      );
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-
-      await pickIn(second, { ...element("div.b"), marker: 2 });
-
-      expect(confirm).not.toHaveBeenCalled();
       expect(openDraft()).toMatchObject({
-        tileId: "tile-second",
+        draftId,
         content: WORDS,
-        selection: { element: { selector: "div.b" } },
+        selection: { boardPath: BOARD },
       });
-      expect(openDraft().selectAgain).toBeUndefined();
     });
   });
 });

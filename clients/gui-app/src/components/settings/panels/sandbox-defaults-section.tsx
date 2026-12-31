@@ -1,3 +1,5 @@
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { useConfigurationSaving } from "@/hooks/environment/team/use-configuration-saving";
 import { useId, useState, type ReactNode } from "react";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
@@ -22,7 +24,7 @@ import {
   canChangeNames,
   canChangeSentence,
 } from "@/hooks/environment/team/can-change-names";
-import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { useScopedConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import {
   SANDBOX_DEFAULTS_KEY,
@@ -172,11 +174,7 @@ export function SandboxDefaultsSection(props: {
     configurationEnvironmentKey(props.configuration),
   );
   const body = defaultsCardBody(catalogue, environment, read);
-  // Held here, not in the form: a conflict rereads the item, and the form
-  // mounted on its new revision still shows why the save did not land.
-  const { put } = useConfigurationItemMutations();
-  const issue =
-    put.data === undefined ? null : configurationWriteIssue(put.data);
+  const { saving, issue, put } = useDefaultsSave(body, read);
   return (
     <section
       aria-label="Defaults for new sandboxes"
@@ -210,10 +208,10 @@ export function SandboxDefaultsSection(props: {
       {body.kind === "form" ? (
         <SandboxDefaultsForm
           // A save, or a change made elsewhere, resets the form to the value read.
-          key={`${body.revision ?? "none"}`}
+          key={`${body.environmentId}:${body.revision ?? "none"}`}
           catalogue={body.catalogue}
           initialShape={body.shape}
-          saving={put.isPending}
+          saving={saving}
           onSave={(defaults) => {
             put.mutate({
               environmentId: body.environmentId,
@@ -230,6 +228,26 @@ export function SandboxDefaultsSection(props: {
       <ConfigurationWriteFeedback issue={issue} />
     </section>
   );
+}
+
+// A conflict survives the revision-keyed form it replaces.
+function useDefaultsSave(
+  body: DefaultsCardBody,
+  read: SandboxDefaultsRead | null,
+) {
+  const { saving, mutationKey } = useConfigurationSaving(
+    environmentMutationKeys.configurationItemsPut(),
+    {
+      environmentId: body.kind === "form" ? body.environmentId : null,
+      revision: body.kind === "form" ? body.revision : null,
+      item: { kind: SANDBOX_DEFAULTS_KIND, key: SANDBOX_DEFAULTS_KEY },
+    },
+    read?.kind === "ready" && read.refreshing,
+  );
+  const { put } = useScopedConfigurationItemMutations(mutationKey);
+  const issue =
+    put.data === undefined ? null : configurationWriteIssue(put.data);
+  return { saving, issue, put };
 }
 
 function DefaultsEditors(props: { readonly environmentId: string }): ReactNode {
@@ -424,7 +442,7 @@ function SandboxDefaultsForm(props: {
       data-testid="sandboxes-defaults-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (defaults !== null) props.onSave(defaults);
+        if (!props.saving && defaults !== null) props.onSave(defaults);
       }}
     >
       <DefaultsCard
@@ -447,6 +465,7 @@ function SandboxDefaultsForm(props: {
         }
       >
         <SizeRow
+          disabled={props.saving}
           id={`${ids}-size`}
           catalogue={catalogue}
           options={options}
@@ -456,6 +475,7 @@ function SandboxDefaultsForm(props: {
           onChange={setSize}
         />
         <PeriodRow
+          disabled={props.saving}
           id={`${ids}-idle`}
           kind="idle"
           draft={idle}
@@ -463,6 +483,7 @@ function SandboxDefaultsForm(props: {
           onChange={setIdle}
         />
         <PeriodRow
+          disabled={props.saving}
           id={`${ids}-resting`}
           kind="resting"
           draft={resting}
@@ -475,6 +496,7 @@ function SandboxDefaultsForm(props: {
 }
 
 function SizeRow(props: {
+  readonly disabled: boolean;
   readonly id: string;
   readonly catalogue: SandboxCatalogue;
   readonly options: readonly StageSize[];
@@ -488,7 +510,11 @@ function SizeRow(props: {
   const refusalId = `${id}-refusal`;
   return (
     <DefaultsRow label={SIZE_LABEL} controlId={id}>
-      <Select value={props.value} onValueChange={props.onChange}>
+      <Select
+        disabled={props.disabled}
+        value={props.value}
+        onValueChange={props.onChange}
+      >
         <SelectTrigger
           id={id}
           className="w-full"
@@ -547,6 +573,7 @@ function SizeOptionGroup(props: {
 }
 
 function PeriodRow(props: {
+  readonly disabled: boolean;
   readonly id: string;
   readonly kind: SandboxPeriodKind;
   readonly draft: SandboxPeriodDraft;
@@ -555,7 +582,7 @@ function PeriodRow(props: {
 }): ReactNode {
   return (
     <DefaultsRow label={SANDBOX_PERIOD_LABEL[props.kind]} controlId={props.id}>
-      <SandboxPeriodInput {...props} disabled={false} />
+      <SandboxPeriodInput {...props} />
     </DefaultsRow>
   );
 }

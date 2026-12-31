@@ -143,7 +143,18 @@ describe("stash-entry conversion", () => {
       streamClient: fakeDraftStreamClient(),
       timing: undefined,
     });
-    await Promise.resolve();
+    const install = vi
+      .spyOn(useLandingDraftStore.getState(), "installLandingDraft")
+      .mockReturnValueOnce(false);
+    try {
+      await applyIncomingDraftDocument(stashDocument());
+      expect(deletes).toEqual([]);
+      expect(
+        window.localStorage.getItem("traycer-gui-app:stash-migration"),
+      ).toBeNull();
+    } finally {
+      install.mockRestore();
+    }
     const fenceBefore = cloudDraftIngestSeq();
 
     await applyIncomingDraftDocument(stashDocument());

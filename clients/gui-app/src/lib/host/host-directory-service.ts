@@ -1,3 +1,5 @@
+import { listActivity } from "@/lib/list-reads";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -94,7 +96,9 @@ export interface HostDirectoryServiceOptions {
    * a failure anything reports. A required field makes forgetting a compile
    * error.
    */
-  readonly onRegistryPollTick: (() => void) | null;
+  readonly onRegistryPollTick:
+    | ((reason: "timer" | "ring" | "focus") => void)
+    | null;
   /**
    * Identity of the auth context a refresh is being made ON BEHALF OF, read at
    * the moment it is needed. `null` disables identity scoping — correct only
@@ -170,7 +174,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private readonly poolEntry: PoolHostDirectoryEntry | null;
   private readonly remoteFetcher: RemoteHostFetcher;
-  private readonly onRegistryPollTick: (() => void) | null;
+  private readonly onRegistryPollTick:
+    | ((reason: "timer" | "ring" | "focus") => void)
+    | null;
   private readonly authContextId: () => string | null;
   private readonly credentialGeneration: () => number;
   private readonly localHostIdSeeder: () => Promise<string | null>;
@@ -377,7 +383,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.catchUpAppliedThrough = this.pushSkippedThrough;
-    this.applyRegistryPush();
+    this.refreshRegistry("focus");
   };
   /** The latest mark that was a skipped push: what a show catches up on. */
   private pushSkippedThrough: number | null = null;
@@ -600,7 +606,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // recorded in `host-directory-service-seeded-start.test.ts`: the property
     // holds by construction (the `void`), which is a different claim from the
     // one this `catch` makes, and no ablation of the catch itself can go red.
-    void this.refresh()
+    void this.refresh("registry-directory:cold-start")
       .then(() => {
         // Replaces a diagnostic this change would otherwise have deleted.
         // `[host-runtime] startup complete` logs `hostCardinality` at info,
@@ -706,14 +712,38 @@ export class HostDirectoryService implements IHostDirectoryService {
    * memo asked one source, the commit asked another, and the fetch asked a
    * third. They now all take the era from one place, `refreshForEra`.
    */
-  refresh(): Promise<readonly HostDirectoryEntry[]> {
+  refresh(trigger: ListRead | void): Promise<readonly HostDirectoryEntry[]> {
     // An AMBIENT caller — the poll, a focus refetch, picker-open, a local-host
     // transition. Nothing is mid-transition, so reading both halves of the era
     // here reads one settled state. A caller reacting to a TRANSITION must not
     // come through here; see `refreshForEra`.
-    return this.refreshForEra({
-      identity: this.authContextId(),
-      credentialGeneration: this.credentialGeneration(),
+    return this.refreshForEra(
+      {
+        identity: this.authContextId(),
+        credentialGeneration: this.credentialGeneration(),
+      },
+      trigger ?? "registry-directory:user-action",
+    );
+  }
+
+  /**
+   * A registration may have appeared after a listing already in flight began.
+   * Only that listing can owe a follow-up. The first caller to start it moves
+   * the directory clock, satisfying all the other waiters on this read.
+   */
+  refreshAfterJoinedMiss(missing: () => boolean): void {
+    const joined = this.refreshInFlight;
+    if (!joined || !this.isCurrentEra(joined.era) || !missing()) return;
+    const order = this.order;
+    void joined.request.then(() => {
+      if (
+        this.started &&
+        order === this.order &&
+        this.isCurrentEra(joined.era) &&
+        this.refreshInFlight === null &&
+        missing()
+      )
+        void this.refresh("registry-directory:mismatch");
     });
   }
 
@@ -734,7 +764,10 @@ export class HostDirectoryService implements IHostDirectoryService {
    * may be believed. One value for four decisions is the property; they were
    * previously four reads that could disagree.
    */
-  refreshForEra(era: AuthEra): Promise<readonly HostDirectoryEntry[]> {
+  refreshForEra(
+    era: AuthEra,
+    trigger: ListRead | void,
+  ): Promise<readonly HostDirectoryEntry[]> {
     this.noteEra();
     // Remembered rows were never listed for anyone but their own account, so
     // they go before the next account's read, not when it answers.
@@ -753,11 +786,16 @@ export class HostDirectoryService implements IHostDirectoryService {
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
+      listActivity.count(trigger ?? "registry-directory:mutation", "join", 1);
       return inFlight.request;
     }
     this.order += 1;
     const startedAt = this.order;
-    const request = this.performRefresh(era, startedAt).finally(() => {
+    const request = this.performRefresh(
+      era,
+      startedAt,
+      trigger ?? "registry-directory:mutation",
+    ).finally(() => {
       // A retired read (one a rotation abandoned, or an identity change
       // superseded) earns no settlement credit; the rows it read may already
       // be committed, by `performRefresh`'s own fences. Whether a credited
@@ -1250,7 +1288,7 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.pushSkippedThrough = this.latestMark;
         return;
       }
-      this.applyRegistryPush();
+      this.refreshRegistry("ring");
     });
     if (subscription === null) {
       return false;
@@ -1265,15 +1303,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * What one shell push drives: the SAME two things the interval tick drives,
-   * through the same paths (see the doc above for why the pushed rows are not
-   * seeded directly).
+   * The one liveness tick, also used by pushes and visibility catch-up.
+   * Invalidate the registered-hosts query through its own credential fence.
+   * The directory only has projected rows and cannot seed that query.
    */
-  private applyRegistryPush(): void {
-    void this.refresh();
-    if (this.onRegistryPollTick !== null) {
-      this.onRegistryPollTick();
-    }
+  private refreshRegistry(reason: "timer" | "ring" | "focus"): void {
+    void this.refresh(`registry-directory:${reason}`);
+    this.onRegistryPollTick?.(reason);
   }
 
   /**
@@ -1289,29 +1325,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.stopVisiblePoll?.();
     this.stopVisiblePoll = startVisibleInterval({
-      tick: () => {
-        void this.refresh();
-        // THE APP'S ONE LIVENESS TIMER (redesign P4.1 / F22). This tick used to
-        // have a twin: a second 60s `refetchInterval` on the registered-hosts
-        // query, against the same `GET /api/v3/hosts`, which this file's own
-        // comment already called out as not the goal. The twin is gone and the
-        // TanStack observers ride this tick instead.
-        //
-        // INVALIDATE rather than seed, and the distinction is load-bearing.
-        // This poll's fetcher returns already-projected `HostDirectoryEntry`
-        // rows, not the raw `HostListResponse` the Settings surfaces read their
-        // registry metadata from - and that query reaches the registry through
-        // `AuthService.fetchRegisteredHosts(era)`, whose issue-time credential
-        // fence exists precisely to refuse a fetch whose bearer belongs to a
-        // different era. Handing it data fetched on this path would route
-        // around that fence. Invalidating instead lets it refetch through its
-        // own, still fenced, and costs nothing when no such surface is mounted:
-        // an invalidation with no ACTIVE observer marks stale and issues no
-        // request.
-        if (this.onRegistryPollTick !== null) {
-          this.onRegistryPollTick();
-        }
-      },
+      onShow: () => this.refreshRegistry("focus"),
+      tick: () => this.refreshRegistry("timer"),
       intervalMs: HOST_DIRECTORY_REFRESH_POLL_MS,
       fireOnShow: true,
     });
@@ -1329,7 +1344,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.failedReads += 1;
     this.failedReadRetry = window.setTimeout(() => {
       this.failedReadRetry = null;
-      if (isDocumentVisible()) void this.refresh();
+      if (isDocumentVisible()) void this.refresh("registry-directory:retry");
     }, FAILED_READ_RETRY_MS[step]);
   }
 
@@ -1348,7 +1363,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     const readAgain = (): void => {
       if (this.failedReadRetry === null || !isDocumentVisible()) return;
       this.cancelFailedReadRetry();
-      void this.refresh();
+      void this.refresh("registry-directory:retry");
     };
     const offOnline = onWakeReconnect(readAgain);
     const path = this.runnerHost.onNetworkPathChanged(readAgain);
@@ -1386,6 +1401,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   private async performRefresh(
     era: AuthEra,
     startedAt: number,
+    read: ListRead,
   ): Promise<readonly HostDirectoryEntry[]> {
     // The era goes DOWN to the fetcher, not just into the guards below. A
     // guard can only decide whether to keep an answer; the fetcher is the
@@ -1393,8 +1409,11 @@ export class HostDirectoryService implements IHostDirectoryService {
     // and asking with the wrong one is the failure the guards kept failing to
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
-    const outcome = await this.fetchRemoteOutcome(era);
-    if (this.discardsOutcome(era, outcome)) return this.snapshot();
+    const outcome = await this.fetchRemoteOutcome(era, read);
+    if (this.discardsOutcome(era, outcome)) {
+      listActivity.count(read, "discard", 1);
+      return this.snapshot();
+    }
     // After the ordering fence, so a FAILED read from an older credential
     // generation that lands after a newer commit is discarded like any other
     // stale result, rather than recording a failure over the newer success.
@@ -1848,9 +1867,10 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private async fetchRemoteOutcome(
     era: AuthEra,
+    read: ListRead,
   ): Promise<RemoteHostFetchOutcome> {
     try {
-      return await this.remoteFetcher(era);
+      return await this.remoteFetcher(era, read);
     } catch (error) {
       appLogger.warn("[host-directory] remote fetcher threw", {
         error: describeLogError(error),

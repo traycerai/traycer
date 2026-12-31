@@ -91,12 +91,11 @@ export const FACE_COLUMN = "w-6 shrink-0";
 const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
 
 /**
- * A row of a bot's conversation. In a chat where more than one person wrote,
- * the bot's rows and other people's sit beside a column that holds the
- * author's face on the row each of their runs opens with, and another
- * person's run opens with their name. In a person's own chat the bot's rows
- * have no face. The viewer's own rows, and every row of a chat only the viewer
- * wrote in, are drawn as they are.
+ * A row of a bot's conversation. In a team environment's chat, whoever wrote
+ * in it so far, the bot's rows and other people's sit beside a column that
+ * holds the author's face on the row each of their runs opens with, and
+ * another person's run opens with their name. In a person's own chat the bot's
+ * rows have no face. The viewer's own rows are drawn as they are.
  *
  * Every row keeps the same elements whether the chat is a group chat or not,
  * the face column hidden where it holds nothing, so a chat becoming one

@@ -1,12 +1,21 @@
 import { create } from "zustand";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 
+export interface MoveApplication {
+  readonly applied: number;
+  readonly total: number;
+  readonly failures: readonly { readonly id: string; readonly text: string }[];
+}
+
 export interface MoveProgressDialogTarget extends MoveSheetTarget {
+  readonly attemptId?: string;
   /** Keyed by `planId` for one-plan moves so progress survives restarts and dialog close. */
   readonly planId?: string;
   /** Destination name shown in the dialog (defaults to `"Personal"`). */
   readonly destinationLabel?: string;
-  /** How many moves the review promised; the finished move says this many were applied. */
+  /** Retain the serving answer after its watcher retires. */
+  readonly application?: MoveApplication;
+  /** The review count when there is no item report. */
   readonly movedCount?: number;
   /**
    * The sharing generation the committed move produced
@@ -27,11 +36,8 @@ export interface MoveProgressDialogTarget extends MoveSheetTarget {
 }
 
 /**
- * The move's progress dialog, opened by the move sheet once the computer
- * took the acceptance (or by the one-plan move dialog when execute's answer
- * is lost) and mounted once, app-wide (`EnvironmentSheetsHost`). `target`
- * names the computer that is moving; `null` is closed. Closing it does not
- * stop the move.
+ * A reopened move or the legacy sheet's progress. One-plan reviews keep
+ * their own frame. Closing either presentation leaves the watcher running.
  */
 interface MoveProgressDialogState {
   readonly target: MoveProgressDialogTarget | null;

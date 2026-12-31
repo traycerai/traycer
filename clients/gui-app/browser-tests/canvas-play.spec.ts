@@ -205,6 +205,27 @@ test.describe("fullscreen keeps the same running board", () => {
   });
 });
 
+// A narrow desktop uses the phone's menu backdrop, but a mouse press on
+// it must leave the keyboard where Tab can continue through the header.
+test("Tab follows Choose board after a mouse press outside its menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await page.getByRole("button", { name: "Play A fullscreen" }).press("Enter");
+  const chooser = fullscreenBoardChoice(page);
+  await chooser.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+
+  await page.mouse.click(8, 690);
+  await expect(menu).toHaveCount(0);
+  await expect(chooser).toBeFocused();
+
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Next board" })).toBeFocused();
+});
+
 test.describe("fullscreen steps through the reading order", () => {
   // Real input is the claim: a button that becomes disabled while focused
   // drops focus in Chrome, so the handoff to the other stepper is what keeps
@@ -549,22 +570,20 @@ function coverTimeOfRewrite(page: Page): Promise<number> {
 test.describe("the old page over an edited board's new one", () => {
   // Chromium doesn't draw a page that is completely hidden, and such a page
   // reports no paint, so only the one-second limit would take the old page
-  // away. Now and then it draws one all the same, more often one that is quick
-  // to draw: hence the shadows, and three canvases.
-  test("goes once the new page has painted, well before the limit", async ({
-    page,
-  }) => {
-    const row =
-      '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
-    await serveBoardsFromPage(page, row.repeat(2500));
-    const covered: number[] = [];
-    for (let canvas = 0; canvas < 3; canvas += 1) {
+  // away. Now and then it draws one all the same, especially a quick one.
+  // The shadows make the board slow to draw. Three independent canvases
+  // guard against a lucky paint, with one page load per test.
+  for (const canvas of [1, 2, 3]) {
+    test(`goes once the new page has painted, well before the limit on canvas ${canvas}`, async ({
+      page,
+    }) => {
+      const row =
+        '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
+      await serveBoardsFromPage(page, row.repeat(2500));
       await loadCanvas(page, "");
-      covered.push(await coverTimeOfRewrite(page));
-    }
-
-    expect(Math.max(...covered)).toBeLessThan(700);
-  });
+      expect(await coverTimeOfRewrite(page)).toBeLessThan(700);
+    });
+  }
 });
 
 // Only a real browser lays a list out, so only here can it be scrolled, and the
@@ -918,7 +937,8 @@ test.describe("board full view expanded over the window", () => {
   }) => {
     await openFullView(page);
     await raiseAndClose(page);
-    // The premise: focus coming back to the button has opened its label.
+    await expect(expandButton(page)).toBeFocused();
+    await expandButton(page).hover();
     await expect(tooltip(page)).toContainText("Expand");
 
     await page.keyboard.press("Escape");
@@ -2474,7 +2494,12 @@ async function cursorAt(
   await page.mouse.move(point.x, point.y);
   return page.evaluate(({ x, y }) => {
     const top = document.elementFromPoint(x, y);
-    return top === null ? null : getComputedStyle(top).cursor;
+    if (top === null) return null;
+    // The pane uses a full-size overlay so dragging does not restyle every node.
+    return getComputedStyle(
+      top,
+      top.matches(".react-flow__pane") ? "::before" : null,
+    ).cursor;
   }, point);
 }
 

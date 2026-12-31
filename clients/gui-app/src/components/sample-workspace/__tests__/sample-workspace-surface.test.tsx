@@ -223,6 +223,7 @@ describe("SampleWorkspaceBody - content", () => {
         background: { size: "full" },
         sandboxes: { size: "full" },
         todo: { size: "full" },
+        messageQueue: { size: "full" },
       },
     });
     renderBody();

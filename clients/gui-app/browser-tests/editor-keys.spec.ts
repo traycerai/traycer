@@ -3,9 +3,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // What a phone's keyboard does around chips and lists, in the message box, an
-// artifact and a comment. All of it depends on `prosemirror-view`: each of these
-// tests is green with our 1.42.3 and red with 1.42.9. An update must not take
-// any of it away.
+// artifact and a comment. A leading buffer image interferes with Backspace
+// and wrapping. Chrome can also insert an extra break on Enter before a chip.
 // This is Chrome with an Android phone's identity and key events, not a phone.
 
 declare global {
@@ -110,6 +109,33 @@ for (const surface of SURFACES) {
     ).toHaveCount(0);
   });
 }
+
+test("message: a paused Android word stays once before the slash chip on Enter", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const skill = {
+    type: "slashCommand",
+    attrs: { commandName: "traycer-implement", kind: "skill", trigger: "/" },
+  };
+  const cdp = await open(page, "message", [paragraph(skill, text(" -3"))], 1);
+  for (const word of ["O", "On", "One"]) {
+    await cdp.send("Input.imeSetComposition", {
+      text: word,
+      selectionStart: word.length,
+      selectionEnd: word.length,
+    });
+  }
+  // LatinIME still owns the word after ProseMirror's Android idle timeout.
+  // Committing it should replace that range, then Enter splits the paragraph.
+  await page.clock.fastForward(5100);
+  await cdp.send("Input.insertText", { text: "One" });
+  await page.keyboard.press("Enter");
+  const lines = page.locator('[contenteditable="true"] p');
+  await expect(lines).toHaveText(["One", /\/traycer-implement\s*-3/]);
+  await page.keyboard.insertText("X");
+  await expect(lines.last()).toHaveText(/^X\s*\/traycer-implement\s*-3$/);
+});
 
 test("message: Backspace at the start of a line keeps its file chip", async ({
   page,

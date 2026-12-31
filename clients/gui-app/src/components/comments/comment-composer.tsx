@@ -18,10 +18,12 @@ import Mention from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { exitSuggestion } from "@tiptap/suggestion";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   editorOverlayAttachment,
   onEditorOverlayDetach,
+  readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -119,6 +121,10 @@ export interface CommentComposerHandle {
    *  Submit so the user can keep typing in the next reply slot without
    *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
+  /** The same at once, where `focus` does it a frame later. */
+  focusNow(): void;
+  /** Take the latest native selection before the hidden box loses focus. */
+  rememberSelection(): void;
   /** Focus the editor with the caret behind the text, to go on writing it. */
   focusEnd(): void;
 }
@@ -507,6 +513,19 @@ export function CommentComposer(props: CommentComposerProps) {
         // was given it in between.
         if (editor === null || (focusOnMount && !editor.isInitialized)) return;
         editor.commands.focus();
+      },
+      focusNow() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => view.focus());
+        editor.commands.scrollIntoView();
+      },
+      rememberSelection() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => {
+          const selection = readEditorSelection(view);
+          if (!selection.eq(view.state.selection))
+            view.dispatch(view.state.tr.setSelection(selection));
+        });
       },
       focusEnd() {
         editor?.commands.focus("end");

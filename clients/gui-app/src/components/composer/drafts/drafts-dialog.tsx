@@ -119,6 +119,8 @@ export function DraftsDialog(
   const [highlightedId, setHighlightedId] = useState<string | null>(
     props.initialDetail?.id ?? null,
   );
+  // Set by the mouse moving over the rows, cleared by any key in the list.
+  const [pointerLed, setPointerLed] = useState(false);
   const { entryPoint } = props;
   useEffect(() => {
     if (entryPoint === undefined || recordedOpen.current) return;
@@ -229,12 +231,14 @@ export function DraftsDialog(
               shouldFilter={false}
               loop
               variant="embedded"
+              rowHover={pointerLed ? "shown" : "hidden"}
               value={selectedId ?? ""}
               onValueChange={setHighlightedId}
               className="min-h-0 flex-1"
               // From a row's own button the arrows lead back to the search box,
               // so that Enter then opens the row they highlight.
               onKeyDown={(event) => {
+                setPointerLed(false);
                 const key = listNavigationKey(event);
                 if (key === "ArrowDown" || key === "ArrowUp")
                   searchRef.current?.focus();
@@ -330,7 +334,10 @@ export function DraftsDialog(
                           "all",
                         )}
                         mobile
-                        onHighlight={() => setHighlightedId(row.id)}
+                        onHighlight={() => {
+                          setPointerLed(true);
+                          setHighlightedId(row.id);
+                        }}
                         onOpen={(input) => openRow(row, input)}
                         onCopy={(input) => actions.copyRow(row, input)}
                         onDelete={

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   // host's non-git / vanished-checkout no-op (`{ updated: false }`), which
   // must NOT be treated as a persisted save.
   updated: { current: true },
+  deferSuccess: { current: false },
 }));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -53,7 +54,8 @@ vi.mock(
         options: { readonly onSuccess: (data: { updated: boolean }) => void },
       ) => {
         mocks.mutate(variables, options);
-        options.onSuccess({ updated: mocks.updated.current });
+        if (!mocks.deferSuccess.current)
+          options.onSuccess({ updated: mocks.updated.current });
       },
       isPending: mocks.isPending.current,
     }),
@@ -133,7 +135,7 @@ function renderSection(
   const onEditingCancelAvailable =
     options?.onEditingCancelAvailable ?? ((): void => undefined);
 
-  return render(
+  const element = () => (
     <RepoBranchPrefixSection
       workspacePath={workspacePath}
       repoIdentifier={repoIdentifier}
@@ -148,8 +150,10 @@ function renderSection(
       })}
       onEditingCancelAvailable={onEditingCancelAvailable}
       onSaved={onSaved}
-    />,
+    />
   );
+  const view = render(element());
+  return { ...view, rerenderSection: () => view.rerender(element()) };
 }
 
 const noop = (): void => undefined;
@@ -199,6 +203,7 @@ describe("<RepoBranchPrefixSection />", () => {
     mocks.supportsMethod.current = true;
     mocks.isPending.current = false;
     mocks.updated.current = true;
+    mocks.deferSuccess.current = false;
   });
 
   afterEach(() => {
@@ -230,6 +235,56 @@ describe("<RepoBranchPrefixSection />", () => {
   });
 
   describe("inherited state", () => {
+    it("keeps the last visible prefix when a pending save succeeds", async () => {
+      const user = userEvent.setup();
+      const view = renderSection({ status: "absent" }, noop, null);
+      chooseOverride();
+      fireEvent.change(prefixInput(), { target: { value: "team/" } });
+      mocks.deferSuccess.current = true;
+      fireEvent.click(applyButton());
+      expect(mocks.mutate).toHaveBeenCalledTimes(1);
+
+      mocks.isPending.current = true;
+      view.rerenderSection();
+      await user.type(prefixInput(), "next/");
+      const lastPreview = effectiveBranchValue();
+
+      mocks.isPending.current = false;
+      act(() => mocks.mutate.mock.calls[0][1].onSuccess({ updated: true }));
+      view.rerenderSection();
+      expect(effectiveBranchValue()).toBe(lastPreview);
+    });
+
+    it("keeps the draft through Escape during save and unlocks it on failure", () => {
+      const cancelRef: { current: (() => void) | null } = { current: null };
+      const view = renderSection({ status: "absent" }, noop, {
+        onEditingCancelAvailable: (cancel) => {
+          cancelRef.current = cancel;
+        },
+      });
+      chooseOverride();
+      fireEvent.change(prefixInput(), { target: { value: "team/" } });
+      mocks.deferSuccess.current = true;
+      fireEvent.click(applyButton());
+      mocks.isPending.current = true;
+      view.rerenderSection();
+      expect(cancelRef.current).not.toBeNull();
+      act(() => cancelRef.current?.());
+      expect(prefixInput().disabled).toBe(true);
+      expect(
+        screen
+          .getByRole("radio", { name: /Global default/ })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      mocks.isPending.current = false;
+      act(() => mocks.mutate.mock.calls[0][1].onSuccess({ updated: false }));
+      view.rerenderSection();
+      expect(prefixInput().value).toBe("team/");
+      expect(prefixInput().disabled).toBe(false);
+      expect(applyButton().disabled).toBe(false);
+    });
+
     it("selects Use global default with the global value and effective branch", () => {
       renderSection({ status: "absent" }, noop, null);
 

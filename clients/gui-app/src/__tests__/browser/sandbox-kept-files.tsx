@@ -369,7 +369,7 @@ function FrozenTile(props: { readonly hostId: string }): ReactNode {
       data-testid="fixture-tile"
     >
       <TabHostProvider hostId={props.hostId}>
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <pre className="m-0 p-3 font-mono text-code-xs text-muted-foreground">
             ~/api $ bun run dev
           </pre>

@@ -250,12 +250,7 @@ describe("the Getting started move card while a move is running", () => {
     expect(spies.openHostPage).toHaveBeenCalledWith({
       hostId: HOST_ID,
       tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
       returnTo: null,
-      hostFilter: null,
-      hostFilterLabel: null,
     });
     expect(useMoveProgressDialogStore.getState().target).toBeNull();
     expect(useOnePlanMoveStore.getState().request).toBeNull();

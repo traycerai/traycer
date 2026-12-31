@@ -125,6 +125,7 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
       </div>
       {contents}
       <TeamComputerClaimDialog
+        follow
         environmentId={props.environmentId}
         computer={claiming}
         claim={claim}

@@ -8,7 +8,11 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasElementBox,
+} from "@/lib/sandbox/canvas-bridge";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -193,8 +197,14 @@ export function canvasCommentView(
     placedBoards: new Map(),
     placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
+    page: null,
     clearNodeSelection: () => undefined,
   };
+}
+
+/** What a page answers of an element it has at `box`, with it all there to see. */
+export function placeInView(box: CanvasBox): CanvasElementBox {
+  return { ...box, isCutOff: false };
 }
 
 export function textSelection(
@@ -242,7 +252,10 @@ export function quotedSelection(
 
 const bridges: SandboxBridgeHost[] = [];
 
-function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
+function createRealBridge(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
@@ -259,7 +272,7 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -277,14 +290,24 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
 
 /** A real single-document bridge for tests that replace one method with `vi.spyOn`. */
 export function realBridge(): SandboxBridgeHost {
-  return createRealBridge(null);
+  return createRealBridge(null, () => undefined);
+}
+
+/** A real single-document bridge that keeps what it posts to its page. */
+export function recordingBridge(): {
+  readonly bridge: SandboxBridgeHost;
+  readonly posted: readonly unknown[];
+} {
+  const posted: unknown[] = [];
+  const bridge = createRealBridge(null, (message) => posted.push(message));
+  return { bridge, posted };
 }
 
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
 ): SandboxBridgeHost {
-  return createRealBridge(pages);
+  return createRealBridge(pages, () => undefined);
 }
 
 export function disposeBridges(): void {
