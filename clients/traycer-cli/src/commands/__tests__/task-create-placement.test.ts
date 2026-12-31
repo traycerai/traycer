@@ -59,7 +59,7 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
     ...actual,
-    homedir: () => keysDir.current || actual.homedir(),
+    homedir: () => keysDir.current || actual.homedir(), // home-use homedir read fallback before the mock home is set
   };
 });
 

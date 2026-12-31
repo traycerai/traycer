@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -87,8 +88,7 @@ const SURVIVED_POLL_MS = 20_000;
 
 const ORIGINAL_TEMP = process.env.TEMP;
 const ORIGINAL_TMP = process.env.TMP;
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workRoot: string;
 let workHome: string;
@@ -99,10 +99,7 @@ async function loadHelper() {
 
 const helperPids: number[] = [];
 
-function restoreEnv(
-  name: "TEMP" | "TMP" | "HOME" | "USERPROFILE",
-  original: string | undefined,
-): void {
+function restoreEnv(name: "TEMP" | "TMP", original: string | undefined): void {
   if (original === undefined) {
     delete process.env[name];
   } else {
@@ -121,8 +118,7 @@ beforeEach(() => {
   workHome = join(workRoot, "home");
   mkdirSync(workHome, { recursive: true });
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
@@ -136,8 +132,7 @@ afterEach(() => {
   }
   restoreEnv("TEMP", ORIGINAL_TEMP);
   restoreEnv("TMP", ORIGINAL_TMP);
-  restoreEnv("HOME", ORIGINAL_HOME);
-  restoreEnv("USERPROFILE", ORIGINAL_USERPROFILE);
+  restoreHome?.();
   osHome.current = "";
   rmSync(workRoot, {
     recursive: true,

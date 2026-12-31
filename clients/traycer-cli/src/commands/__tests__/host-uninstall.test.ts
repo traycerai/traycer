@@ -37,6 +37,12 @@ import {
   writeSupervisorFixture,
 } from "../../host/__tests__/fixtures/parked-attempt-and-supervisor";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const hostHomeState = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();

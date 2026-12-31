@@ -1,10 +1,17 @@
 /**
- * The harness a worker's row wears when only the host's chat list names it:
- * the list rows go into a real open-epic store, and the row is the real
+ * Worker rows and their harnesses above the message box, from the host's chat list.
+ * The list rows go into a real open-epic store, and the row is the real
  * `CourierWorkingLine` over the lists the provider reads from it.
  */
 import { type ReactNode } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
@@ -63,13 +70,11 @@ function listedRows(workerHarness: string): CompatibleChatRecordSummary[] {
   return [
     {
       ...chatListRow(BOT, "Bot", 1),
-      ownerUserId: "user-a",
       originHostId: HOST,
       chatKind: "bot",
     },
     {
       ...chatListRow(WORKER, "Builder", 1),
-      ownerUserId: "user-a",
       originHostId: HOST,
       chatKind: "agent",
       parentChatId: BOT,
@@ -78,24 +83,44 @@ function listedRows(workerHarness: string): CompatibleChatRecordSummary[] {
   ];
 }
 
+function listedChat(
+  chatId: string,
+  title: string,
+  parentChatId: string | null,
+  overrides: Partial<CompatibleChatRecordSummary>,
+): CompatibleChatRecordSummary {
+  return {
+    ...chatListRow(chatId, title, 2),
+    originHostId: HOST,
+    chatKind: "agent",
+    parentChatId,
+    ...overrides,
+  };
+}
+
 function handle() {
   const held = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (held === null) throw new Error("the task is not warm");
   return held;
 }
 
-function WorkerRows(): ReactNode {
+function WorkerRows(props: { readonly chatId: string }): ReactNode {
   const lists = useCourierWorkerLists();
   return (
     <TabHostProvider hostId={HOST}>
       <TooltipProvider>
         <CourierWorkingLine
           epicId={EPIC_ID}
-          chatId={BOT}
-          self={{ id: BOT, title: "Bot", activity: "turn", hostId: HOST }}
+          chatId={props.chatId}
+          self={{
+            id: props.chatId,
+            title: "Bot",
+            activity: false,
+            hostId: HOST,
+          }}
           workers={lists}
           stopTargets={[]}
-          working
+          working={false}
           stepShown
         />
       </TooltipProvider>
@@ -103,14 +128,14 @@ function WorkerRows(): ReactNode {
   );
 }
 
-function showRows(): void {
+function showRows(chatId: string): void {
   render(
     <NotificationIndicatorsContext.Provider value={indicators}>
       <EpicSessionContext value={handle()}>
         <CourierLineContext value>
           <CourierSkinContext value>
-            <CourierWorkersProvider epicId={EPIC_ID} chatId={BOT}>
-              <WorkerRows />
+            <CourierWorkersProvider epicId={EPIC_ID} chatId={chatId}>
+              <WorkerRows chatId={chatId} />
             </CourierWorkersProvider>
           </CourierSkinContext>
         </CourierLineContext>
@@ -129,6 +154,19 @@ function harnessMark(harnessId: string): string {
   return markup;
 }
 
+function setActivity(
+  turn: ReadonlyArray<string>,
+  background: ReadonlyArray<string>,
+): void {
+  act(() => {
+    __setAgentActivityStateForTests(
+      { [EPIC_ID]: { working: [...turn, ...background], turn: [...turn] } },
+      "local",
+      "connected",
+    );
+  });
+}
+
 function rowMark(): string | null {
   const row = screen.getByTestId("courier-worker-row");
   return row.querySelector("svg.size-4")?.outerHTML ?? null;
@@ -136,22 +174,13 @@ function rowMark(): string | null {
 
 beforeEach(() => {
   warmEpic(EPIC_ID, []);
-  act(() => {
-    __setAgentActivityStateForTests(
-      { [EPIC_ID]: { working: [WORKER], turn: [WORKER] } },
-      "local",
-      "connected",
-    );
-  });
-  act(() => {
-    setWorkerListOpen(EPIC_ID, BOT, "working");
-  });
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
   setWorkerListOpen(EPIC_ID, BOT, null);
+  setWorkerListOpen(EPIC_ID, "thread", null);
 });
 
 describe("a worker's row in the courier's working list", () => {
@@ -161,7 +190,9 @@ describe("a worker's row in the courier's working list", () => {
     });
     const expected = harnessMark("codex");
 
-    showRows();
+    setActivity([WORKER], []);
+    setWorkerListOpen(EPIC_ID, BOT, "working");
+    showRows(BOT);
 
     await waitFor(() => {
       expect(rowMark()).toBe(expected);
@@ -172,7 +203,9 @@ describe("a worker's row in the courier's working list", () => {
     act(() => {
       handle().store.getState().applyChatRecords(listedRows("codex"), null);
     });
-    showRows();
+    setActivity([WORKER], []);
+    setWorkerListOpen(EPIC_ID, BOT, "working");
+    showRows(BOT);
     const row = await screen.findByTestId("courier-worker-row");
     expect(row.textContent).toContain("Builder");
 
@@ -193,4 +226,137 @@ describe("a worker's row in the courier's working list", () => {
       "Renamed",
     );
   });
+
+  const archived = { archived: true, archivedAt: 2 };
+
+  it("shows a worker that starts after both its starters were archived", () => {
+    const records = [
+      listedChat(BOT, "Bot", null, { chatKind: "bot" }),
+      listedChat("a", "A", BOT, archived),
+      listedChat("b", "B", "a", archived),
+      listedChat("c", "Child", "b", {}),
+      listedChat("sibling", "Sibling", BOT, {}),
+    ];
+    act(() => handle().store.getState().applyChatRecords(records, null));
+    setActivity([], []);
+    setWorkerListOpen(EPIC_ID, BOT, null);
+    showRows(BOT);
+
+    expect(screen.queryByRole("button", { name: /Workers,/ })).toBeNull();
+    expect(screen.queryByText("Waiting on workers")).toBeNull();
+
+    setActivity(["c"], []);
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 1 working" }));
+    expect(screen.getByText("Waiting on workers")).toBeTruthy();
+    const child = screen.getByTestId("courier-worker-row");
+    expect(child.textContent).toContain("Child");
+    expect(child.textContent).toContain("Working");
+
+    setActivity(["c", "sibling"], []);
+    expect(
+      screen.getByRole("button", { name: "Workers, 2 working" }),
+    ).toBeTruthy();
+    setActivity(["sibling"], []);
+    expect(
+      screen.getByRole("button", { name: "Workers, 1 working" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+      "Sibling",
+    );
+    setActivity(["a", "b", "sibling"], []);
+    expect(
+      screen.getByRole("button", { name: "Workers, 1 working" }),
+    ).toBeTruthy();
+    act(() => {
+      handle()
+        .store.getState()
+        .applyChatRecords(
+          records.map((row) =>
+            row.chatId === "a" || row.chatId === "b"
+              ? { ...row, revision: 3, archived: false, archivedAt: null }
+              : row,
+          ),
+          null,
+        );
+    });
+    expect(
+      screen.getByRole("button", { name: "Workers, 3 working" }),
+    ).toBeTruthy();
+  });
+
+  it("shows a background worker below an archived starter and ignores stale activity on an archived worker", () => {
+    const rows = [
+      listedChat(BOT, "Bot", null, { chatKind: "bot" }),
+      listedChat("a", "A", BOT, archived),
+      listedChat("c", "Child", "a", {}),
+      listedChat("gone", "Gone", "a", archived),
+    ];
+    act(() => handle().store.getState().applyChatRecords(rows, null));
+    setWorkerListOpen(EPIC_ID, BOT, "working");
+    setActivity([], ["c", "gone"]);
+    showRows(BOT);
+    expect(
+      screen.getByRole("button", { name: "Workers, 1 working" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+      "Waiting",
+    );
+    expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+      "Child",
+    );
+  });
+
+  it("shows a worker under an archived bot", () => {
+    act(() =>
+      handle()
+        .store.getState()
+        .applyChatRecords(
+          [
+            listedChat(BOT, "Bot", null, { chatKind: "bot", ...archived }),
+            listedChat("c", "Child", BOT, {}),
+          ],
+          null,
+        ),
+    );
+    setWorkerListOpen(EPIC_ID, BOT, "working");
+    setActivity(["c"], []);
+    showRows(BOT);
+    expect(
+      screen.getByRole("button", { name: "Workers, 1 working" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+      "Child",
+    );
+  });
+
+  it.each([BOT, "thread"])(
+    "shows a worker under an archived thread in the %s chat",
+    (chatId) => {
+      act(() =>
+        handle()
+          .store.getState()
+          .applyChatRecords(
+            [
+              listedChat(BOT, "Bot", null, { chatKind: "bot" }),
+              listedChat("thread", "Thread", BOT, {
+                chatKind: "thread",
+                ...archived,
+                threadOf: BOT,
+              }),
+              listedChat("c", "Child", "thread", {}),
+            ],
+            null,
+          ),
+      );
+      setActivity(["c"], []);
+      setWorkerListOpen(EPIC_ID, chatId, "working");
+      showRows(chatId);
+      expect(
+        screen.getByRole("button", { name: "Workers, 1 working" }),
+      ).toBeTruthy();
+      expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+        "Child",
+      );
+    },
+  );
 });

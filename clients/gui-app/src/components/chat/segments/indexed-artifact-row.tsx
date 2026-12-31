@@ -27,7 +27,11 @@ import {
   useServedManifest,
   useStableMount,
 } from "@/hooks/epic/use-index-served-head";
-import type { IndexPageMount } from "@/lib/artifacts/index-artifact-paths";
+import {
+  indexArtifactMountFor,
+  indexArtifactSourcePaths,
+  type IndexPageMount,
+} from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
@@ -338,6 +342,22 @@ function useShownSource(
   );
 }
 
+/** A valid live folder can appear before its entry file. */
+function waitingForEntry(
+  content: IndexArtifactContent | null,
+  row: EpicIndexPinnedRow,
+  pick: CardPick,
+): boolean {
+  if (pick.kind === "chosen" && pick.version !== null) return false;
+  const head = shownHeadOf(content);
+  return (
+    head !== null &&
+    row.artifact.kind === "html" &&
+    indexArtifactSourcePaths(row) !== null &&
+    indexArtifactMountFor(row, head.files, null) === null
+  );
+}
+
 /** What the card stands in with, or the page it shows. */
 function cardView(input: {
   readonly content: IndexArtifactContent | null;
@@ -354,6 +374,8 @@ function cardView(input: {
     return { kind: content.deleted ? "deleted" : "unavailable" };
   const row = rowOf(content);
   if (row === null || !input.hostReachable) return { kind: "loading" };
+  if (shown === null && waitingForEntry(content, row, pick))
+    return { kind: "loading" };
   // A chosen version that cannot mount keeps the picker, to choose again.
   if (shown === null && htmlRowOf(content) !== null && pick.kind === "chosen")
     return { kind: "version-unavailable" };

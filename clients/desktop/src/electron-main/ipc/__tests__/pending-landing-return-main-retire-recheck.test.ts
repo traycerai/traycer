@@ -89,6 +89,7 @@ const sentLanding = {
   hostId: "mirror-1",
   landing: {
     storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    baseRevision: 7,
     expectedRevision: 7,
     operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
     contentFingerprint: "submitted",
@@ -746,6 +747,31 @@ describe("a new sandbox send in two windows", () => {
       expect(w.drafts()[0]?.id).not.toBe(draft.id);
       expect(w.siblingDrafts()).toEqual([]);
       expect(w.thirdDrafts()).toEqual([]);
+      w = await w.reload();
+      const legacy = { kind: "check-drafts" as const, draftIds: [draft.id] };
+      expect(w.landingSends.call(legacy, OTHER, {}).response).toEqual({
+        kind: "drafts-checked",
+        allowedIds: [draft.id],
+      });
+      expect(
+        w.landingSends.call(
+          { ...legacy, includeReturns: "landing-return-v1" },
+          OTHER,
+          {},
+        ).response,
+      ).toEqual({
+        kind: "drafts-checked",
+        allowedIds: [draft.id],
+        returns: [
+          {
+            kind: "landing-return-v1",
+            draftId: draft.id,
+            hostId: sentLanding.hostId,
+            storeId: sentLanding.landing.storeId,
+            revision: 7,
+          },
+        ],
+      });
     } finally {
       await w.close();
     }

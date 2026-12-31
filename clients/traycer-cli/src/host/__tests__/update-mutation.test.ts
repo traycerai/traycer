@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -70,7 +70,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeAll(async () => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
   const paths =
     await vi.importActual<typeof import("../../store/paths")>(
       "../../store/paths",

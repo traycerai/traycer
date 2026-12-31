@@ -200,7 +200,7 @@ function fileCreds(over: Partial<StoredCredentials>): StoredCredentials {
 
 describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
   let homeDir: string;
-  let previousHome: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let restoreFetch: () => void = () => undefined;
   let FileTokenStore: typeof import("../file-token-store").FileTokenStore;
   const stores: Array<InstanceType<typeof FileTokenStore>> = [];
@@ -225,8 +225,8 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
 
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), "traycer-credentials-migration-"));
-    previousHome = process.env.HOME;
-    sandboxHome(homeDir);
+
+    restoreHome = sandboxHome(homeDir);
     vi.resetModules();
     ({ FileTokenStore } = await import("../file-token-store"));
   });
@@ -238,11 +238,7 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
     stores.length = 0;
     restoreFetch();
     restoreFetch = () => undefined;
-    if (previousHome === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = previousHome;
-    }
+    restoreHome?.();
     // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 

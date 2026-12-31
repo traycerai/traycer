@@ -81,8 +81,7 @@ vi.mock("electron-log", () => ({
   error: vi.fn(),
 }));
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 const ACTIVATION_POLL_INTERVAL_MS = 30_000;
@@ -202,21 +201,12 @@ async function createMacActivationMonitorHarness(
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-mgmt-environment-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../cli/traycer-cli");

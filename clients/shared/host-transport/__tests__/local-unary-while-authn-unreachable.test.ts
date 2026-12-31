@@ -71,6 +71,12 @@ import {
   resetNegotiatedManifests,
 } from "../negotiated-manifest-registry";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const echoV10 = defineRpcContract({
   method: "host.echo",
   schemaVersion: { major: 1, minor: 0 } as const,

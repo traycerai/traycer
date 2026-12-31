@@ -1,3 +1,8 @@
+import {
+  TabBodySelectedContext,
+  useTabBodySelected,
+} from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { ReadAheadContext } from "@/components/html-artifact/use-awaited-read";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { CanvasErrorPill } from "./canvas-error-pill";
 import {
@@ -350,6 +355,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
 }: NodeProps<CanvasFlowNode>) {
   const actions = useCanvasNodeActions();
   const onResizeEnd = useResizeEnd(id, actions.resize);
+  const admitted = useTabBodySelected() && data.readMode !== "paused";
   const { sourceForBoard } = actions;
   const [error, setError] = useState<CanvasPageError | null>(null);
   const board = data.board;
@@ -414,16 +420,20 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
               interactive && "canvas-nopan canvas-nowheel",
             )}
           >
-            <CanvasBoardFrame
-              path={data.path}
-              title={title}
-              source={source}
-              events={actions.frameEvents}
-              fullscreen={fullscreen}
-              navigation={actions.navigation[data.path] ?? null}
-              mode={interactive ? "play" : "edit"}
-              onError={setError}
-            />
+            <TabBodySelectedContext value={admitted}>
+              <ReadAheadContext value={data.readMode === "preload"}>
+                <CanvasBoardFrame
+                  path={data.path}
+                  title={title}
+                  source={source}
+                  events={actions.frameEvents}
+                  fullscreen={fullscreen}
+                  navigation={actions.navigation[data.path] ?? null}
+                  mode={interactive ? "play" : "edit"}
+                  onError={setError}
+                />
+              </ReadAheadContext>
+            </TabBodySelectedContext>
           </div>
         )}
         <CanvasBoardOverlay

@@ -81,7 +81,6 @@ import {
 } from "@/components/chat/chat-timeline";
 import {
   CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
-  CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
@@ -1940,9 +1939,7 @@ type ChatKeyboardScrollAction =
   | "top"
   | "bottom";
 
-/** Space's step, as a share of the viewport: the browser's own (Chromium
- *  steps a page by 87.5% of it, measured here at 400, 700 and 1000 px tall),
- *  so the last lines of one screen stay on the next. */
+/** Leave one eighth of the current screen in view for context. */
 const CHAT_SPACE_SCROLL_PAGE_FRACTION = 0.875;
 
 /** What Space acts on rather than scrolls past: a control it presses or
@@ -2135,10 +2132,7 @@ function homeEndBoundaryScrollAction(
   return event.key === "Home" ? "top" : "bottom";
 }
 
-/** Space and Shift+Space page the transcript as the browser would, except on
- *  anything Space presses, toggles or types into. Taken here rather than left
- *  to the browser so the transcript knows the reader moved it before it
- *  moves. */
+/** Page the transcript unless Space presses, toggles or types into the target. */
 function spaceScrollAction(
   event: globalThis.KeyboardEvent,
 ): ChatKeyboardScrollAction | null {
@@ -2194,12 +2188,6 @@ function chatKeyboardScrollDelta(
     : CHAT_ARROW_SCROLL_STEP_PX;
 }
 
-/** Space moves the view as the browser's own Space does, smoothly; every
- *  other key steps it at once. */
-function isSmoothKeyboardScroll(action: ChatKeyboardScrollAction): boolean {
-  return action === "space-up" || action === "space-down";
-}
-
 function applyChatKeyboardScroll(
   scroller: HTMLElement,
   action: ChatKeyboardScrollAction,
@@ -2211,13 +2199,6 @@ function applyChatKeyboardScroll(
   }
   if (action === "bottom") {
     scroller.scrollTop = maxScrollTop;
-    return;
-  }
-  if (isSmoothKeyboardScroll(action)) {
-    scroller.scrollBy({
-      top: chatKeyboardScrollDelta(scroller, action),
-      behavior: "smooth",
-    });
     return;
   }
   scroller.scrollTop = Math.min(
@@ -6285,8 +6266,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // movement. A step that moves the view decides follow at its native
         // `scroll` event, via the latch's geometry observer.
         const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
-        const keyEndScrollTop =
-          towardEnd && scrollAction !== "space-down" ? endScrollTop : undefined;
+        const keyEndScrollTop = towardEnd ? endScrollTop : undefined;
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
           stepPx:
@@ -6299,17 +6279,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         });
         const scrollTopBefore = scroller.scrollTop;
         applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
-        const atIntendedEdge = towardEnd
-          ? scrollTopBefore >=
-            endScrollTop - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
-          : scrollTopBefore <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
-        const movedNothing = isSmoothKeyboardScroll(scrollAction)
-          ? atIntendedEdge
-          : scroller.scrollTop === scrollTopBefore;
         // A step that moved nothing sends no scroll event. At the end, as a
         // wheel down there, it is the reader asking for the end; at an edge
         // of the slice it is the reader asking for the rows beyond it.
-        if (movedNothing) {
+        if (scroller.scrollTop === scrollTopBefore) {
           if (towardEnd && resolvedRowSliceRef.current.touchesTail)
             followLatchRef.current?.noteReaderKeyAtEnd(keyEndScrollTop);
           checkRowSlice(true);

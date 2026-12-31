@@ -38,7 +38,8 @@ vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   return spiedArtifactServing(await importOriginal());
 });
 
-// Every text the app parses, in the order it parses them.
+// Count the comment index's parses. Serving the board also parses its
+// document to stamp positions, independently of the comment index.
 const parser = vi.hoisted(() => ({ texts: new Array<string>() }));
 vi.mock(
   "../../../../../../packages/html-source/src/source-tree",
@@ -50,7 +51,7 @@ vi.mock(
     return {
       ...real,
       readHtml: (text: string, keptAttribute: string) => {
-        parser.texts.push(text);
+        if (keptAttribute === "data-tid") parser.texts.push(text);
         return real.readHtml(text, keptAttribute);
       },
       // Its own call of `readHtml` stays inside the module.
