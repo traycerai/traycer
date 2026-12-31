@@ -1589,7 +1589,7 @@ function ChatComposerImpl(
     });
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
-  const restoreContent = useCallback((content: JsonContent) => {
+  const replaceContent = useCallback((content: JsonContent) => {
     editorRef.current?.setContent(content, null);
   }, []);
 
@@ -1820,7 +1820,7 @@ function ChatComposerImpl(
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
-                      onRestoreContent={restoreContent}
+                      onReplaceContent={replaceContent}
                     />
                   }
                   editor={

@@ -2971,7 +2971,9 @@ function DraftEditor(props: {
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
-            restore={(content) => editorRef.current?.setContent(content, null)}
+            replaceContent={(content) =>
+              editorRef.current?.setContent(content, null)
+            }
             saveFailed={saveFailed}
           />
         }
@@ -3276,14 +3278,14 @@ function DraftAttachments({
   captures,
   content,
   remove,
-  restore,
+  replaceContent,
   saveFailed,
 }: {
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
   remove: (id: string) => void;
-  restore: (content: JsonContent) => void;
+  replaceContent: (content: JsonContent) => void;
   saveFailed: () => void;
 }) {
   const fetcher = useMemo<ScopedImageBytesFetcher>(
@@ -3328,7 +3330,7 @@ function DraftAttachments({
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
-      onRestoreContent={restore}
+      onReplaceContent={replaceContent}
       comments={{
         records: captures,
         remove: removeCaptures,

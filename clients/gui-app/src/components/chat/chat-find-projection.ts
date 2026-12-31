@@ -88,6 +88,10 @@ import {
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
 import { attachedCommentText } from "@/lib/composer/attached-comments";
+import {
+  sentPrQuotes,
+  type AttachedPrQuote,
+} from "@/lib/composer/attached-pr-quotes";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
@@ -389,6 +393,11 @@ export function chatFindOmittedFilesUnitId(messageId: string): string {
 /** The notes a person made on a page or canvas, above their message. */
 export function chatFindAnnotationsUnitId(messageId: string): string {
   return `message:${messageId}:annotations`;
+}
+
+/** The quotes from pull requests a person attached, above their message. */
+export function chatFindPrQuotesUnitId(messageId: string): string {
+  return `message:${messageId}:pr-quotes`;
 }
 
 /** The next steps a bot's message to the person offers, under it. */
@@ -1148,6 +1157,9 @@ function personMessageSearchUnits(
       ),
     ];
   }
+  const { quotes, text } = sentPrQuotes(
+    replyQuote?.rest ?? message.structuredContent,
+  );
   return compactUnits([
     sender,
     chatFindUnit({
@@ -1161,6 +1173,17 @@ function personMessageSearchUnits(
         ),
       ],
     }),
+    chatFindUnit({
+      unitId: chatFindPrQuotesUnitId(message.id),
+      text: quotes.map(prQuoteText).join("\n"),
+      // Several quotes fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindPrQuotesUnitId(message.id),
+        ),
+      ],
+    }),
     replyQuote === null
       ? null
       : chatFindUnit({
@@ -1171,11 +1194,7 @@ function personMessageSearchUnits(
         }),
     chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
-      text: personMessageText(
-        message,
-        replyQuote?.rest ?? message.structuredContent,
-        rendering,
-      ),
+      text: personMessageText(message, text, rendering),
       // A long message is folded past its first lines.
       owningChain: [
         deriveInterviewCollapsibleKey(
@@ -1220,6 +1239,13 @@ function annotationText(record: BrowserAnnotationRecord): string {
   const { text, detail } = attachedCommentText(record);
   return [text, detail]
     .filter((line) => line !== null)
+    .map(searchableLine)
+    .join("\n");
+}
+
+/** A quote's card, line by line as it draws them. */
+function prQuoteText({ slug, text, origin }: AttachedPrQuote): string {
+  return [text, [slug, origin].filter((part) => part !== null).join(" · ")]
     .map(searchableLine)
     .join("\n");
 }

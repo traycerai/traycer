@@ -25,7 +25,7 @@ describe("AttachmentStrip", () => {
       <AttachmentStrip
         content={duplicateImageContent()}
         onRemoveImage={() => undefined}
-        onRestoreContent={() => undefined}
+        onReplaceContent={() => undefined}
         comments={null}
         fetcher={{
           scopeKey: "test-scope",
@@ -58,7 +58,7 @@ describe("AttachmentStrip", () => {
         <AttachmentStrip
           content={duplicateImageContent()}
           onRemoveImage={() => undefined}
-          onRestoreContent={() => undefined}
+          onReplaceContent={() => undefined}
           comments={null}
           fetcher={{
             scopeKey: "test-scope",
@@ -193,7 +193,7 @@ function Box(props: {
         onRemoveImage={(id) =>
           setNodes((current) => current.filter((node) => node.attrs?.id !== id))
         }
-        onRestoreContent={(before) =>
+        onReplaceContent={(before) =>
           setNodes(before.content?.[0].content ?? [])
         }
         fetcher={FETCHER}

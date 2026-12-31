@@ -3873,7 +3873,7 @@ function ComputerLandingComposer(
     [mutationsDisabled],
   );
 
-  const restoreContent = useCallback((content: JsonContent) => {
+  const replaceContent = useCallback((content: JsonContent) => {
     editorRef.current?.setContent(content, null);
   }, []);
 
@@ -3998,7 +3998,7 @@ function ComputerLandingComposer(
               <LandingComposerAttachmentStrip
                 content={runtimeState.content}
                 onRemoveImage={handleRemoveImage}
-                onRestoreContent={restoreContent}
+                onReplaceContent={replaceContent}
                 hostId={resolvedHostId}
               />
             }
@@ -4196,7 +4196,7 @@ function landingDraftSetupFields(
 export function LandingComposerAttachmentStrip(props: {
   readonly content: JsonContent;
   readonly onRemoveImage: (id: string) => void;
-  readonly onRestoreContent: (content: JsonContent) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
   readonly hostId: string | null;
 }): ReactNode {
   const { visible } = useTabSurfaceActivity();
@@ -4220,7 +4220,7 @@ export function LandingComposerAttachmentStrip(props: {
     <AttachmentStrip
       content={props.content}
       onRemoveImage={props.onRemoveImage}
-      onRestoreContent={props.onRestoreContent}
+      onReplaceContent={props.onReplaceContent}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
       comments={null}

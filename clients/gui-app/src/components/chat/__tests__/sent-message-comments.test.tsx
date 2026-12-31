@@ -80,6 +80,7 @@ function renderSent(annotations: ReadonlyArray<BrowserAnnotationRecord>) {
           attachments={[]}
           browserAnnotations={annotations}
           annotationsFindUnitId="annotations"
+          prQuotes={null}
         />
       </TooltipProvider>
     </QueryClientProvider>,

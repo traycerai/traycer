@@ -9,6 +9,7 @@ import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+import { attachedPrQuoteNodes } from "./attached-pr-quote-extension";
 
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
@@ -49,7 +50,9 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         if (handleOpeningCodeFence(editor)) return true;
         return insertSoftNewline(editor);
       },
-      Backspace: ({ editor }) => handleQuoteBackspaceUnwrap(editor),
+      Backspace: ({ editor }) =>
+        startsUnderAttachedPrQuote(editor) ||
+        handleQuoteBackspaceUnwrap(editor),
       Enter: ({ editor }) => {
         // A line is only ever a line in a box that takes text only: no fence,
         // list or quote is made of it.
@@ -378,6 +381,18 @@ function handleQuoteBackspaceUnwrap(editor: Editor): boolean {
   }
 
   return editor.commands.unsetBlockquote();
+}
+
+// An attached quote is hidden from the text, so nothing may be joined into it.
+function startsUnderAttachedPrQuote(editor: Editor): boolean {
+  const { $from, empty } = editor.state.selection;
+  if (!empty || $from.depth !== 1 || $from.parentOffset !== 0) return false;
+  // An empty code block becomes a paragraph.
+  if ($from.parent.type.spec.code && $from.parent.content.size === 0) {
+    return false;
+  }
+  const count = attachedPrQuoteNodes(editor.state.doc).length;
+  return count > 0 && $from.index(0) === count;
 }
 
 function handleListEnter(editor: Editor): boolean {

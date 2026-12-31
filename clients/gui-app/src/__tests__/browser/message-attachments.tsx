@@ -5,6 +5,7 @@ import type {
   Message,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { ChatComposerAttachmentsStrip } from "@/components/chat/composer/chat-composer-attachments-strip";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -29,9 +30,11 @@ import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
  * `?where=box` is the message box with its real editor, draft store and
  * attachments; `?where=sent` the same attachments in a sent message, drawn by
  * the real transcript (`&chat=bot` for a bot's conversation). `?images=9`,
- * `?comments=12`, `?pages=3` and `?canvas=1` choose what is attached, and
- * `?theme=light` the theme. The pictures are painted here and read back from
- * the app's own image store.
+ * `?comments=12`, `?pages=3`, `?canvas=1` and `?prquotes=3` (`&prs=2` for two
+ * pull requests, `&long=1` for a long one) choose what is attached,
+ * `?written=1` writes quotes between lines of text, and `?theme=light` the
+ * theme. The pictures are painted here and read back from the app's own image
+ * store.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const count = (name: string): number => Number(PARAMS.get(name) ?? "0");
@@ -158,10 +161,46 @@ const records: ReadonlyArray<BrowserAnnotationRecord> = commentHashes.map(
   },
 );
 
+const PR_QUOTES = [
+  "inline comment maria\nsrc/field.tsx:42\n\nThis runs on every frame. Can we memoize it?",
+  "inline comment maria\nsrc/petal.tsx:9\n\nName this after what it draws.",
+  "inline comment maria\nsrc/petal.tsx:31\n\nDead code since the last change.",
+  "check build · Failure\nhttps://ci.example/garden/482",
+  "file src/petal.tsx · +12 -4",
+];
+const LONG_QUOTE = `comment @noor\n\n${Array.from({ length: 12 }, (_, index) => `${String(index + 1)}. Petal ${String(index + 1)} should open a little after the one before it.`).join("\n")}`;
+
+function paragraph(words: string): JsonContent {
+  return { type: "paragraph", content: [{ type: "text", text: words }] };
+}
+function quoteOf(words: string): JsonContent {
+  return buildQuoteBlockquote({ text: words, fenceLanguage: null });
+}
+const prQuotes = Array.from({ length: count("prquotes") }, (_, index) => {
+  const slug = `acme/garden#${String(482 + (index % Math.max(1, count("prs"))))}`;
+  const said =
+    PARAMS.get("long") === "1"
+      ? LONG_QUOTE
+      : PR_QUOTES[index % PR_QUOTES.length];
+  return quoteOf(`PR ${slug}\n${said}`);
+});
+const written =
+  PARAMS.get("written") === "1"
+    ? [
+        paragraph("Three things before you go on."),
+        quoteOf("I moved the sun behind the hill."),
+        paragraph("Good, but lower it a little."),
+        quoteOf("The petals now load with the field."),
+        quoteOf("The build is green."),
+      ]
+    : [];
+
 const text = PARAMS.get("text") ?? "Fix these, please";
 const content: JsonContent = {
   type: "doc",
   content: [
+    ...prQuotes,
+    ...written,
     {
       type: "paragraph",
       content: [
@@ -208,7 +247,7 @@ function Box(): ReactNode {
               onRemoveImage={(id) =>
                 editorRef.current?.removeImageAttachmentById(id)
               }
-              onRestoreContent={(before) =>
+              onReplaceContent={(before) =>
                 editorRef.current?.setContent(before, null)
               }
             />

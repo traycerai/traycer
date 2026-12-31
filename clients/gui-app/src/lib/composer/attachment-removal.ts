@@ -1,4 +1,5 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { withoutPrQuotes } from "@/lib/composer/attached-pr-quotes";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 
 /** What a message box held just before attachments were taken off it. */
@@ -7,6 +8,8 @@ export interface AttachmentRemoval {
   readonly recordIds: ReadonlyArray<string>;
   readonly removedImageIds: ReadonlySet<string>;
   readonly removedRecordIds: ReadonlySet<string>;
+  /** The removed quotes, by their place among the attached ones. */
+  readonly removedQuotes: ReadonlySet<number>;
 }
 
 /**
@@ -29,7 +32,9 @@ export function attachmentRemovalStands(
       removal.recordIds.filter((id) => !removal.removedRecordIds.has(id)),
       recordIds,
     ) &&
-    contentBesideImages(removal.content) === contentBesideImages(content)
+    contentBesideImages(
+      withoutPrQuotes(removal.content, removal.removedQuotes),
+    ) === contentBesideImages(content)
   );
 }
 

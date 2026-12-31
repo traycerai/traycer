@@ -9,8 +9,8 @@ import type {
   PrSourceStatus,
 } from "@traycer/protocol/host/pr-schemas";
 import {
-  appendBlocksToNewConversationDraft,
-  appendQuoteToDraft,
+  attachPrQuoteToChatDraft,
+  attachPrQuoteToNewConversationDraft,
 } from "@/components/chat/quote/append-quote-to-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -305,15 +305,15 @@ function PrDetailLoaded(props: {
    */
   const sendQueueItem = (item: PrAttentionItem, chatId: string): void => {
     recipients.storeTarget(chatId);
-    appendQuoteToDraft({ epicId: props.epicId, chatId }, queueItemQuote(item));
+    attachPrQuoteToChatDraft(
+      { epicId: props.epicId, chatId },
+      queueItemQuote(item),
+    );
     revealChat(chatId);
   };
 
   const sendQueueItemToNewBot = (item: PrAttentionItem): void => {
-    appendBlocksToNewConversationDraft(props.epicId, [
-      queueItemQuote(item),
-      { type: "paragraph" },
-    ]);
+    attachPrQuoteToNewConversationDraft(props.epicId, queueItemQuote(item));
     openNewConversationModal({
       epicId: props.epicId,
       tabId: props.viewTabId,
@@ -332,7 +332,7 @@ function PrDetailLoaded(props: {
     return {
       recipientTitle: target.title,
       quote: (fact) =>
-        appendQuoteToDraft(
+        attachPrQuoteToChatDraft(
           { epicId: props.epicId, chatId: target.chatId },
           buildQuote(fact),
         ),

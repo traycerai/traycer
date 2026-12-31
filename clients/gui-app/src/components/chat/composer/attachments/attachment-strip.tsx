@@ -16,6 +16,10 @@ import {
   AttachmentReader,
   type AttachmentReaderState,
 } from "@/components/chat/attachments/attachment-reader";
+import {
+  PrQuoteCard,
+  PrQuoteGroupCard,
+} from "@/components/chat/attachments/pr-quote-card";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import type { AttachedCommentTask } from "@/components/chat/composer/open-attached-comment-button";
@@ -23,6 +27,12 @@ import { Dialog } from "@/components/ui/dialog";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
+import {
+  attachedPrQuoteGroups,
+  splitAttachedPrQuotes,
+  withoutPrQuotes,
+  type AttachedPrQuote,
+} from "@/lib/composer/attached-pr-quotes";
 import {
   attachmentRemovalStands,
   contentBeforeRemoval,
@@ -58,8 +68,8 @@ export interface ComposerComments {
 export interface AttachmentStripProps {
   content: JsonContent;
   onRemoveImage: (id: string) => void;
-  /** Puts back the document an undone removal started from. */
-  readonly onRestoreContent: (content: JsonContent) => void;
+  /** Puts in the document as a removal or its undo leaves it. */
+  readonly onReplaceContent: (content: JsonContent) => void;
   /**
    * Byte source for hash-only chips (epic doc for chat, IndexedDB for landing),
    * bundled with the subject its bytes are authorized against - the blob cache
@@ -79,15 +89,29 @@ interface Removal extends AttachmentRemoval {
 
 const NO_RECORDS: ReadonlyArray<BrowserAnnotationRecord> = [];
 
+/** What a press in the list takes off. */
+interface Chosen {
+  readonly images: ReadonlyArray<ComposerImageAtom>;
+  readonly taken: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly removedQuotes: ReadonlySet<number>;
+}
+
+const NOTHING_CHOSEN: Chosen = {
+  images: [],
+  taken: NO_RECORDS,
+  removedQuotes: new Set(),
+};
+
 /**
- * What is attached to the message being written, above its text: images, then
- * comments. Several comments share one card, which opens the list where each
- * can be taken off.
+ * What is attached to the message being written, above its text: images,
+ * comments, then quotes from pull requests. Several comments, or several
+ * quotes, share one card, which opens the list where each can be taken off.
  */
 export function AttachmentStrip(props: AttachmentStripProps) {
   const { content, comments, fetcher, sessionObjectUrl } = props;
   const records = comments?.records ?? NO_RECORDS;
   const atoms = useMemo(() => collectImageAtoms(content), [content]);
+  const { quotes } = useMemo(() => splitAttachedPrQuotes(content), [content]);
   const labels = useMemo(
     () => buildImageAttachmentDisplayLabels(atoms),
     [atoms],
@@ -110,16 +134,20 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       content,
       records.map((record) => record.annotationId),
     );
-  if (atoms.length === 0 && records.length === 0 && !(listOpen && undoable)) {
+  const attached = atoms.length + records.length + quotes.length;
+  if (attached === 0 && !(listOpen && undoable)) {
     // A sent or cleared box closes its list: the next attachment starts anew.
     if (listOpen) setListOpen(false);
     return null;
   }
 
-  function removeFromList(
-    images: ReadonlyArray<ComposerImageAtom>,
-    taken: ReadonlyArray<BrowserAnnotationRecord>,
-  ): void {
+  function removeQuotes(indexes: ReadonlySet<number>): void {
+    if (indexes.size === 0) return;
+    props.onReplaceContent(withoutPrQuotes(content, indexes));
+  }
+
+  function removeFromList(chosen: Partial<Chosen>): void {
+    const { images, taken, removedQuotes } = { ...NOTHING_CHOSEN, ...chosen };
     const removedRecordIds = new Set(
       taken.map((record) => record.annotationId),
     );
@@ -129,6 +157,8 @@ export function AttachmentStrip(props: AttachmentStripProps) {
         ...taken.map((record) => record.imageHash),
       ].filter((hash) => hash !== null),
     );
+    // First, as it puts in the document this render holds, images included.
+    removeQuotes(removedQuotes);
     for (const atom of images) props.onRemoveImage(atom.id);
     const restoreRecords =
       comments === null || taken.length === 0
@@ -139,14 +169,15 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       recordIds: records.map((record) => record.annotationId),
       removedImageIds: new Set(images.map((atom) => atom.id)),
       removedRecordIds,
+      removedQuotes,
       restoreRecords,
       releaseBytes,
     });
   }
 
   function undoRemoval(undone: Removal): void {
-    if (undone.removedImageIds.size > 0) {
-      props.onRestoreContent(contentBeforeRemoval(undone, content));
+    if (undone.removedImageIds.size + undone.removedQuotes.size > 0) {
+      props.onReplaceContent(contentBeforeRemoval(undone, content));
     }
     undone.restoreRecords();
     setRemoval(null);
@@ -187,8 +218,18 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       >
         {listOpen ? (
           <AttachmentList
-            title={attachmentsTitle(atoms.length, records.length)}
-            onRemoveAll={() => removeFromList(atoms, records)}
+            title={attachmentsTitle({
+              images: atoms.length,
+              comments: records.length,
+              quotes: quotes.length,
+            })}
+            onRemoveAll={() =>
+              removeFromList({
+                images: atoms,
+                taken: records,
+                removedQuotes: new Set(quotes.keys()),
+              })
+            }
             onDone={() => {
               setRemoval(null);
               setListOpen(false);
@@ -198,10 +239,11 @@ export function AttachmentStrip(props: AttachmentStripProps) {
               removal === null || !undoable
                 ? null
                 : {
-                    label: `Removed ${attachmentsTitle(
-                      removal.removedImageIds.size,
-                      removal.removedRecordIds.size,
-                    )}`,
+                    label: `Removed ${attachmentsTitle({
+                      images: removal.removedImageIds.size,
+                      comments: removal.removedRecordIds.size,
+                      quotes: removal.removedQuotes.size,
+                    })}`,
                     onUndo: () => undoRemoval(removal),
                   }
             }
@@ -209,13 +251,18 @@ export function AttachmentStrip(props: AttachmentStripProps) {
               atoms.length === 0
                 ? null
                 : atoms.map((atom) =>
-                    imageTile(atom, () => removeFromList([atom], [])),
+                    imageTile(atom, () => removeFromList({ images: [atom] })),
                   )
             }
-            places={listedPlaces(comments, {
-              onRemove: (record) => removeFromList([], [record]),
-              onOpenPicture: openViewer,
-            })}
+            places={[
+              ...listedPlaces(comments, {
+                onRemove: (record) => removeFromList({ taken: [record] }),
+                onOpenPicture: openViewer,
+              }),
+              ...listedQuotes(quotes, (index) =>
+                removeFromList({ removedQuotes: new Set([index]) }),
+              ),
+            ]}
           />
         ) : (
           <>
@@ -239,6 +286,11 @@ export function AttachmentStrip(props: AttachmentStripProps) {
                   onOpenPicture={openViewer}
                 />
               )}
+              <ShelfQuotes
+                quotes={quotes}
+                onRemoveOnly={() => removeQuotes(new Set([0]))}
+                onOpenList={() => setListOpen(true)}
+              />
             </div>
           </>
         )}
@@ -292,6 +344,42 @@ function listedPlaces(
   }));
 }
 
+function listedQuotes(
+  quotes: ReadonlyArray<AttachedPrQuote>,
+  onRemove: (index: number) => void,
+): ComponentProps<typeof AttachmentList>["places"] {
+  return attachedPrQuoteGroups(quotes).map((group) => ({
+    key: `pull-request:${group.slug}`,
+    name: group.slug,
+    rows: group.quotes.map(({ index, quote }) => (
+      <PrQuoteCard
+        key={index}
+        quote={quote}
+        layout="row"
+        onRemove={() => onRemove(index)}
+      />
+    )),
+  }));
+}
+
+function ShelfQuotes(props: {
+  readonly quotes: ReadonlyArray<AttachedPrQuote>;
+  readonly onRemoveOnly: () => void;
+  readonly onOpenList: () => void;
+}): ReactNode {
+  const { quotes } = props;
+  if (quotes.length === 0) return null;
+  return quotes.length === 1 ? (
+    <PrQuoteCard
+      quote={quotes[0]}
+      layout="card"
+      onRemove={props.onRemoveOnly}
+    />
+  ) : (
+    <PrQuoteGroupCard quotes={quotes} action="Edit" onOpen={props.onOpenList} />
+  );
+}
+
 function ShelfComments(props: {
   readonly comments: ComposerComments;
   readonly onOpenList: () => void;
@@ -335,14 +423,22 @@ function focusDraft(shelf: RefObject<HTMLElement | null>): void {
     ?.focus();
 }
 
-function attachmentsTitle(images: number, comments: number): string {
+function attachmentsTitle(counts: {
+  readonly images: number;
+  readonly comments: number;
+  readonly quotes: number;
+}): string {
   const parts = [
-    images === 0 ? null : `${images} ${images === 1 ? "image" : "images"}`,
-    comments === 0
-      ? null
-      : `${comments} ${comments === 1 ? "comment" : "comments"}`,
+    counted(counts.images, "image"),
+    counted(counts.comments, "comment"),
+    counted(counts.quotes, "quote"),
   ].filter((part) => part !== null);
   return parts.length === 0 ? "No attachments" : parts.join(", ");
+}
+
+function counted(count: number, noun: string): string | null {
+  if (count === 0) return null;
+  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** Shared stable no-op for surfaces with no same-session object-URL cache. */

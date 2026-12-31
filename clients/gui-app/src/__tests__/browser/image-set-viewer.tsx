@@ -89,7 +89,7 @@ export function Fixture(): ReactElement {
           <AttachmentStrip
             content={content}
             onRemoveImage={() => undefined}
-            onRestoreContent={() => undefined}
+            onReplaceContent={() => undefined}
             comments={null}
             fetcher={fetcher}
             sessionObjectUrl={() => null}

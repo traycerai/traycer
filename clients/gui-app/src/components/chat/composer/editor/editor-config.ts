@@ -16,6 +16,7 @@ import {
   ChatSlashCommandNode,
   createSlashSuggestionExtension,
 } from "./extensions/slash-command-extension";
+import { AttachedPrQuoteExtension } from "./extensions/attached-pr-quote-extension";
 import { AttachmentGroupNode } from "./extensions/attachment-group-extension";
 import { ComposerSourcedQuote } from "./extensions/sourced-quote-extension";
 import { ImageAttachmentNode } from "./extensions/image-attachment-extension";
@@ -99,6 +100,7 @@ export function buildComposerExtensions(
     }),
     ComposerBlockquote,
     ComposerSourcedQuote,
+    AttachedPrQuoteExtension,
     ComposerRuleAsText,
     // Start each composer without other renderers' tokenizers.
     Markdown.configure({ marked: createIsolatedMarked() }),

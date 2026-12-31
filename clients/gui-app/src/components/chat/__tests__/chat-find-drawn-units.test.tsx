@@ -17,6 +17,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import {
   buildChatFindRows,
   chatFindAnnotationsUnitId,
+  chatFindPrQuotesUnitId,
   chatFindMessageContentUnitId,
   chatFindMessageSenderUnitId,
   chatFindNextStepsUnitId,
@@ -929,6 +930,36 @@ describe("the words around a message, counted and drawn", () => {
       unitId,
       "Make the hero pop\nTighten the spacing\nPay now",
     );
+  });
+
+  it("agree on the quotes attached from a pull request, apart from the text", () => {
+    const message = userMessage({
+      structuredContent: {
+        type: "doc",
+        content: [
+          ...["Lower the sun", "Name the petal"].map((said) => ({
+            type: "blockquote",
+            content: ["PR acme/garden#482", "comment noor", "", said].map(
+              (text) => ({
+                type: "paragraph",
+                content: text.length === 0 ? [] : [{ type: "text", text }],
+              }),
+            ),
+          })),
+          { type: "paragraph", content: [{ type: "text", text: "Do these" }] },
+        ],
+      },
+    });
+    const forceOpen = drawUserWithFind(message);
+
+    act(() => forceOpen(matchedUnits(message, "petal")[0].owningChain));
+
+    expectUnit(
+      message,
+      chatFindPrQuotesUnitId(message.id),
+      "Lower the sun\nacme/garden#482 · comment noor\nName the petal\nacme/garden#482 · comment noor",
+    );
+    expectUnit(message, chatFindMessageContentUnitId(message.id), "Do these");
   });
 
   it("counts and lights neither an absent comment nor what was marked", () => {

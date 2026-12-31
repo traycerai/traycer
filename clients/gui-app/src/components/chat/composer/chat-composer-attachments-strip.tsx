@@ -34,7 +34,7 @@ interface ChatComposerAttachmentsStripProps {
   readonly queueEditNote: string | null;
   readonly onRemoveImage: (id: string) => void;
   /** See `AttachmentStrip`. */
-  readonly onRestoreContent: (content: JsonContent) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
 }
 
 export function ChatComposerAttachmentsStrip(
@@ -79,7 +79,7 @@ export function ChatComposerAttachmentsStrip(
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
         sessionObjectUrl={NO_SESSION_OBJECT_URL}
-        onRestoreContent={props.onRestoreContent}
+        onReplaceContent={props.onReplaceContent}
         comments={
           draftAddress === null
             ? null

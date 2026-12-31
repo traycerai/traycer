@@ -177,3 +177,96 @@ test("a sent group opens every comment beside its picture", async ({
     );
   }
 });
+
+function quotes(page: Page) {
+  return page.getByTestId("pr-quote-card");
+}
+
+for (const where of ["box", "sent"] as const) {
+  test(`pull request quotes stand on a card, other quotes in the text: ${where}`, async ({
+    page,
+  }) => {
+    const open = where === "box" ? openBox : openSent;
+    await open(page, "prquotes=1&written=1");
+    await expect(quotes(page)).toContainText("Can we memoize it?");
+    await expect(quotes(page)).toContainText("src/field.tsx:42");
+
+    const text =
+      where === "box"
+        ? page.locator("[data-composer-editor]")
+        : page.locator("[data-chat-find-unit$=':content']");
+    const inText = text.locator("blockquote:visible");
+    await expect(inText).toHaveText([
+      "I moved the sun behind the hill.",
+      "The petals now load with the field.",
+      "The build is green.",
+    ]);
+    const card = await boxOf(quotes(page));
+    expect(card.y + card.height).toBeLessThanOrEqual((await boxOf(text)).y);
+  });
+}
+
+test("deleting past the start of the text keeps an attached quote", async ({
+  page,
+}) => {
+  await openBox(page, "prquotes=1&text=ab");
+  const editor = page.locator("[data-composer-editor]");
+  await editor.click();
+  await page.keyboard.press("End");
+  for (let press = 0; press < 4; press += 1) {
+    await page.keyboard.press("Backspace");
+  }
+  await expect(quotes(page)).toHaveCount(1);
+  await expect(editor.locator("p.is-empty")).toBeVisible();
+  expect(
+    await editor
+      .locator("p.is-empty")
+      .evaluate((line) => getComputedStyle(line, "::before").content),
+  ).toBe('"Ask anything"');
+
+  await page.keyboard.type("ok");
+  await expect(editor.locator("p:visible")).toHaveText(["ok"]);
+
+  await quotes(page).getByRole("button", { name: "Remove quote" }).click();
+  await expect(quotes(page)).toHaveCount(0);
+  await expect(editor.locator("p:visible")).toHaveText(["ok"]);
+});
+
+test("every kind of attachment is removed at once and brought back", async ({
+  page,
+}) => {
+  await openBox(page, "images=2&comments=3&pages=1&prquotes=3");
+  await page.getByTestId("quote-group-card").click();
+  await expect(quotes(page)).toHaveCount(3);
+  await quotes(page)
+    .nth(1)
+    .getByRole("button", { name: "Remove quote" })
+    .click();
+  await expect(quotes(page)).toHaveCount(2);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(quotes(page)).toHaveCount(3);
+  await expect(quotes(page).nth(1)).toContainText("Name this");
+
+  await page.getByRole("button", { name: "Remove all" }).click();
+  await expect(page.getByText("No attachments")).toBeVisible();
+  await expect(page.locator("[data-composer-editor]")).toHaveText(
+    "Fix these, please",
+  );
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(
+    page.getByText("2 images, 3 comments, 3 quotes", { exact: true }),
+  ).toBeVisible();
+});
+
+test("a long quote opens in place, and several open from their card once sent", async ({
+  page,
+}) => {
+  await openSent(page, "prquotes=3&long=1");
+  await page.getByTestId("quote-group-card").click();
+  await expect(quotes(page)).toHaveCount(3);
+  const first = quotes(page).first();
+  const folded = await boxOf(first);
+  await first.getByRole("button", { name: "Show more" }).click();
+  expect((await boxOf(first)).height).toBeGreaterThan(folded.height * 2);
+});

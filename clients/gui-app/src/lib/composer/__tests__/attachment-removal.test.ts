@@ -12,6 +12,7 @@ describe("undoing a removal", () => {
       recordIds: [],
       removedImageIds: new Set(["taken"]),
       removedRecordIds: new Set<string>(),
+      removedQuotes: new Set<number>(),
     };
     const now = documentOf(stored("kept"));
 

@@ -18,6 +18,10 @@ import {
 } from "@/components/chat/attachments/attachment-reader";
 import { useImageTilesInRow } from "@/components/chat/attachments/use-image-tiles-in-row";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
+import {
+  PrQuoteCard,
+  PrQuoteGroupCard,
+} from "@/components/chat/attachments/pr-quote-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -32,6 +36,7 @@ import {
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
+import type { AttachedPrQuote } from "@/lib/composer/attached-pr-quotes";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
 import {
   useCardFind,
@@ -54,13 +59,20 @@ interface UserMessageAttachmentGalleryProps {
     | undefined;
   /** The comments' find unit; `null` where the message shows no comments. */
   readonly annotationsFindUnitId: string | null;
+  /** The message's quotes from pull requests; `null` where it shows none. */
+  readonly prQuotes: SentPrQuotes | null;
+}
+
+interface SentPrQuotes {
+  readonly quotes: ReadonlyArray<AttachedPrQuote>;
+  readonly findUnitId: string;
 }
 
 const NO_ANNOTATIONS: ReadonlyArray<BrowserAnnotationRecord> = [];
 
 /**
  * What a sent message carries above its text, as the message box showed it:
- * images, then comments.
+ * images, comments, then quotes from pull requests.
  */
 export function UserMessageAttachmentGallery({
   messageId,
@@ -68,6 +80,7 @@ export function UserMessageAttachmentGallery({
   attachments,
   browserAnnotations,
   annotationsFindUnitId,
+  prQuotes,
 }: UserMessageAttachmentGalleryProps): ReactNode {
   const previews = use(OpeningBotContext)?.previews;
   const urls = previews?.messageId === messageId ? previews?.urls : undefined;
@@ -106,7 +119,10 @@ export function UserMessageAttachmentGallery({
     annotationsFindUnitId === null
       ? NO_ANNOTATIONS
       : (browserAnnotations ?? NO_ANNOTATIONS);
-  if (images.length === 0 && annotations.length === 0) return null;
+  const shownQuotes = prQuotes?.quotes.length ? prQuotes : null;
+  if (images.length === 0 && annotations.length === 0 && shownQuotes === null) {
+    return null;
+  }
   const imageItems = images.map((image) => ({
     ...image,
     title: imageAttachmentAlt(image.attachment),
@@ -124,13 +140,19 @@ export function UserMessageAttachmentGallery({
     ),
   }));
   return annotations.length === 0 || annotationsFindUnitId === null ? (
-    <SentShelf align={align} images={imageItems} annotations={null} />
+    <SentShelf
+      align={align}
+      images={imageItems}
+      annotations={null}
+      prQuotes={shownQuotes}
+    />
   ) : (
     <SentShelfWithComments
       align={align}
       images={imageItems}
       annotations={annotations}
       findUnitId={annotationsFindUnitId}
+      prQuotes={shownQuotes}
     />
   );
 }
@@ -147,9 +169,11 @@ function SentShelfWithComments(props: {
   readonly images: ReadonlyArray<SentImageItem>;
   readonly annotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly findUnitId: string;
+  readonly prQuotes: SentPrQuotes | null;
 }): ReactNode {
   return (
     <SentShelf
+      prQuotes={props.prQuotes}
       align={props.align}
       images={props.images}
       annotations={{
@@ -174,10 +198,12 @@ function SentShelf({
   align,
   images,
   annotations,
+  prQuotes,
 }: {
   readonly align: "start" | "end";
   readonly images: ReadonlyArray<SentImageItem>;
   readonly annotations: SentAnnotations | null;
+  readonly prQuotes: SentPrQuotes | null;
 }): ReactNode {
   const [viewer, setViewer] = useState<AttachmentReaderState>({
     open: false,
@@ -226,6 +252,7 @@ function SentShelf({
           {annotations === null ? null : (
             <SentComments annotations={annotations} onOpen={openAt} />
           )}
+          {prQuotes === null ? null : <SentQuotes {...prQuotes} />}
         </div>
       </div>
       <AttachmentReader
@@ -279,14 +306,9 @@ function SentComments(props: {
     );
   }
   return (
-    <div
-      data-chat-find-unit={findUnitId}
-      className={cn(
-        "flex flex-col gap-2",
-        records.length > 1
-          ? "w-full min-w-0"
-          : "min-w-[min(100%,15rem)] flex-1",
-      )}
+    <SentCards
+      findUnitId={findUnitId}
+      onShowLess={records.length > 1 ? () => setListed(false) : null}
     >
       {records.map((record) => (
         <BrowserAnnotationCard
@@ -300,17 +322,66 @@ function SentComments(props: {
           onOpenPicture={() => props.onOpen(record.annotationId)}
         />
       ))}
-      {records.length > 1 ? (
+    </SentCards>
+  );
+}
+
+/** One quote, or a card for several that a press or a find match opens in place. */
+function SentQuotes({ quotes, findUnitId }: SentPrQuotes): ReactNode {
+  const [listed, setListed] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
+  if (quotes.length > 1 && !listed) {
+    return (
+      <PrQuoteGroupCard
+        quotes={quotes}
+        action={null}
+        onOpen={() => setListed(true)}
+      />
+    );
+  }
+  return (
+    <SentCards
+      findUnitId={findUnitId}
+      onShowLess={quotes.length > 1 ? () => setListed(false) : null}
+    >
+      {[...quotes.entries()].map(([index, quote]) => (
+        <PrQuoteCard key={index} quote={quote} layout="card" onRemove={null} />
+      ))}
+    </SentCards>
+  );
+}
+
+/** The cards of one kind in full; `onShowLess` is `null` for a single one. */
+function SentCards(props: {
+  readonly findUnitId: string;
+  readonly onShowLess: (() => void) | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { onShowLess } = props;
+  return (
+    <div
+      data-chat-find-unit={props.findUnitId}
+      className={cn(
+        "grid gap-2",
+        onShowLess === null
+          ? "min-w-[min(100%,15rem)] flex-1"
+          : "w-full min-w-0",
+      )}
+    >
+      {props.children}
+      {onShowLess === null ? null : (
         <Button
           type="button"
           variant="ghost"
           size="xs"
           data-find-skip=""
-          onClick={() => setListed(false)}
+          onClick={onShowLess}
         >
           Show less
         </Button>
-      ) : null}
+      )}
     </div>
   );
 }

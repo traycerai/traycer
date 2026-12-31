@@ -204,7 +204,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
-            onRestoreContent={() => undefined}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -214,7 +214,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
-            onRestoreContent={() => undefined}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -224,7 +224,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashB)}
             onRemoveImage={() => undefined}
-            onRestoreContent={() => undefined}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -269,7 +269,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(hash)}
         onRemoveImage={() => undefined}
-        onRestoreContent={() => undefined}
+        onReplaceContent={() => undefined}
         hostId="host-a"
       />,
     );
@@ -286,7 +286,7 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(unrecordedHash)}
         onRemoveImage={() => undefined}
-        onRestoreContent={() => undefined}
+        onReplaceContent={() => undefined}
         hostId="host-a"
       />,
     );

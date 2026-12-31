@@ -846,7 +846,7 @@ function NewConversationModalAttachmentStrip(props: {
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
-  readonly onRestoreContent: (content: JsonContent) => void;
+  readonly onReplaceContent: (content: JsonContent) => void;
 }) {
   const content = useNewConversationModalStore(
     (state) =>
@@ -871,7 +871,7 @@ function NewConversationModalAttachmentStrip(props: {
         content={content}
         onRemoveImage={props.onRemoveImage}
         fetcher={fetcher}
-        onRestoreContent={props.onRestoreContent}
+        onReplaceContent={props.onReplaceContent}
         comments={{
           records: annotations,
           remove: (ids) => {
@@ -3318,7 +3318,7 @@ function ComputerNewConversationModalBody(
   const handleRemoveImage = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
-  const restoreContent = useCallback((content: JsonContent) => {
+  const replaceContent = useCallback((content: JsonContent) => {
     editorRef.current?.setContent(content, null);
   }, []);
   return (
@@ -3376,7 +3376,7 @@ function ComputerNewConversationModalBody(
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}
-            onRestoreContent={restoreContent}
+            onReplaceContent={replaceContent}
           />
         }
         workspaceControls={workspaceControls}

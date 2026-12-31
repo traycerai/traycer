@@ -87,6 +87,7 @@ describe("UserMessageAttachmentGallery", () => {
         align="end"
         browserAnnotations={undefined}
         annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments()}
       />,
     );
@@ -139,6 +140,7 @@ describe("UserMessageAttachmentGallery", () => {
           align="end"
           browserAnnotations={undefined}
           annotationsFindUnitId={null}
+          prQuotes={null}
           attachments={threeImageAttachments()}
         />
       </>,
@@ -174,6 +176,7 @@ describe("UserMessageAttachmentGallery", () => {
         align="end"
         browserAnnotations={undefined}
         annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -197,6 +200,7 @@ describe("UserMessageAttachmentGallery", () => {
         align="end"
         browserAnnotations={undefined}
         annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={[
           {
             kind: "image",
@@ -233,6 +237,7 @@ describe("UserMessageAttachmentGallery", () => {
         align="end"
         browserAnnotations={undefined}
         annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -259,6 +264,7 @@ describe("UserMessageAttachmentGallery", () => {
         align="end"
         browserAnnotations={undefined}
         annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -291,6 +297,7 @@ describe("UserMessageAttachmentGallery", () => {
             align="end"
             browserAnnotations={undefined}
             annotationsFindUnitId={null}
+            prQuotes={null}
             attachments={threeImageAttachments().slice(0, 1)}
           />
         </OpeningBotContext.Provider>,
