@@ -71,7 +71,7 @@ describe("The custom connector form on the Connectors page", () => {
   });
 
   it("offers a free name for a Slack key while the hidden server still owns its name", async () => {
-    const slack = defaultSlackStartEntry();
+    const slack = { ...defaultSlackStartEntry(), name: "Slack!" };
     const address = slack.url ?? "";
     const fake = mountFormAuthn({ ...EMPTY, servers: [slack] });
     fake.rows.set(slack.serverId, {

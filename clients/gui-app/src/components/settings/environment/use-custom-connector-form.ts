@@ -46,9 +46,10 @@ import {
   connectorFailureLine,
   type ConnectorFailure,
 } from "@traycer/protocol/environment/connector-list";
-import type {
-  CustomConnectorCheckAnswer,
-  CustomConnectorCheckBody,
+import {
+  connectorKey,
+  type CustomConnectorCheckAnswer,
+  type CustomConnectorCheckBody,
 } from "@traycer/protocol/environment/custom-connector-requests";
 import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -576,14 +577,14 @@ export function useCustomConnectorForm(
       const before = latest.current;
       const next = addressChecked(before, url, answer);
       if (!alive() || next === before) return;
-      const suggested = next.name.toLowerCase();
+      const suggested = connectorKey(next.name).toLowerCase();
       const hiddenName =
         next.mode.kind === "add" &&
         !next.nameTyped &&
         listed.data?.some(
           (server) =>
             server.omittedFromComputers &&
-            server.name.toLowerCase() === suggested,
+            connectorKey(server.name).toLowerCase() === suggested,
         );
       commit(
         hiddenName
