@@ -96,6 +96,17 @@ describe("authenticated-user-response campaign credits and balances", () => {
       expect(parsed).toMatchObject({ creditLeft, teamCreditLeft });
     });
 
+    it("keeps a budget from an older server without a low flag", () => {
+      const { left, of, renewsAt } = member.budget;
+      const parsed = record.schema.parse({
+        ...base(),
+        teamCreditLeft: [{ ...member, budget: { left, of, renewsAt } }],
+      });
+      expect(parsed.teamCreditLeft).toEqual([
+        { ...member, budget: { ...member.budget, low: false } },
+      ]);
+    });
+
     it("drops only a malformed personal balance", () => {
       const parsed = record.schema.parse({
         ...base(),

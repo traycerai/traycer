@@ -372,14 +372,15 @@ const teamCreditLeftSchema = lazySchema(() =>
       left: z.number().nonnegative(),
       /** What the team's admin set for the seat; 0 also when nothing is set. */
       of: z.number().nonnegative(),
-      /** Whether little is left of it. */
-      low: z.boolean(),
+      /** Whether little is left of it; false when the server does not say. */
+      low: z.boolean().default(false),
       /** When it starts again; null when nothing is set. */
       renewsAt: z.iso.datetime({ offset: true }).nullable(),
     }),
     /**
      * What the team's own account has left, its claimed offers and trial
-     * included. Not in `total`. Absent when it could not all be read.
+     * included. Not in `total`. Absent when the server does not say, or could
+     * not read all of it.
      */
     account: creditLeftSchema.optional().catch(undefined),
   }),
