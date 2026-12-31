@@ -27,6 +27,8 @@ export interface JsonFileStore<T> {
 export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
   loadStrict(): Promise<T>;
   saveStrict(value: T): Promise<void>;
+  /** A rejected strict save has installed its bytes but still owes directory sync. */
+  hasPendingSync(): boolean;
   syncPendingStrict(): Promise<void>;
 }
 
@@ -142,6 +144,7 @@ export function createJsonFileStore<T>(
       await writeChain;
     },
     saveStrict: queueSave,
+    hasPendingSync: () => renamedText !== null,
     syncPendingStrict() {
       return queueWrite(async () => {
         if (renamedText === null) return;

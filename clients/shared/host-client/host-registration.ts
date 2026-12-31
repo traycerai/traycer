@@ -29,12 +29,16 @@ interface Registration {
   readonly registrationRevision: string | undefined;
 }
 
-/** The only incomplete observation retained is an explicit null after a held K. */
+/** Only an explicit null after a held K creates a durable pending observation. */
 export interface RegistrationHistory {
   readonly accepted: Registration;
+  /** A legacy PQ pin bound to a different S forbids NK without supplying K. */
+  readonly requiresPq?: true;
   readonly pending: {
     readonly registrationRevision: string;
     readonly publicKey: string;
+    /** In memory only, an exact replacement awaiting a strict save. */
+    readonly pqPublicKey?: string | null;
   } | null;
 }
 
@@ -44,7 +48,8 @@ export interface RegistrationStore {
   get(registry: string, hostId: string): RegistrationHistory | null;
   /**
    * Decide against the latest history inside the writer. Null leaves it intact.
-   * Publish the same object to get() only after the commit succeeds.
+   * A repeated decision can retry persistence. Keep changed keys pending
+   * until strict commit, then publish the same object to get().
    */
   update(
     registry: string,
@@ -52,6 +57,8 @@ export interface RegistrationStore {
     decide: (
       previous: RegistrationHistory | null,
     ) => RegistrationHistory | null,
+    current: () => boolean,
+    legacy: () => RegistrationHistory | null,
   ): Promise<void>;
 }
 
@@ -67,9 +74,9 @@ export const memoryRegistrations: RegistrationStore = {
   get(registry, hostId) {
     return registries.get(registry)?.get(hostId) ?? null;
   },
-  async update(registry, hostId, decide) {
-    const next = decide(this.get(registry, hostId));
-    if (next === null) return;
+  async update(registry, hostId, decide, current, legacy) {
+    const next = decide(this.get(registry, hostId) ?? legacy());
+    if (next === null || !current()) return;
     let entries = registries.get(registry);
     if (!entries) {
       entries = new Map();
@@ -128,7 +135,10 @@ function newer(next: string | undefined, floor: string | undefined): boolean {
   );
 }
 
-function changed(before: Registration, after: Registration): boolean {
+export function registrationKeysChanged(
+  before: Registration,
+  after: Registration,
+): boolean {
   return (
     before.publicKey !== after.publicKey ||
     (before.pqPublicKey !== null && before.pqPublicKey !== after.pqPublicKey)
@@ -147,9 +157,14 @@ function decideRegistration(
     registrationRevision !== undefined &&
     newer(registrationRevision, floor.registrationRevision)
   ) {
-    if (previous.accepted.pqPublicKey !== null && pqPublicKey === null)
+    if (
+      pqPublicKey === null &&
+      (previous.accepted.pqPublicKey !== null ||
+        previous.requiresPq ||
+        (previous.pending !== null && previous.pending.pqPublicKey !== null))
+    )
       return {
-        accepted: previous.accepted,
+        ...previous,
         pending: { registrationRevision, publicKey },
       };
     return accepted;
@@ -158,8 +173,14 @@ function decideRegistration(
   if (publicKey !== floor.publicKey) return "conflict";
   // At the floor only a first fill can add material. For a pending
   // registration this completes the replacement over the older accepted pair.
-  if (previous.pending !== null)
-    return pqPublicKey === null ? "stale" : accepted;
+  if (previous.pending !== null) {
+    if (previous.pending.pqPublicKey !== undefined)
+      return pqPublicKey === previous.pending.pqPublicKey
+        ? accepted
+        : "conflict";
+    return pqPublicKey === null ? previous : accepted;
+  }
+  if (previous.requiresPq && pqPublicKey === null) return "conflict";
   if (pqPublicKey === previous.accepted.pqPublicKey) return previous;
   return previous.accepted.pqPublicKey === null ? accepted : "conflict";
 }
@@ -215,29 +236,36 @@ export async function admitHostRegistrations(
       let committed: RegistrationHistory | null = null;
       let logChange = false;
       try {
-        await store.update(registry, hostId, (stored) => {
-          if (!authorized(authority, row)) return null;
-          const previous = stored ?? legacy(hostId);
-          const decision = decideRegistration(previous, offer);
-          if (
-            decision === "conflict" &&
-            offer.registrationRevision !== undefined
-          )
-            reconcile = true;
-          if (!read.current()) {
-            const floor = previous?.pending ?? previous?.accepted;
-            if (newer(offer.registrationRevision, floor?.registrationRevision))
+        await store.update(
+          registry,
+          hostId,
+          (previous) => {
+            if (!authorized(authority, row)) return null;
+            const decision = decideRegistration(previous, offer);
+            if (
+              decision === "conflict" &&
+              offer.registrationRevision !== undefined
+            )
               reconcile = true;
-            return null;
-          }
-          if (typeof decision === "string") return null;
-          committed = decision;
-          logChange =
-            previous !== null &&
-            decision.pending === null &&
-            changed(previous.accepted, offer);
-          return decision === stored ? null : decision;
-        });
+            if (!read.current()) {
+              const floor = previous?.pending ?? previous?.accepted;
+              if (
+                newer(offer.registrationRevision, floor?.registrationRevision)
+              )
+                reconcile = true;
+              return null;
+            }
+            if (typeof decision === "string") return null;
+            committed = decision;
+            logChange =
+              previous !== null &&
+              decision.pending === null &&
+              registrationKeysChanged(previous.accepted, offer);
+            return decision;
+          },
+          () => read.current() && authorized(authority, row),
+          () => legacy(hostId),
+        );
       } catch {
         // A strict save failure withholds just this computer.
         return false;

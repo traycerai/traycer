@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
 import {
+  applyDirectoryRegistrations,
   applyHostKeyPins,
   applyHostKeyPinsGuarded,
   hostVerificationCode,
@@ -215,6 +216,79 @@ describe("desktop host key pins with the real JSON file store", () => {
     isCurrent: () => true,
     readHost: () => Promise.resolve(changed),
   };
+
+  it("remembers an incomplete rebind across restart and saves only its authorized completion", async () => {
+    const registry = "https://registry.test";
+    const owner = { kind: "user", id: "alice" } as const;
+    const read = {
+      authority: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      current: () => true,
+      info: logger.info,
+    };
+    const list = async (row: HostListItem) =>
+      (await applyDirectoryRegistrations(registry, [{ ...row, owner }], read))
+        .hosts;
+    const first = { ...hostRow(pqKeyWire("old-k")), registrationRevision: "7" };
+    const replacement = { ...changed, registrationRevision: "15" };
+    const path = join(directoryPath, "host-key-pins.json");
+    const saved = (): unknown => JSON.parse(readFileSync(path, "utf8"));
+    const legacy = {
+      pins: { [original.hostId]: first.publicKey },
+      pqPins: {
+        [original.hostId]: {
+          publicKey: first.publicKey,
+          pqPublicKey: first.pqPublicKey,
+        },
+      },
+    };
+    writeFileSync(path, JSON.stringify(legacy));
+
+    await list(first);
+    expect(await list({ ...replacement, pqPublicKey: null })).toEqual([]);
+    const pending = saved();
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await list({ ...changed, registrationRevision: "11" })).toEqual([]);
+    expect(await list(replacement)).toEqual([{ ...replacement, owner }]);
+    expect(pending).toEqual({
+      ...legacy,
+      registrations: {
+        [original.hostId]: {
+          [registry]: {
+            registrationRevision: "7",
+            pending: {
+              registrationRevision: "15",
+              publicKey: changed.publicKey,
+            },
+          },
+        },
+      },
+    });
+    expect(saved()).toEqual({
+      registrations: {
+        [original.hostId]: { [registry]: { registrationRevision: "15" } },
+      },
+      pins: { [original.hostId]: changed.publicKey },
+      pqPins: {
+        [original.hostId]: {
+          publicKey: changed.publicKey,
+          pqPublicKey: changed.pqPublicKey,
+        },
+      },
+    });
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await list(first)).toEqual([]);
+    expect(await list(replacement)).toHaveLength(1);
+    expect(electronState.prompt).not.toHaveBeenCalled();
+    expect(logger.info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=durable-host"],
+    ]);
+  });
 
   it("keeps a changed key out of routing until verified, then replaces only that computer across restarts", async () => {
     await applyHostKeyPins([original, other]);
