@@ -4,11 +4,13 @@
  * edit and caret move back to that memory, which a box that mounts again, or a
  * task moved to new ids, reads. Setup: `chat-tile-startup-handoff-test-support`.
  */
+import type { TileSurfaceEnvironment } from "../tile-surface-environment-registry";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -20,6 +22,9 @@ import {
   answers,
   queryClient,
   TILE,
+  Surfaces,
+  TileContext,
+  surfaceProps,
   TooltipProvider,
 } from "@/components/chat/composer/__tests__/chat-tile-startup-handoff-test-support";
 
@@ -85,67 +90,68 @@ async function pendingTask(
           }),
       }),
     ).toBe(true);
+  const { ComposerSendButton } =
+    await import("@/components/home/composer/composer-send-button");
   if (phone.active) {
-    const { ComposerSendButton } =
-      await import("@/components/home/composer/composer-send-button");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const landing = render(
-      <TooltipProvider>
-        <ComposerSendButton
-          canSubmit
-          attachmentPending={false}
-          activeTurnStatus={null}
-          stopDisabled={false}
-          onStopTurn={null}
-          disabledHint={null}
-          onSubmit={start}
-        />
-      </TooltipProvider>,
+  }
+  const landing = render(
+    <TooltipProvider>
+      <ComposerSendButton
+        canSubmit
+        attachmentPending={false}
+        activeTurnStatus={null}
+        stopDisabled={false}
+        onStopTurn={null}
+        disabledHint={null}
+        onSubmit={start}
+      />
+    </TooltipProvider>,
+  );
+  const send = screen.getByRole("button", { name: "Send" });
+  fireEvent.pointerDown(send);
+  fireEvent.click(send, { detail: 1 });
+  if (retry) {
+    const { taskReservationsSnapshot } =
+      await import("@/stores/home/pending-task");
+    const first = taskReservationsSnapshot().get(draftId);
+    if (!first) throw new Error("Expected the first reservation");
+    const sent = {
+      ...fixture.sendingAttempt(draftId, content),
+      createStarted: true,
+    };
+    pending.attach(sent, base.hostId);
+    pending.request(sent, fixture.CREATE_REQUEST, base.launch, () =>
+      Promise.resolve("absent"),
     );
+    if (retry === "refused") pending.madeNothing(sent);
+    pending.finish(sent);
+    vi.advanceTimersByTime(400);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    if (retry) {
-      const { taskReservationsSnapshot } =
-        await import("@/stores/home/pending-task");
-      const first = taskReservationsSnapshot().get(draftId);
-      if (!first) throw new Error("Expected the first reservation");
-      const sent = {
-        ...fixture.sendingAttempt(draftId, content),
-        createStarted: true,
-      };
-      pending.attach(sent, base.hostId);
-      pending.request(sent, fixture.CREATE_REQUEST, base.launch, () =>
-        Promise.resolve("absent"),
-      );
-      if (retry === "refused") pending.madeNothing(sent);
-      pending.finish(sent);
-      vi.advanceTimersByTime(400);
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      expect(taskReservationsSnapshot().get(draftId)?.chatId).toBe(
+    expect(taskReservationsSnapshot().get(draftId)?.chatId).toBe(first.chatId);
+    if (retry === "edited") {
+      const attempt = fixture.sendingAttempt(draftId, content);
+      pending.attach(attempt, base.hostId);
+      vi.advanceTimersByTime(100);
+      await expect(
+        pending.reconcile(attempt, {
+          ...base.launch,
+          settings: { ...base.launch.settings, model: "another-model" },
+        }),
+      ).resolves.toBe(true);
+      expect(taskReservationsSnapshot().get(draftId)?.chatId).not.toBe(
         first.chatId,
       );
-      if (retry === "edited") {
-        const attempt = fixture.sendingAttempt(draftId, content);
-        pending.attach(attempt, base.hostId);
-        vi.advanceTimersByTime(100);
-        await expect(
-          pending.reconcile(attempt, {
-            ...base.launch,
-            settings: { ...base.launch.settings, model: "another-model" },
-          }),
-        ).resolves.toBe(true);
-        expect(taskReservationsSnapshot().get(draftId)?.chatId).not.toBe(
-          first.chatId,
-        );
-      }
     }
-    landing.unmount();
+  }
+  landing.unmount();
+  if (phone.active)
     act(() => {
       vi.advanceTimersByTime(retry === "edited" ? 100 : 200);
     });
-  } else start();
   const reservation = (
     await import("@/stores/home/pending-task")
   ).taskReservationsSnapshot();
@@ -160,7 +166,86 @@ async function pendingTask(
   };
 }
 
+async function establishingSlot(
+  ids: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly tabId: string;
+  },
+  hostId: string,
+) {
+  const { TileSurfaceSlot } = await import("../tile-surface-slot");
+  const {
+    getTileSurfaceEnvironment,
+    resetTileSurfaceEnvironmentRegistryForTesting,
+  } = await import("../tile-surface-environment-registry");
+  const { EpicSessionPresentationContext } =
+    await import("@/lib/registries/epic-session-registry");
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  const { useTabsStore } = await import("@/stores/tabs/store");
+  const { pane } =
+    await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
+  const { epicId, chatId, tabId } = ids;
+  const node = {
+    id: chatId,
+    instanceId: TILE.tileInstanceId,
+    type: "chat" as const,
+    name: "Chat",
+    hostId,
+  };
+  const previousCanvas = useEpicCanvasStore.getState();
+  const previousTabs = useTabsStore.getState();
+  onTestFinished(() => {
+    useTabsStore.setState(previousTabs, true);
+    useEpicCanvasStore.setState(previousCanvas, true);
+    resetTileSurfaceEnvironmentRegistryForTesting();
+  });
+  useEpicCanvasStore.setState({
+    canvasByTabId: {
+      [tabId]: {
+        root: pane("p1", [node.instanceId]),
+        activePaneId: "p1",
+        tilesByInstanceId: { [node.instanceId]: node },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [tabId],
+    activeTabId: tabId,
+  });
+  const ref = { kind: "epic" as const, id: tabId };
+  useTabsStore.setState({
+    items: [{ kind: "tab", id: "tab:epic:" + tabId, ref }],
+    activeItemId: "tab:epic:" + tabId,
+    stripOrder: [ref],
+  });
+  render(
+    <EpicSessionPresentationContext
+      value={{
+        kind: "establishing",
+        targetHostId: hostId,
+        originalHostId: null,
+        retry: vi.fn(),
+        openOnOriginalHost: vi.fn(),
+      }}
+    >
+      <TileSurfaceSlot
+        node={node}
+        epicId={epicId}
+        paneId="p1"
+        viewTabId={tabId}
+        tabSelected
+        canvasPaneActive
+      />
+    </EpicSessionPresentationContext>,
+  );
+  const environment = getTileSurfaceEnvironment(node.instanceId);
+  if (!environment) throw new Error("Missing opening environment");
+  expect(environment.services.openEpicHandle).toBeNull();
+  return environment;
+}
+
 async function showTask(task: {
+  readonly environment?: TileSurfaceEnvironment;
   readonly ids: { readonly epicId: string; readonly chatId: string };
   readonly userId: string;
   readonly hostId: string;
@@ -168,7 +253,14 @@ async function showTask(task: {
   const { OpeningChatRecordDock } =
     await import("@/components/epic-canvas/surface-host/opening-chat-record");
   const { ThemeProvider } = await import("@/providers/theme-provider");
-  render(
+  const tile = {
+    ...TILE,
+    viewTabId: task.environment?.placement.viewTabId ?? TILE.viewTabId,
+    epicId: task.ids.epicId,
+    chatId: task.ids.chatId,
+  };
+  let environment = task.environment ?? null;
+  const tree = (children: React.ReactNode) => (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider delayDuration={0}>
@@ -180,45 +272,292 @@ async function showTask(task: {
                 epicId: task.ids.epicId,
                 chatId: task.ids.chatId,
               },
-              tile: {
-                ...TILE,
-                epicId: task.ids.epicId,
-                chatId: task.ids.chatId,
-              },
+              tile,
             }}
-            environment={null}
+            environment={environment}
             presented
             focused
             composing={false}
           >
-            {null}
+            {children}
           </OpeningChatRecordDock>
         </TooltipProvider>
       </ThemeProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree(null));
+  const takeover = (onStopTurn: () => string | null, phase: "establishing" | "failed" | "ready" | "preparing") => {
+    if (environment) environment = {...environment, presentation: {
+      ...environment.presentation, readOnly: phase === "failed" || phase === "establishing", establishing: phase === "establishing",
+    }};
+    const previous = answers.tabHostId;
+    answers.tabHostId = task.hostId;
+    onTestFinished(() => { answers.tabHostId = previous; });
+    const props = surfaceProps(true, undefined);
+    view.rerender(
+      tree(
+        <TileContext value={tile}>
+          <Surfaces
+            {...props}
+            epicId={tile.epicId}
+            chatId={tile.chatId}
+            viewTabId={tile.viewTabId}
+            composer={{
+              ...props.composer,
+              currentEpicId: tile.epicId,
+              nodeId: tile.chatId,
+            }}
+            turn={{
+              ...props.turn,
+              openingStop: phase === "preparing" ? () => null : null,
+              activeTurnStatus: "running",
+              stopDisabled: false,
+              onStopTurn,
+            }}
+          />
+        </TileContext>,
+      ),
+    );
+  };
+  return { ...view, takeover };
 }
 describe("a new task's opening box", () => {
-  it("enables Stop on the same button when ownership arrives", async () => {
+  it("cancels the named turn after a desktop press 266 ms after Send, before the session exists", async () => {
+    answers.showToolbar = true;
+    const registry = await import("@/lib/registries/chat-session-registry");
+    const { hostDispatchIsCurrent } =
+      await import("@traycer/protocol/host-transport/dispatch-lifetime");
+    const { createLegacyChatStream, emitOpeningTurn } =
+      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const { snapshot } =
+      await import("@/stores/chats/__tests__/held-records-host-fixture");
+    const { OpeningIntentStreams } =
+      await import("@/providers/opening-intent-streams");
+    const { useInitialChatHandoffStore } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const { createLandingAttachmentFixture } =
+      await import("@/components/home/__tests__/landing-attachment-fixture");
+    const { HostRuntimeContext } = await import("@/lib/host/runtime");
+    const host = await import("@/lib/host");
+    const { SENDING_HOST_ID: hostId, SENDING_USER_ID: userId } =
+      await import("@/stores/home/__tests__/sending-draft-fixture");
+    const fixture = await createLandingAttachmentFixture({
+      hostId,
+      userId,
+      token: "test",
+      teamEnvironments: [],
+    });
+    const client = vi
+      .spyOn(host, "useHostClient")
+      .mockReturnValue(fixture.binding.hostClient);
+    onTestFinished(() => {
+      client.mockRestore();
+      fixture.dispose();
+    });
+    const wrapper = ({ children }: { readonly children: React.ReactNode }) => (
+      <HostRuntimeContext value={fixture.binding}>
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      </HostRuntimeContext>
+    );
+    const chat = createLegacyChatStream();
+    const sessions = registry.getChatSessionRegistry();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const watcher = render(<OpeningIntentStreams navigate={vi.fn()} />, {
+      wrapper,
+    });
+    const task = await pendingTask("", 1, null);
+    const { epicId, chatId, messageId } = task.ids;
+    const address = { ...task.ids, hostId, userId, snapshotHostId: hostId };
+    registry.__setChatStreamClientFactoryForTests(
+      (epic, id, callbacks, servingHost) => {
+        expect([epic, id, servingHost]).toEqual([epicId, chatId, hostId]);
+        return chat.streamClientFactory(epic, id, callbacks);
+      },
+    );
+    onTestFinished(() => {
+      registry.__setChatStreamClientFactoryForTests(null);
+      sessions.forceRelease(epicId, chatId, hostId);
+    });
+    const environment = await establishingSlot(task.ids, hostId);
+    const dock = await showTask({ ...task, environment });
+    vi.setSystemTime(Date.now() + 266);
+    const button = screen.getByRole("button", { name: "Stop" });
+    expect(button.hasAttribute("data-stop-turn")).toBe(true);
+    expect(button.closest("[inert]")).toBeNull();
+    fireEvent.pointerDown(button);
+    fireEvent.pointerUp(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(screen.getByRole("button", { name: "Stopping" })).toBe(button);
+    expect(sessions.peek(epicId, chatId, hostId)).toBeNull();
+    dock.unmount();
+    act(() => {
+      useInitialChatHandoffStore.getState().markChatCreated(address, chatId);
+    });
+    const tile = renderHook(
+      () => registry.useFollowedChatSessionHandle(epicId, chatId, hostId),
+      { wrapper },
+    );
+    expect(tile.result.current?.store.getState().heldStop?.messageId).toBe(
+      messageId,
+    );
+    const callbacks = chat.callbacks();
+    const frame = snapshot({
+      rowCount: 0,
+      tailFromOrdinal: 0,
+      tailMessages: [],
+    });
+    act(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        epicId,
+        chatId,
+        snapshot: {
+          ...frame.snapshot,
+          chat: { ...frame.snapshot.chat, id: chatId, hostId, userId },
+          access: { role: "owner", ownerUserId: userId, canAct: true },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          chatRole: { kind: "bot" },
+          messageDelivery: {
+            messageId,
+            revision: 2,
+            worktreeIntent: null,
+            state: { phase: "preparing" },
+          },
+        },
+      });
+      useInitialChatHandoffStore.getState().consume(address);
+    });
+    expect(chat.sent).toEqual([]);
+    act(() => emitOpeningTurn(callbacks, address, messageId, "seed-turn"));
+    expect(chat.sent).toMatchObject([
+      {
+        kind: "stop",
+        epicId,
+        chatId,
+        fromStopButton: true,
+        turnId: "seed-turn",
+      },
+    ]);
+    expect(hostDispatchIsCurrent(chat.sent[0])).toBe(true);
+    watcher.unmount();
+    tile.unmount();
+  });
+
+  it.each(["pointer", "space", "preparing"] as const)("keeps a %s press on the opening message across a live box takeover", async (mode) => {
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    const dock = await showTask({ ...task, environment });
+    const button = screen.getByRole("button", { name: "Stop" });
+    if (mode === "preparing") dock.takeover(vi.fn(() => null), "preparing");
+    if (mode === "space") fireEvent.keyDown(button, {key:" "});
+    else fireEvent.pointerDown(button);
+    const other = vi.fn(() => null);
+    dock.takeover(other, "ready");
+    expect(screen.getByRole("button", { name: "Stop" })).toBe(button);
+    expect(button.closest("[inert]")).toBeNull();
+
+    if (mode === "space") {
+      fireEvent.keyUp(button, {key:" "});
+      fireEvent.click(button, {detail:0});
+    } else {
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: 1 });
+    }
+    const { useInitialChatHandoffStore } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    expect(
+      useInitialChatHandoffStore
+        .getState()
+        .openingStops.map(({ stop }) => stop.target.messageId),
+    ).toEqual([task.ids.messageId]);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it("allows only Stop when the live box takes over before the role, and nothing after refusal", async () => {
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    const view = await showTask({...task, environment});
+    const other = vi.fn(() => null);
+    view.takeover(other, "establishing");
+    const stop = screen.getByRole("button", {name:"Stop"});
+    expect(stop.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("textbox").closest("[inert]")).not.toBeNull();
+    const dropped = vi.fn();
+    stop.addEventListener("drop", dropped);
+    fireEvent.drop(stop);
+    expect(dropped).not.toHaveBeenCalled();
+    fireEvent.click(stop);
+    expect(screen.getByRole("button",{name:"Stopping"})).toBe(stop);
+    expect(other).not.toHaveBeenCalled();
+    view.takeover(other, "failed");
+    expect(stop.closest("[data-opening-chat-composer]")?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("keeps the live dock inert after a phone draft replaces Stop and access fails", async () => {
+    answers.showToolbar = true;
+    phone.active = true;
+    onTestFinished(() => {phone.active = false;});
+    const task = await pendingTask("later", 1, null);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    const view = await showTask({...task, environment});
+    act(() => {vi.advanceTimersByTime(300);});
+    vi.useRealTimers();
+    const other = vi.fn(() => null);
+    view.takeover(other, "establishing");
+    const editor = screen.getByRole("textbox");
+    expect(editor.textContent).toContain("later");
+    const queue = screen.getByRole("button", {name:"Queue"});
+    expect(queue.closest("[inert]")).not.toBeNull();
+    view.takeover(other, "failed");
+    expect(editor.closest("[data-opening-chat-composer]")?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("does not apply a phone confirmation to a different Send in the same opening", async () => {
+    phone.active = true;
+    onTestFinished(() => { phone.active = false; });
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    await showTask({ ...task, environment });
+    act(() => {vi.advanceTimersByTime(300);});
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", {name: "Stop"}));
+    const dialog = await screen.findByRole("dialog");
+    const {useInitialChatHandoffStore, selectNewTaskHandoff, registerInitialChatHandoff} =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const row = selectNewTaskHandoff(useInitialChatHandoffStore.getState(),task.ids.epicId,task.userId);
+    if(!row) throw new Error("Expected this Send");
+    act(() => {
+      expect(registerInitialChatHandoff({...row, chatId: task.ids.chatId, messageId: crypto.randomUUID(), clientActionId: crypto.randomUUID(), unsent:true})).toBe(true);
+    });
+    fireEvent.click(within(dialog).getByRole("button",{name:"Stop"}));
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+  });
+
+  it("does not offer a previous account's opening Stop", async () => {
     answers.showToolbar = true;
     const task = await pendingTask("", 1, null);
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     const { profile } = useAuthStore.getState();
-    useAuthStore.setState({ profile: null });
-    await showTask(task);
-    const stop = screen.getByTestId("chat-stop-button");
-    expect(stop.closest("[inert]")).not.toBeNull();
+    const environment = await establishingSlot(task.ids, task.hostId);
+    await showTask({ ...task, environment });
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDefined();
+    act(() => {
+      useAuthStore.setState({ profile: null });
+    });
+    expect(screen.queryByTestId("chat-stop-button")).toBeNull();
     act(() => {
       useAuthStore.setState({ profile });
     });
-    await waitFor(() => expect(stop.closest("[inert]")).toBeNull());
-    expect(screen.getByTestId("chat-stop-button")).toBe(stop);
-    expect(stop.hasAttribute("data-stop-turn")).toBe(true);
-    fireEvent.pointerDown(stop);
-    fireEvent.click(stop);
-    expect(
-      screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled"),
-    ).toBe(true);
   });
 
   it.each(["desktop", "phone", "refused", "edited"] as const)(
@@ -234,7 +573,8 @@ describe("a new task's opening box", () => {
         1,
         screenType === "refused" || screenType === "edited" ? screenType : null,
       );
-      await showTask(task);
+      const environment = await establishingSlot(task.ids, task.hostId);
+      await showTask({ ...task, environment });
       const stop = screen.getByRole("button", { name: "Stop" });
       expect(stop.closest("[inert]")).toBeNull();
       if (phone.active) {
@@ -289,7 +629,8 @@ describe("a new task's opening box", () => {
     const task = await pendingTask("", 1, null);
     const registry = await import("@/lib/registries/chat-session-registry");
     const sessions = registry.getChatSessionRegistry();
-    await showTask(task);
+    const environment = await establishingSlot(task.ids, task.hostId);
+    const dock = await showTask({ ...task, environment });
     act(() => {
       vi.advanceTimersByTime(300);
     });
@@ -326,6 +667,7 @@ describe("a new task's opening box", () => {
       emitOpeningTurn(callbacks, address, address.messageId, "live-turn");
       useInitialChatHandoffStore.getState().consume(address);
     });
+    dock.takeover(vi.fn(() => null), "ready");
     expect(chat.sent).toHaveLength(0);
     expect(screen.getByRole("dialog")).toBe(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));

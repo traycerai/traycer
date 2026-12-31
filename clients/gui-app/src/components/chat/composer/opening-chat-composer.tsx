@@ -1,3 +1,5 @@
+import { OpeningStopPressContext } from "../opening-stop-context";
+import { useStopOnlyDock } from "./text-only-allow-list";
 import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
@@ -211,6 +213,9 @@ export function OpeningChatComposerOwner(props: {
   readonly routeMatches: boolean;
   readonly presented: boolean;
   readonly liveReadOnly: boolean;
+  readonly openingStop?: (() => void) | null;
+  readonly establishing?: boolean;
+  readonly stopping?: boolean;
   readonly composing: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -257,19 +262,35 @@ export function OpeningChatComposerOwner(props: {
     [binding, preLive],
   );
   const preLiveInput = earlyEnded ? null : openingInput;
+  const { openingStop, stopping } = props;
+  const establishingStop = props.establishing ? openingStop : null;
+  const stopOnly = liveInert && !!establishingStop;
+  const input = useMemo<ChatComposerProps | null>(() => {
+    if (!live) return preLiveInput;
+    if (!stopOnly || !establishingStop) return live.input;
+    return {
+      ...live.input,
+      activeTurnStatus: stopping ? "stopping" : "running",
+      stopDisabled: !!stopping,
+      onStopTurn: establishingStop,
+    };
+  }, [live, preLiveInput, stopOnly, establishingStop, stopping]);
+  useStopOnlyDock(dock, stopOnly);
   return (
     <OpeningComposerContext value={owner}>
       {props.children}
-      <ComposerDockPane
-        binding={binding}
-        hidden={!props.presented}
-        dockInert={liveInert}
-        rowsInert={liveInert}
-        onDock={setDock}
-        onDockRows={setDockRows}
-        contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
-        input={props.routeMatches ? (live?.input ?? preLiveInput) : null}
-      />
+      <OpeningStopPressContext value={preLiveInput?.onStopTurn ?? (stopOnly || live?.input.stopsOpening ? openingStop ?? null : null)}>
+        <ComposerDockPane
+          binding={binding}
+          hidden={!props.presented}
+          dockInert={liveInert && !stopOnly}
+          rowsInert={liveInert}
+          onDock={setDock}
+          onDockRows={setDockRows}
+          contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
+          input={props.routeMatches ? input : null}
+        />
+      </OpeningStopPressContext>
     </OpeningComposerContext>
   );
 }

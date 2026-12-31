@@ -244,13 +244,11 @@ export function useInitialChatHandoffDriver(
       openingStopFor(state, { ...scope, chatId: nodeId }) !== undefined,
   );
   const messageOut = ownMessageIsOut(handoff, chatSnapshot, openingSettled);
-  const seed = seededMessage(
-    handoff,
-    firstUnsettled,
+  const seed = seededMessage(handoff, firstUnsettled, {
     messageOut,
     stopping,
     interrupted,
-  );
+  });
   const preparedActionId = seed?.clientActionId ?? null;
   const supplySeedFiles = useSeedFilesSupply(
     supplyFiles,
@@ -390,9 +388,15 @@ function ownMessageIsOut(
 function seededMessage(
   handoff: InitialChatHandoff | null,
   first: TaskFollowUp | undefined,
-  messageOut: boolean,
-  stopping: boolean,
-  interrupted: boolean,
+  {
+    messageOut,
+    stopping,
+    interrupted,
+  }: {
+    readonly messageOut: boolean;
+    readonly stopping: boolean;
+    readonly interrupted: boolean;
+  },
 ) {
   if (handoff === null || stopping || interrupted) return null;
   if (handoff.opening === undefined && !messageOut) return handoff;

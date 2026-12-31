@@ -55,12 +55,9 @@ describe("the composer's Stop from the lower surfaces", () => {
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("is drawn live and inert when the turn has no way to stop", async () => {
+  it("does not offer Stop when the turn has no way to stop", async () => {
     render(runningTurn(null));
-
-    const stop = await screen.findByTestId("chat-stop-button");
-
-    expect(stop.hasAttribute("disabled")).toBe(false);
-    expect(stop.closest("[inert]")).not.toBeNull();
+    await screen.findByRole("textbox");
+    expect(screen.queryByTestId("chat-stop-button")).toBeNull();
   });
 });

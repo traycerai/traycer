@@ -3001,7 +3001,8 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     expect(draftText()).toMatch(/first message.*second queued.*new typing/s);
     expect(draftText()).not.toContain("first queued");
     const restored =
-      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)].content;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+    if (!restored) throw new Error("Missing restored draft");
     expect(messageFiles(restored).map((item) => item.hash)).toEqual([
       file.hash,
     ]);

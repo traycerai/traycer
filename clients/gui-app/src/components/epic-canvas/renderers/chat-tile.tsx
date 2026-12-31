@@ -761,6 +761,7 @@ import {
 import {
   openingStopFor,
   stopOpening,
+  selectNewTaskHandoff,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -6476,9 +6477,10 @@ function useChatTileSessionViewModel(
   const heldOpening = useInitialChatHandoffStore((state) =>
     openingStopFor(state, openingChat),
   );
-  const handoffSeed = useInitialChatHandoffStore((state) =>
-    selectOpeningHandoff(state, openingChat),
-  );
+  const handoffSeed = useInitialChatHandoffStore((state) => {
+    const row = selectNewTaskHandoff(state, openingChat.epicId, openingChat.userId);
+    return row?.chatId === openingChat.chatId && row.hostId === openingChat.hostId ? row : null;
+  });
   // The handoff can be consumed by a preparing delivery before the host
   // publishes the turn ID. Retain only the address of this tile's first Send.
   const [firstSeed] = useState(() =>
@@ -7626,8 +7628,12 @@ function useChatTileSessionViewModel(
         (state.messageDelivery.state.phase === "pending" ||
           state.messageDelivery.state.phase === "preparing")));
   const readOpeningTarget = useCallback(() => {
-    if (!seed?.messageId || !seed.clientActionId || !openingChat.userId)
-      return null;
+    if (
+      !seed?.messageId || !seed.clientActionId || !openingChat.userId ||
+      openingChat.userId !== useAuthStore.getState().profile?.userId ||
+      handle.userId !== openingChat.userId ||
+      handle.servingHostId !== openingChat.hostId
+    ) return null;
     const current = selectOpeningHandoff(
       useInitialChatHandoffStore.getState(),
       openingChat,
