@@ -315,7 +315,8 @@ function bootstrapMain(config: BootstrapConfig): void {
   // the cancel took and which way the page could still scroll, which is what
   // lets the app's back/forward swipe treat this page like its own content.
   const canScrollInside = (
-    // The event's whole path: its target names only a shadow root's host.
+    // The event's whole path: its target names only a shadow root's host, and
+    // so does the path of a closed one.
     path: readonly EventTarget[],
     vertical: boolean,
     delta: number,
@@ -846,9 +847,14 @@ function bootstrapMain(config: BootstrapConfig): void {
   // preventDefault) keeps them.
   window.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
-    const target = event.target;
-    const anchor = target instanceof Element ? target.closest("a[href]") : null;
-    if (anchor === null) return;
+    // By the path, as the target of a link in a shadow root is the root's host.
+    const anchor = event
+      .composedPath()
+      .find(
+        (element): element is Element =>
+          element instanceof Element && element.matches("a[href]"),
+      );
+    if (anchor === undefined) return;
     const linkHref = anchor.getAttribute("href") ?? "";
     let authored: URL;
     try {
