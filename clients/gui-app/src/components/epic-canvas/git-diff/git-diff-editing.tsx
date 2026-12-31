@@ -46,6 +46,7 @@ import {
   type FileEditRuntime,
   type FileEditRuntimeState,
 } from "@/lib/workspace/file-edit-runtime";
+import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
@@ -53,7 +54,6 @@ import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
 interface GitDiffHydration {
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
-  readonly worktreeContent: string;
   readonly comparisonIdentity: string;
   readonly pinnedDiff: GitGetFileDiffResponse;
 }
@@ -239,7 +239,7 @@ export function useGitDiffEditing(
   const fileSession = useFileEditSession({
     client: args.client,
     identity,
-    diskContent: hydration?.worktreeContent ?? null,
+    diskContent: null,
     surfaceId: args.surfaceId,
     autoAttach: false,
   });
@@ -276,6 +276,23 @@ export function useGitDiffEditing(
         return { kind: "rejected" };
       }
       const contents = validated.contents;
+      const content = contents.worktreeFile.contents;
+      // Use disk releases ownership but keeps the attachment. Refresh it
+      // before hydration freezes the editor text and activation takes ownership.
+      const { runtime, state } = fileSession;
+      if (
+        state?.status === "clean" &&
+        state.ownerSurfaceId === null &&
+        state.baselineContent !== content
+      ) {
+        const revision = await fileContentRevision(content);
+        if (!request.isCurrent()) return { kind: "rejected" };
+        if (
+          runtime?.store.getState().contentRevision === state.contentRevision
+        ) {
+          runtime.refreshCleanDisk({ content, revision }, null);
+        }
+      }
       const cacheKey = fileEditIdentityKey(identity);
       setHydration({
         oldFile:
@@ -283,12 +300,11 @@ export function useGitDiffEditing(
             ? null
             : { ...contents.oldFile, cacheKey: `${cacheKey}:old` },
         newFile: { ...contents.newFile, cacheKey },
-        worktreeContent: contents.worktreeFile.contents,
         comparisonIdentity: args.currentComparisonIdentity,
         pinnedDiff: args.currentDiff,
       });
       setStaleIdentity(null);
-      return fileSession.activate(request, contents.worktreeFile.contents);
+      return fileSession.activate(request, content);
     },
     [
       args.currentComparisonIdentity,
