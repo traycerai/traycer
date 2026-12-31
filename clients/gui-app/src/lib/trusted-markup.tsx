@@ -1,5 +1,7 @@
 import { createElement, type CSSProperties, type ReactNode } from "react";
 import DOMPurify, { type Config } from "dompurify";
+import { WebMarkupLink } from "@/lib/links/web-markup-link";
+import { isWebApp } from "@/lib/mobile-app";
 
 export type TrustedMarkupContentType = "html" | "svg";
 
@@ -47,7 +49,7 @@ const ATTRIBUTE_NAME_MAP: Readonly<Record<string, string>> = {
   "xml:space": "xmlSpace",
 };
 
-type TrustedMarkupPropValue = string | number | CSSProperties;
+export type TrustedMarkupPropValue = string | number | CSSProperties;
 
 const HTML_SANITIZE_CONFIG = {
   RETURN_DOM_FRAGMENT: true,
@@ -103,6 +105,16 @@ function renderTrustedNode(node: Node, key: number): ReactNode {
   const children = Array.from(element.childNodes)
     .map((child, index) => renderTrustedNode(child, index))
     .filter((child) => child !== null);
+  if (isWebApp() && tagName === "a") {
+    const href =
+      element.getAttribute("href") ?? element.getAttribute("xlink:href");
+    if (typeof href === "string" && !href.startsWith("#"))
+      return (
+        <WebMarkupLink key={key} attributes={props} href={href}>
+          {children}
+        </WebMarkupLink>
+      );
+  }
   return createElement(tagName, props, ...children);
 }
 
