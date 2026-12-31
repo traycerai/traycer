@@ -85,7 +85,10 @@ import {
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import type { RateLimitUnavailableReason } from "@traycer/protocol/host";
-import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
+import type {
+  AuthenticatedUser,
+  TraycerTeamSubscription,
+} from "@traycer/protocol/auth";
 import type {
   ProviderId,
   ProviderAuthStatus,
@@ -160,12 +163,14 @@ import {
   accountContextValue,
   isTraycerEligible,
   resolveTraycerSubscriptionState,
+  selectCreditLeft,
   selectSubscription,
   subscriptionPlanLabel,
   usesCreditView,
   type TraycerSubscription,
   type TraycerSubscriptionState,
 } from "@/lib/auth/traycer-subscription-content";
+import { CreditLeftSummary } from "@/components/settings/panels/credit-left-views";
 import { TraycerSubscriptionView } from "@/components/settings/panels/traycer-subscription-views";
 import {
   useRateLimitPopoverStore,
@@ -438,9 +443,14 @@ function useTraycerAccountSubscription() {
       subscription: team,
     })),
   ];
+  // Trial and offer credit need no plan and are no bundle, so what is left is
+  // asked for beside them.
   const eligible = accountSubscriptions.some(
     (account) =>
-      account.subscription !== null && isTraycerEligible(account.subscription),
+      account.subscription !== null &&
+      (isTraycerEligible(account.subscription) ||
+        (selectCreditLeft(user, account.accountContext)?.creditLeft.total ??
+          0) > 0),
   );
   const rateLimitAccountContexts = accountSubscriptions
     .filter(
@@ -3448,6 +3458,7 @@ function TraycerRateLimitBlock({
       </div>
       <TraycerAccountCards
         state={state}
+        user={traycerSubscription.query.data ?? null}
         teams={traycerSubscription.teams}
         personalSubscription={traycerSubscription.personalSubscription}
         activeAccountContext={traycerSubscription.resolvedAccountContext}
@@ -3462,6 +3473,7 @@ function TraycerRateLimitBlock({
 
 function TraycerAccountCards({
   state,
+  user,
   teams,
   personalSubscription,
   activeAccountContext,
@@ -3471,6 +3483,7 @@ function TraycerAccountCards({
   onSelect,
 }: {
   readonly state: TraycerSubscriptionState;
+  readonly user: AuthenticatedUser | null;
   readonly teams: readonly TraycerTeamSubscription[];
   readonly personalSubscription: TraycerSubscription | null;
   readonly activeAccountContext: AccountContext;
@@ -3480,12 +3493,7 @@ function TraycerAccountCards({
   readonly onSelect: (accountContext: AccountContext) => void;
 }): ReactNode {
   if (state.kind !== "ready") {
-    return (
-      <TraycerRateLimitBody
-        state={state}
-        accountContext={activeAccountContext}
-      />
-    );
+    return <TraycerRateLimitBody state={state} />;
   }
 
   const accounts = [
@@ -3508,6 +3516,7 @@ function TraycerAccountCards({
         if (account.subscription === null) return null;
         const active =
           accountContextValue(activeAccountContext) === account.key;
+        const creditLeft = selectCreditLeft(user, account.accountContext);
         return (
           <button
             key={account.key}
@@ -3561,6 +3570,11 @@ function TraycerAccountCards({
             <TraycerSubscriptionView
               subscription={account.subscription}
               accountContext={account.accountContext}
+              creditLeft={
+                creditLeft === null ? null : (
+                  <CreditLeftSummary account={creditLeft} />
+                )
+              }
             />
           </button>
         );
@@ -3571,10 +3585,8 @@ function TraycerAccountCards({
 
 function TraycerRateLimitBody({
   state,
-  accountContext,
 }: {
-  readonly state: TraycerSubscriptionState;
-  readonly accountContext: AccountContext;
+  readonly state: Exclude<TraycerSubscriptionState, { kind: "ready" }>;
 }): ReactNode {
   switch (state.kind) {
     case "cold":
@@ -3596,15 +3608,6 @@ function TraycerRateLimitBody({
         <p className="text-ui-xs text-muted-foreground">
           No subscription found for this account.
         </p>
-      );
-    case "ready":
-      return (
-        <div className={cn(state.degraded && "opacity-60")}>
-          <TraycerSubscriptionView
-            subscription={state.subscription}
-            accountContext={accountContext}
-          />
-        </div>
       );
   }
 }

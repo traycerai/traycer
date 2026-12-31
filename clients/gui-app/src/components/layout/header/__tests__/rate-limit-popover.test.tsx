@@ -1,3 +1,8 @@
+import {
+  sharedUser,
+  legacyUser,
+  trialLine,
+} from "@/lib/auth/__tests__/credit-left-fixture";
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -203,6 +208,10 @@ const segmentsState = vi.hoisted<{ cluster: StatusBarRateLimitCluster }>(
     cluster: { kind: "hidden" },
   }),
 );
+vi.mock("@/hooks/auth/use-refresh-credits-at-change", () => ({
+  useRefreshCreditsAtChange: () => {},
+}));
+
 vi.mock("@/hooks/rate-limits/use-status-bar-rate-limit-segments", () => ({
   useStatusBarRateLimitSegments: () => ({
     cluster: segmentsState.cluster,
@@ -4595,6 +4604,111 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     ]);
   });
 
+  it("highlights a plan at 80% used without repeating its amount", () => {
+    const base = authUserFixture({ status: "PRO_V3", withTeam: false });
+    const credit = base.userSubscription.credit;
+    if (!credit) throw new Error("Missing plan credit");
+    mocks.authUser = readyAuthUser({
+      ...base,
+      userSubscription: {
+        ...base.userSubscription,
+        credit: { ...credit, consumedFromPlan: 80 },
+      },
+      creditLeft: {
+        total: 20,
+        lines: [
+          {
+            pays: "any",
+            left: 20,
+            low: true,
+            parts: [
+              {
+                source: "plan",
+                name: null,
+                left: 20,
+                endsAt: null,
+                renewsAt: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    renderPopover();
+    const summary = screen.getByTestId("credit-left-summary");
+    expect(summary.textContent).toBe("$20.00 left");
+    expect(
+      within(summary)
+        .getByText("$20.00 left")
+        .classList.contains("text-warning-foreground"),
+    ).toBe(true);
+  });
+
+  it("shows the Traycer tab only while a free account has trial credit left", () => {
+    const base = authUserFixture({ status: "FREE", withTeam: false });
+    const free = {
+      ...base,
+      userSubscription: {
+        ...base.userSubscription,
+        totalPlanCredits: 0,
+        credit: undefined,
+      },
+    };
+    mocks.authUser = readyAuthUser({
+      ...free,
+      creditLeft: { total: 2, lines: [trialLine] },
+    });
+    const { rerenderPopover } = renderPopover();
+    expect(screen.getByRole("tab", { name: "Traycer Inference" })).toBeTruthy();
+    expect(screen.getByText("$2.00 left")).toBeTruthy();
+    mocks.authUser = readyAuthUser({
+      ...free,
+      creditLeft: {
+        total: 0,
+        lines: [{ pays: "model", left: 0, low: true, parts: [] }],
+      },
+    });
+    rerenderPopover();
+    expect(screen.queryByRole("tab", { name: "Traycer Inference" })).toBeNull();
+  });
+
+  it.each([false, true])(
+    "shows only a total and low-credit notes per account (installed mobile: %s)",
+    (mobile) => {
+      setMobileApp(mobile);
+      mocks.authUser = readyAuthUser(sharedUser);
+      renderPopover();
+      fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
+      const personal = within(
+        screen.getByRole("button", { name: "Use Personal account" }),
+      );
+      const member = within(
+        screen.getByRole("button", { name: "Use acme account" }),
+      );
+      const personalSummary = personal.getByTestId("credit-left-summary");
+      const memberSummary = member.getByTestId("credit-left-summary");
+      expect(
+        Array.from(personalSummary.children, (line) => line.textContent),
+      ).toEqual(
+        mobile
+          ? [
+              "88.00 credits left",
+              "Model use: 2.00 left, For anything: 86.00 left",
+            ]
+          : ["$88.00 left", "Model use: $2.00 left, For anything: $86.00 left"],
+      );
+      expect(
+        Array.from(memberSummary.children, (line) => line.textContent),
+      ).toEqual(
+        mobile
+          ? ["23.00 credits left", "Your budget: 3.00 of 15.00 left"]
+          : ["$23.00 left", "Your budget: $3.00 of $15.00 left"],
+      );
+      expect(screen.queryByTestId("credit-left")).toBeNull();
+      expect(screen.queryByText("Plan")).toBeNull();
+    },
+  );
+
   it("keeps paid team accounts selectable when Personal is ineligible", () => {
     mocks.configured = [];
     mocks.authUser = readyAuthUser(
@@ -4638,15 +4752,14 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     ]);
   });
 
-  it("shows one subscription card per Traycer account and marks the active one", () => {
-    mocks.configured = [];
-    mocks.authUser = readyAuthUser(
-      authUserFixture({ status: "PRO_V3", withTeam: true }),
-    );
+  it("shows fallback meters per Traycer account and marks the active one", () => {
+    mocks.authUser = readyAuthUser(legacyUser);
     renderPopover();
     fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
-    // Shared subscription view: personal plan credit breakdown (30 of 100).
     expect(screen.getByText("$30.00 / $100.00")).toBeTruthy();
+    expect(screen.getByText("$3.00 / $10.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $9.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $20.00")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Use Personal account" }),
     ).toBeTruthy();
