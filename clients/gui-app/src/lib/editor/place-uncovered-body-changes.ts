@@ -527,13 +527,11 @@ function editEqualSeed(
     seed instanceof Y.XmlText
   )
     return { kind: "text", base, local, seed };
-  if (
-    !(
-      base instanceof Y.XmlElement &&
-      local instanceof Y.XmlElement &&
-      seed instanceof Y.XmlElement
-    )
-  )
+  if (!(
+    base instanceof Y.XmlElement &&
+    local instanceof Y.XmlElement &&
+    seed instanceof Y.XmlElement
+  ))
     throw new Error("Incompatible body counterpart");
   const seeded = children(seed);
   const before = children(base);
