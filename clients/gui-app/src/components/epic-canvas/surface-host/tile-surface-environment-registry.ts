@@ -103,6 +103,8 @@ export interface TileSurfacePlacement {
 
 export interface TileSurfacePresentation {
   readonly readOnly?: boolean;
+  /** Only the sender's local first-message Stop can act while the task opens. */
+  readonly establishing?: boolean;
   readonly topLevelVisible: boolean;
   readonly topLevelFocused: boolean;
 }
