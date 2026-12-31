@@ -18,7 +18,6 @@ import {
 import {
   bodySeam,
   doc,
-  EPIC,
   HOST,
   locks,
   mountDraftTile,

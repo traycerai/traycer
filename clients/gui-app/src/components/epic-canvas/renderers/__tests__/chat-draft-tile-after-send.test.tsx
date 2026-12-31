@@ -148,7 +148,9 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (original) => ({
   useIsMobileViewport: () => phone.active,
 }));
 
-afterEach(()=>{ phone.active = false; });
+afterEach(() => {
+  phone.active = false;
+});
 
 function FollowRetry({ chatId }: { readonly chatId: string }) {
   useFollowedChatSessionHandle(EPIC, chatId, HOST);
@@ -257,32 +259,41 @@ describe("ChatDraftTile after Send", () => {
         });
         emitOpeningTurn(callbacks, address, draft.messageId, "retry-turn");
       });
-  }
+    }
 
     return { draft, creates, chat, tabId, startRetryTurn };
   }
 
   it("drops Stop when binding the draft queue failed before the first RPC", async () => {
-    const {draft, creates, chat, startRetryTurn} = await pressSend("retry");
-    const read = Storage.prototype.getItem;
-    const blocked = Promise.withResolvers<void>();
-    const unavailable = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function(this: Storage,key){
-      if (key.includes(":records:") && key.endsWith(draft.id)) {
-        blocked.resolve();
-        throw new Error("Unable to read draft queue");
-      }
-      return read.call(this,key);
-    });
+    const { draft, creates, chat, startRetryTurn } = await pressSend("retry");
+    const read = localStorage.getItem.bind(localStorage);
+    let blocked = false;
+    const unavailable = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (key) {
+        if (
+          key.includes(":records:") &&
+          key.endsWith(encodeURIComponent(draft.id))
+        ) {
+          blocked = true;
+          throw new Error("Unable to read draft queue");
+        }
+        return read(key);
+      });
     try {
-      fireEvent.click(screen.getByRole("button", {name:"Stop"}));
-      await act(async()=>{
-        await blocked.promise;
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await untilClockless(() => blocked || creates.requests.length > 0);
+      expect(blocked).toBe(true);
+      await act(async () => {
         await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
       });
-    } finally {unavailable.mockRestore();}
+    } finally {
+      unavailable.mockRestore();
+    }
     expect(creates.requests).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", {name:"Retry"}));
-    await untilClockless(()=>creates.requests.length===1);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(() => creates.requests.length === 1);
     await answerCreated(creates.answers[0], draft.chatId);
     await startRetryTurn();
     expect(chat.sent).toEqual([]);
@@ -299,7 +310,7 @@ describe("ChatDraftTile after Send", () => {
     async ({ press, lost, twice }) => {
       const { HostRpcError } =
         await import("@traycer-clients/shared/host-transport/host-messenger");
-      const {draft, creates, chat, startRetryTurn} = await pressSend("retry");
+      const { draft, creates, chat, startRetryTurn } = await pressSend("retry");
       const stop = () =>
         fireEvent.click(screen.getByRole("button", { name: "Stop" }));
       const reject = async (index: number, unanswered: boolean) => {
@@ -462,8 +473,8 @@ describe("ChatDraftTile after Send", () => {
 
   it("gives the chat the whole text once when its create is refused as a mismatch with that chat", async () => {
     const { draft, tabId, creates } = await pressSend("thread");
-    fireEvent.click(screen.getByRole("button",{name:"Stop"}));
-    await untilClockless(()=>creates.requests.length===1);
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await untilClockless(() => creates.requests.length === 1);
     type(doc("typed after"));
     chatArrives(draft.chatId);
 

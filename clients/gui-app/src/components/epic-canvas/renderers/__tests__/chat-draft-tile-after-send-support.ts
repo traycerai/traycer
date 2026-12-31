@@ -40,7 +40,10 @@ import {
 // never interact with the folder picker before Send.
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
-  () => ({ ActiveHostWorkspaceControls: () => null, HostWorkspaceSelector: () => null }),
+  () => ({
+    ActiveHostWorkspaceControls: () => null,
+    HostWorkspaceSelector: () => null,
+  }),
 );
 
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
