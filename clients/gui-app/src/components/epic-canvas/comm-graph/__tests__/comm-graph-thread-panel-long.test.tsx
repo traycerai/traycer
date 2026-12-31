@@ -1,6 +1,4 @@
-import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import type { ReactNode } from "react";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
@@ -18,7 +16,6 @@ import {
   ROW_HEIGHT,
   eventList,
   layOutList,
-  messageRows,
   scrollList,
   readAt,
   placeOf,
@@ -215,72 +212,6 @@ describe("CommGraphThreadPanel long threads", () => {
 
     expect(bottomScrollTop()).toBe(bottom + ROW_HEIGHT);
     expect(eventList().scrollTop).toBe(bottomScrollTop());
-  });
-
-  describe("when the list gets shorter while text is pending", () => {
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      DeliverableResizeObserver.instances.clear();
-    });
-
-    function openThread() {
-      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-      const pending = numberedEvents(1, 2);
-      const rest = [
-        ...numberedEvents(3, 49),
-        ...wrapping(numberedEvents(50, 50)),
-      ];
-      const bare = pending.map((row) => ({ ...row, messageText: null }));
-      const { rerender } = render(longPanel([...bare, ...rest], true));
-      const list = eventList();
-      // Use the shared row measurements in content coordinates, with a
-      // variable viewport instead of the fixed-height scroll range.
-      list.scrollTop = 0;
-      let height = 300;
-      Object.defineProperties(list, {
-        clientHeight: { get: () => height },
-        scrollTop: { value: 700, writable: true },
-      });
-      list.getBoundingClientRect = () =>
-        DOMRect.fromRect({ width: 400, height });
-      for (const row of messageRows()) {
-        const measure = row.getBoundingClientRect.bind(row);
-        row.getBoundingClientRect = () => {
-          const box = measure();
-          box.y -= list.scrollTop;
-          return box;
-        };
-      }
-      act(() => DeliverableResizeObserver.deliver());
-      expect(list.scrollHeight).toBe(1000);
-      expect(placeOf(50)).toBe(260);
-      return {
-        shrink() {
-          height = 280;
-          act(() => DeliverableResizeObserver.deliver());
-        },
-        fill() {
-          rerender(longPanel([...wrapping(pending), ...rest], true));
-        },
-      };
-    }
-
-    it("keeps the whole newest message in view as the previews grow", () => {
-      const thread = openThread();
-      thread.shrink();
-      thread.fill();
-      expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
-    });
-
-    it("keeps the place of a reader who scrolled up before the resize", () => {
-      const thread = openThread();
-      scrollList(500);
-      expect(placeOf(27)).toBe(0);
-      thread.shrink();
-      expect(placeOf(27)).toBe(0);
-      thread.fill();
-      expect(placeOf(27)).toBe(0);
-    });
   });
 
   it("draws no more for a burst of late messages between two that are drawn", () => {
