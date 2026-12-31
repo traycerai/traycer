@@ -848,15 +848,9 @@ export async function forceStopHostProcessReporting(
   // `no-host` covers the stale record naming a dead or recycled pid, which
   // is precisely the state that invites the resurrection.
   //
-  // Purge ONLY the instance this stop acted on. A supervisor relaunched
-  // mid-stop (its predecessor crashed for its own reasons) snapshots the
-  // pre-existing stop intent as already served and may publish a REPLACEMENT
-  // host's pid.json inside this window - an unconditional unlink would
-  // delete the replacement's record, leaving that host running but
-  // undiscoverable, with the absence read as a deliberate stop nothing will
-  // recover. Re-read and remove only on an exact instance match (pid + start
-  // identity, the same pair that gated the signals). Best-effort either way:
-  // the stop itself already succeeded.
+  // A relaunched supervisor can publish a replacement during stop.
+  // Only purge a matching pid and start identity to keep that replacement
+  // discoverable. Cleanup is best effort because stop already succeeded.
   if (
     (outcome.kind === "stopped" || outcome.kind === "no-host") &&
     actedOn !== null

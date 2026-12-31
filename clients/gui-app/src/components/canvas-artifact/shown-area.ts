@@ -24,7 +24,6 @@ export function area(edges: Edges): ScreenArea {
   };
 }
 
-/** Where `a` and `b` meet, or null where they do not. */
 export function meet(a: Edges, b: Edges): Edges | null {
   const left = Math.max(a.left, b.left);
   const top = Math.max(a.top, b.top);
@@ -77,7 +76,6 @@ export const UNCLIPPED: Clips = {
   fixed: WHOLE_SCREEN,
 };
 
-/** The part of the screen a box placed by `position` (its CSS) shows in. */
 export function clipFor(position: string, clips: Clips): Edges {
   if (position === "fixed") return clips.fixed;
   if (position === "absolute") return clips.absolute;
@@ -97,7 +95,6 @@ function clipsContent(style: CSSStyleDeclaration): boolean {
   );
 }
 
-/** `clip`, cut to `rect` in each direction its box clips what it holds. */
 function cutByOverflow(
   clip: Edges,
   rect: DOMRect,
@@ -113,10 +110,7 @@ function cutByOverflow(
   };
 }
 
-/**
- * What shows of the boxes in a box that itself shows in `clip`, where `clips`
- * is what shows around it.
- */
+/** `box.clip` bounds the box itself. `clips` describes its surroundings. */
 export function clipsInside(
   box: {
     readonly style: CSSStyleDeclaration;

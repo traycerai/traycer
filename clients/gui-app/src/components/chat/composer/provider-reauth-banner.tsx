@@ -309,14 +309,9 @@ function BannerRefreshButton() {
   );
 }
 
-// The reconnect methods to offer a signed-out (web-login) provider. `canOauth`
-// requires a local host (the sign-in loopback runs on the host's machine) plus
-// a declared OAuth login argv - non-null, empty included, see the note at the
-// check itself; `envVars` are the credential vars the
-// paste form can write (an API key / OAuth token) via `providers.setEnvOverride`,
-// which works on any host. Both are reconnect affordances - distinct from a
-// *rejected* credential, which never reaches here (it surfaces as a generic error
-// row; API-key-only providers like Cursor have no capability and no banner).
+// Reconnect signed-out providers. Rejected credentials surface as errors.
+// Headless OAuth needs a local host for loopback unless the provider marks
+// login remote-safe. The paste form can set credential overrides on any host.
 function deriveLoginOptions(
   state: ProviderCliState | null,
   isLocalHost: boolean,
@@ -350,17 +345,8 @@ function deriveLoginOptions(
   // this surface and the two gate helpers, so they cannot answer differently
   // for the same provider.
   const canTerminalLogin = providerSupportsTerminalLogin(loginCapability);
-  // A headless login needs a non-null argv - and ONLY non-null. `[]` used to
-  // be rejected here too, on the reasoning that the host would spawn the bare
-  // binary under piped stdio, which for an interactive-TUI CLI opens no
-  // browser and hangs this banner on "Waiting for browser sign-in…". That
-  // reasoning no longer covers the empty case: the ACP-authenticate providers
-  // spawn a server and drive the ACP `authenticate` method, needing no
-  // subcommand, so `[]` is their real sign-in (antigravity). The host gates
-  // that on its own table and answers an actually-inert argv with an error -
-  // guessing here instead stripped the OAuth option from the banner of the one
-  // provider it was meant to serve. (The terminal row above has no such
-  // constraint - a TUI is what it is for.)
+  // ACP providers can authenticate through their server without a
+  // subcommand, so [] is valid. The host rejects an unusable argv.
   const oauthApplies =
     !canTerminalLogin &&
     oauthArgs !== null &&
@@ -465,9 +451,6 @@ export function ProviderReauthBanner({
       null,
     [directory.data, tabHostId],
   );
-  // OAuth runs a localhost loopback on the host's machine, so the reconnect
-  // button is only offered when the tab's host is local; remote hosts fall
-  // through to the "reconnect from the CLI" stub.
   const isLocalHost = tabEntry?.kind === "local";
   // TAB-bound, not scope-bound — which is why this cannot go through
   // `useScopedHostBinding` (it takes a `HostScope`; there is none here). Listed
@@ -722,9 +705,8 @@ function TerminalLoginRow({
  * Settings reauth panel use (`mode: "reauth"`, `existingProfileId: null` -
  * see that hook's doc comment for how it resolves this without a profile).
  * This gets keepalive, code-paste validation, and bounded auto-restart for
- * free; on success there is still no distinct "reconnected" state here -
- * the flow returns to `start` and the reauth gate's own live subscription
- * unmounts this banner, exactly like before code paste existed.
+ * free. On success the flow returns to `start` and the gate's live
+ * subscription unmounts the banner.
  */
 function OAuthReauthForm({
   providerId,
@@ -839,11 +821,8 @@ function OAuthReauthForm({
     );
   }
 
-  // "start" and "cancelled" both fall back to the Sign in button - a
-  // cancelled ambient reconnect reverts straight to it, same as before code
-  // paste existed. An ordinary "starting" keeps showing it too,
-  // pending/disabled, the same way the original single-mutation form did (no
-  // separate intermediate row).
+  // Show Sign in again after cancellation. Keep it disabled while starting
+  // until a longer wait replaces it with the progress row above.
   return (
     <div className="flex flex-col gap-2">
       <div>

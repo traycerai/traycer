@@ -8,15 +8,10 @@
  * lock format then fails THIS test, instead of silently degrading every
  * reader (host included) to permanent `indeterminate`.
  *
- * Cold-review F6: the identity/start-time assertions must be non-vacuous.
- * `null === null` proves nothing about a parser that read a misspelled or
- * removed key, so the identity case below forces a deterministic non-null
- * value (the writer records `process.pid`'s own stamp, and the test process
- * is by definition alive) rather than accepting whatever the platform probe
- * happened to return. Supplemental liveness (`supervisedProcessGroupId`,
- * `retainOnPublisherDeath`) is driven through the real rebind path so drift
- * in either key is caught too, including the plain-vs-supplemental branch
- * those fields select.
+ * Skip the identity case if the platform cannot supply both start stamps.
+ * Two nulls could hide a misspelled key. The real rebind path checks both
+ * supplemental keys (`supervisedProcessGroupId` and `retainOnPublisherDeath`)
+ * and the plain-vs-supplemental branch they select.
  */
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -202,15 +197,9 @@ describe("parseAttemptLockHolder vs the real writer's LockMetadata", () => {
     expect(attemptHolderUsesPlainIdentityProbe(holder)).toBe(false);
   });
 
-  // Release must key retention on the OUTSTANDING PUBLICATION, never on the
-  // publisher's pid. The rule previously read `current.pid !== meta.pid && (
-  // group || retain)`, where the pid comparison stood in for "the publication
-  // has not been handed back yet". That proxy held only while a supervising
-  // parent never published its own pid mid-session. The maintenance lease now
-  // does exactly that - it publishes the executing process across an
-  // in-process action - so a handback that fails before its rename leaves the
-  // parent published with the group flags still set, and the pid-keyed rule
-  // then UNLINKED a lock whose actuator group was still alive.
+  // An in-process lease publishes its own pid. If handback fails before
+  // rename, the group flags remain set and the actuator group may still be
+  // alive. Release must retain the lock even when the publisher pid matches.
   const lockExists = async (dir: string): Promise<boolean> => {
     try {
       await readFile(updateAttemptLockPath(dir), "utf8");

@@ -55,7 +55,6 @@ export type HostQuitVerdict =
   | ({ readonly kind: "busy" | "idle" } & HostQuitStatusFacts);
 
 export interface LocalHostQuitStatus {
-  /** The host the list and the stop are bound to. */
   readonly localHostId: string | null;
   readonly verdict: HostQuitVerdict;
   /**
@@ -64,7 +63,6 @@ export interface LocalHostQuitStatus {
    * `localHostId` before it answers.
    */
   readonly liveLocalHostIdNow: () => string | null;
-  /** Discard the current answer and read the host again. */
   readonly recheck: () => void;
 }
 
@@ -158,7 +156,6 @@ function negotiatedStatusMinor(hostId: string): number | null {
 
 interface VerdictInput {
   readonly hasLocalEntry: boolean;
-  /** The entry has an address to dial (`looksDialable`). */
   readonly dialable: boolean;
   /** This renderer can send the host a request (readiness `canExecute`). */
   readonly canAsk: boolean;
@@ -173,13 +170,8 @@ interface VerdictInput {
 }
 
 /**
- * Ordered: no entry is settled absence; an entry with no address is a host
- * that is not serving, decided at once rather than after a read that could
- * never be sent; a fresh answer beats everything after it, including a
- * timeout that raced it; a serving host this renderer cannot ask is a
- * question we could not put (signed out, credentials refreshing), never
- * absence and never a host that did not answer; a failed or overdue read is
- * "can't tell", never idle.
+ * On a dialable route a fresh answer wins even if a timeout raced it. Missing
+ * credentials or a failed read cannot establish absence or idleness.
  */
 export function decideVerdict(input: VerdictInput): HostQuitVerdict {
   if (!input.hasLocalEntry) return { kind: "no-local-host" };

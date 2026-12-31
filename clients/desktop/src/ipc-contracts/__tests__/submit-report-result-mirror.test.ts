@@ -24,16 +24,9 @@ const GUI_APP_TYPES_PATH = join(
 );
 
 /**
- * Extracts the body of `export type <typeName> = ...;` - from just after the
- * `=` up to (not including) the top-level `;` that closes the alias, tracked
- * by brace/paren depth so a `;` inside one of the union's object arms (every
- * arm here is `{ readonly status: "..."; ... }`) is never mistaken for the
- * terminator.
- *
- * Throws loudly, naming the file and the type, when the declaration cannot
- * be found or its terminator never closes - a regex that silently matched
- * nothing (or matched the wrong, unrelated snippet) here would make this
- * whole test pass while comparing nothing.
+ * Stop at the top-level semicolon because object arms have their own.
+ * Fail on missing declarations or terminators to avoid comparing empty
+ * matches. The scanner assumes quoted strings contain no delimiters.
  */
 function extractTypeAliasBody(
   source: string,
@@ -67,7 +60,7 @@ function stripComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
-/** Splits a union body into its top-level `|`-separated arms, depth-aware so a `|` inside an arm's object literal is never mistaken for a union separator (none of these arms happen to contain one, but this must not silently assume that). */
+/** Split only at top-level union separators. */
 function splitUnionArms(unionBody: string): readonly string[] {
   const arms: string[] = [];
   let depth = 0;
@@ -85,7 +78,6 @@ function splitUnionArms(unionBody: string): readonly string[] {
   return arms;
 }
 
-/** Collapses all whitespace runs to a single space and trims - makes the comparison indifferent to formatting differences (line breaks, indentation) between the two files. */
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }

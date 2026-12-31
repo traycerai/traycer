@@ -2,20 +2,12 @@
  * The search field every Epic panel search renders - the sidebar's agent and
  * artifact header searches, and the mobile switcher's category searches.
  *
- * One component, because a search field is a thing users recognize by sight:
- * the leading magnifier, the trailing clear, the `…` in the placeholder, the
- * suppressed autocomplete and spellcheck. Three surfaces hand-rolling that
- * shape is three surfaces that drift apart on the details nobody re-checks.
- *
  * What a caller owns is the MOUNT, not the field: where the DOM lands (the
  * sidebar portals it into a header slot it traded its title row for; the
  * switcher renders it inline), whether the caret is taken on mount, and where
  * the query is stored. What the field owns is everything the user sees.
  *
- * `onClose` is null for a RESTING field - one that is always present rather
- * than a mode entered and left. Such a field has nothing to close, so it shows
- * no `esc` affordance and claims no keyboard the surface may not have.
- * `onClear` is null for a field that offers no clear affordance at all.
+ * A null `onClear` hides the clear button.
  *
  * On a phone every one of these renders the SAME box, regardless of which panel
  * it belongs to: a filter that looks like one thing in one category and another
@@ -41,15 +33,7 @@ import {
 } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
 
-/**
- * The one phone treatment: the git-diff repo switcher's box, literally - its
- * `h-8` included. That box is the one that was chosen by eye on a phone, and
- * its proportions are part of what was chosen; a taller field wearing the same
- * border reads as a different control, not as that one.
- *
- * The `!` modifiers are not decoration - the `InputGroup` primitive sets its own
- * height and shadow, and a bare utility would tie rather than win.
- */
+// Keep the phone field at the git-diff repo switcher's `h-8` height.
 // The `!` is not decoration - `InputGroup` sets its own height, and a bare
 // utility would tie rather than win. The rest of the treatment is
 // `variant="search"` at the call site.
@@ -117,9 +101,7 @@ export function PanelSearchField({
   /**
    * Which `InputGroup` surface this field is. `search` is the resting box a
    * panel puts in its own body; `filter` is the borderless one inside a panel
-   * HEADER, which the two git-diff views used to pass as four classes through
-   * `className` - invisible to the restyle rule until `className` moved to
-   * this parameter list.
+   * header.
    */
   readonly variant?: "search" | "filter";
 }) {

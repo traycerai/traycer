@@ -12,11 +12,9 @@ import {
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "../__fixtures__/host-status-golden-fixture";
 
 /**
- * Strict-parse invariant (S5 / fix #5, mechanism 2): the client consumer
- * (`remote-fetcher.ts`) must fail loud on a server-added field instead of
- * silently stripping it. `.strict()` is not deep in Zod, so the negative
- * cases below probe every nesting level the fixture touches, not just the
- * top one.
+ * The client in `remote-fetcher.ts` must fail loudly on unknown server
+ * fields. Zod’s `.strict()` is shallow, so probe every nesting level
+ * represented in the fixture.
  */
 describe("host-status.ts strict parsing", () => {
   it("parses the golden fixture unchanged at every level", () => {
@@ -156,8 +154,6 @@ const RELEASED_HOST_LIST_ITEM_SCHEMA_AT_76459F8D = z
 
 describe("commandInterpreter — why the cloud DTO needs a consumer opt-in", () => {
   it("keeps the UN-OPTED response parseable by the released schema", () => {
-    // The whole compatibility claim in one assertion: a client built before
-    // this field existed still parses a default `GET /api/v3/hosts`.
     expect(
       RELEASED_HOST_LIST_ITEM_SCHEMA_AT_76459F8D.safeParse(
         HOST_LIST_ITEM_GOLDEN_FIXTURE,
@@ -177,7 +173,6 @@ describe("commandInterpreter — why the cloud DTO needs a consumer opt-in", () 
     expect(
       RELEASED_HOST_LIST_ITEM_SCHEMA_AT_76459F8D.safeParse(opted).success,
     ).toBe(false);
-    // An explicit null is no gentler: it is the same unexpected KEY.
     expect(
       RELEASED_HOST_LIST_ITEM_SCHEMA_AT_76459F8D.safeParse({
         ...HOST_LIST_ITEM_GOLDEN_FIXTURE,

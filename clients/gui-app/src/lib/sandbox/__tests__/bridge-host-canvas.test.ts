@@ -454,7 +454,6 @@ describe("canvas requests", () => {
     harness.host.receive(respond(requests()[0], { nonce: NONCE }));
     await vi.advanceTimersByTimeAsync(0);
     expect(requests()).toHaveLength(2);
-    // The latest state of each, and once.
     expect(requests()[1].params).toEqual({
       images: [
         ...Array.from({ length: 62 }, (_, index) => image(index + 1, false)),
@@ -1038,7 +1037,6 @@ describe("canvas page errors outside a healthy ready page", () => {
   const documentReady = (nonce: string, height: number) =>
     notification(DOCUMENT_READY, { nonce, height });
 
-  /** Every other canvas channel stays shut on a crashed page. */
   async function expectOtherChannelsShut(harness: Harness): Promise<void> {
     harness.host.receive(
       notification("traycer/canvas/relative-link", {

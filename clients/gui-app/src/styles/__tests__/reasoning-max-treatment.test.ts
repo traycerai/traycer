@@ -69,9 +69,7 @@ describe("reasoning slider max treatment (index.css)", () => {
   });
 
   it("builds the max fill out of the two tokens and no literal hue, as a crossfade over the range", () => {
-    // The gradient now lives on the range's `::after` (a crossfade), not on
-    // `.reasoning-effort-max-range` itself - that class only toggles the
-    // overlay's opacity.
+    // The max class crossfades the gradient by changing overlay opacity.
     const overlay = /\.reasoning-effort-range::after\s*\{([^}]*)\}/.exec(
       INDEX_CSS,
     );
@@ -91,7 +89,6 @@ describe("reasoning slider max treatment (index.css)", () => {
     );
 
     const glow = /\.reasoning-effort-max-glow\s*\{([^}]*)\}/.exec(INDEX_CSS);
-    // The bloom is gone - a fine 1px edge, still token-built, no literal hue.
     expect(glow?.[1]).toContain("var(--reasoning-max-accent)");
     expect(glow?.[1]).toContain("color-mix");
     expect(glow?.[1]).toContain("0 0 0 1px");
@@ -141,8 +138,6 @@ describe("reasoning slider max treatment (index.css)", () => {
       "reasoning-effort-thumb-core",
       "--reasoning-max-ring",
       "--reasoning-max-halo",
-      // Replaced by the inline `color-mix()` on `.reasoning-effort-max-glow`
-      // once the bloom's blur/spread glow gave way to the fine edge.
       "--reasoning-max-glow",
       "--reasoning-max-edge",
     ]) {

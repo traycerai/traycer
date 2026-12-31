@@ -21,7 +21,6 @@ const file: CanvasFixtureFile = {
   order: [A, B],
 };
 
-/** The slice of `useCanvasPresentation`'s result these tests exercise. */
 interface PresentationHarnessResult {
   readonly liveBoards: ReadonlySet<string>;
   readonly activeBoards: ReadonlyMap<string, "visible" | "preload">;

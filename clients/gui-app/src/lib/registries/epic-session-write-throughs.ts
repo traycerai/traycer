@@ -1,39 +1,13 @@
 /**
- * The three write-throughs a LIVE epic session owns: what the session knows
- * that lives somewhere a session is not read from.
+ * The controller attaches writers per live handle, even for tabs with no
+ * mounted surface. Mirror names to open tabs and update titles and home in
+ * the caches because `epic.listTasks` refreshes manually.
  *
- *  - the TAB NAME: the canvas store's tab record mirrors the session's title,
- *    so a restored or released tab still reads its name;
- *  - the HISTORY / task-context TITLE: `epic.listTasks` is manual-refresh
- *    only, so the open epic's stream is the only live source of a generated
- *    title for those caches;
- *  - the HOME marker: the same caches' `home`, for the same reason.
- *
- * All three used to be React effects - one in the mounted epic route, two in
- * `EpicSessionProvider` - so they ran only while something was on screen. A
- * session now exists without a surface (the tab-owned controller), and a
- * title that lands on a never-activated tab has to reach the tab record and
- * History just the same. They are attached per live handle by the controller
- * (`lib/registries/epic-session-controller.ts`), which owns WHEN; this module
- * owns WHAT, and nothing else writes a tab name from a session.
- *
- * Every write re-checks two things first.
- *
- * `isCurrent`: the subscriptions are torn down on every path that drops the
- * handle, but a store or Query-cache notification already in flight when that
- * happens must not write into the next identity's caches, and detaching
- * cannot recall it.
- *
- * {@link isEpicSessionLive}: a session is an AUTHORITY only while it is live.
- * The mounted effects got that for free - a mounted session is one the user
- * is looking at on a connected host - and a warm one does not: it can sit
- * unmounted on a host that went away, holding a title the user has since
- * changed from History (`useEpicUpdateTitle` patches the caches on RPC
- * success and never touches this store). Re-applying its title then REVERTS
- * the rename, on every host's caches, on every fetch. So while the session is
- * not live the subscriptions stay attached and write nothing; the liveness
- * facts live in the same store, so the transition back to live is itself a
- * store notification and the store halves flush whatever changed meanwhile.
+ * Recheck identity on each write. Detaching cannot recall a notification
+ * already in flight when the account changes. Also require a loaded snapshot
+ * and an open host transport. A disconnected session could undo a History
+ * rename that updated the caches without touching this store. Stay subscribed
+ * so the store can flush changes when the session becomes live again.
  */
 import type {
   Query,
@@ -78,13 +52,8 @@ export interface EpicSessionWriteThroughSpec {
 
 export interface EpicSessionWriteThroughs {
   /**
-   * Run every writer against the session's CURRENT state, synchronously.
-   *
-   * The writers are store subscribers, and so is whoever is about to let the
-   * session go (the controller's metadata hold). Subscriber order decides who
-   * sees a title first, and the one that releases demand can evict the
-   * session - detaching these - before they have run. The owner calls this
-   * before releasing, so no ordering can lose a write.
+   * Flush synchronously before releasing demand. A subscriber can evict the
+   * handle and detach the writers before they see the same title update.
    */
   flush(): void;
   /**
@@ -118,21 +87,6 @@ function normalizeGeneratedTitle(title: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/**
- * MIRRORS the session title onto every open tab record of the epic.
- *
- * The record is a mirror, not a second source: a user renames an EPIC (the
- * strip's inline rename enqueues `update-epic-title` on the session), never a
- * tab record, so the session's title already IS the user's name and writing it
- * through cannot lose one. The mounted effect this replaces overwrote
- * unconditionally for that reason, and so does this.
- *
- * One narrowing: an absent title is never written. The mounted effect skipped
- * only the empty string; this also skips the placeholders
- * (`isRealEpicTitle`), because the controller's demand rule reads the record -
- * "this tab still has no real name" - and a host-synthesized "Untitled"
- * written over an empty record would be this module inventing a name.
- */
 interface AttachedWriter {
   readonly flush: () => void;
   readonly detach: () => void;
@@ -142,6 +96,8 @@ function mayWrite(spec: EpicSessionWriteThroughSpec): boolean {
   return spec.isCurrent() && isEpicSessionLive(spec.handle);
 }
 
+// Renames change the epic. Tabs mirror it, but empty or placeholder names
+// must leave demand for a real title intact.
 function attachTabNameSync(spec: EpicSessionWriteThroughSpec): AttachedWriter {
   const refresh = (): void => {
     if (!mayWrite(spec)) return;
@@ -160,16 +116,8 @@ function attachTabNameSync(spec: EpicSessionWriteThroughSpec): AttachedWriter {
 }
 
 /**
- * Patches the History and task-context caches with a generated title.
- *
- * BOTH halves are load-bearing. The store subscription relays a title change;
- * the Query-cache subscription re-applies the current title when a late
- * `epic.listTasks` / task-contexts result lands, which would otherwise put
- * the pre-generation title back over the patch.
- *
- * Any host's caches for this user (`hostId: null`), for the reason given at
- * {@link attachHomeCacheSync}: the title is the epic's, and the History list
- * showing it can be served by a host other than the session's.
+ * Write title changes for this user across hosts. Reapply on late History
+ * and task-context results so they cannot restore a pre-generation title.
  */
 function attachTitleCacheSync(
   spec: EpicSessionWriteThroughSpec,
@@ -330,20 +278,9 @@ function hasOnlyRequestedMetadata(
 }
 
 /**
- * Keeps the History list's `home` marker in step with the OPEN epic's own
- * durability - `s4-promotion-task-list-invalidation`, folded into
- * `s5-status-truthfulness`.
- *
- * Sibling of {@link attachTitleCacheSync}, and here for the same reason:
- * `epic.listTasks` is manual-refresh-only, the open epic's stream is the only
- * live source of the fact, and a Zustand store has no query client to push it
- * from. The two writes this repairs are a local-first `epic.create` (whose
- * `TaskLight` cache patch cannot carry `home` at all) and a promotion
- * completing (which previously updated only the open-epic store).
- *
- * `getTaskContexts` is INVALIDATED rather than patched: its `localHomedTaskIds`
- * is a response-level sibling list, so there is no per-row edit to make, and
- * that query is the tab strip's only source of the marker.
+ * Update History from the session because creation can omit home and
+ * promotion can change it without a list refresh. Invalidate task contexts
+ * for the tab strip because `localHomedTaskIds` belongs to the whole response.
  */
 function attachHomeCacheSync(
   spec: EpicSessionWriteThroughSpec,
@@ -355,20 +292,14 @@ function attachHomeCacheSync(
   const syncHome = (): void => {
     if (!mayWrite(spec)) return;
     const state = handle.store.getState();
-    // Only a FRESH cloud-status frame for this open cycle is evidence. The
-    // pre-connect default is not a statement about home, and writing it into
-    // the cache would be this window inventing the very fact it is here to
-    // relay.
+    // Require a fresh frame from this open cycle. The initial default proves
+    // nothing about home.
     if (!state.hasFreshCloudSyncStatus) return;
     const status = state.durabilityStatus ?? null;
-    // A fresh frame WITHOUT the datum from a peer that negotiated `@1.4`
-    // or `@1.5` is the cloud answer, not silence: through `@1.5` the enum
-    // has no `cloud` member, so an epic that just finished promotion
-    // against such a host reports its new home by omitting the key - and
-    // returning here left the History row `home: "local"` (Pin withheld)
-    // until a manual refresh. A `@1.6` peer (`durabilityLegsNegotiated`)
-    // says `cloud` positively; its omission means unknown and stays out.
-    // Same version-aware rule as `useEpicCommentRoomAvailability`.
+    // Treat omission as cloud only when durability status is negotiated
+    // without the newer durability fields. This covers epic.subscribe
+    // 1.4–1.5 and epic.status.subscribe 1.0. Otherwise omission leaves
+    // the cached home unchanged.
     const omittedByPre16Peer =
       status === null &&
       state.durabilityStatusNegotiated &&
@@ -376,13 +307,8 @@ function attachHomeCacheSync(
     if (status === "unknown" || (status === null && !omittedByPre16Peer)) {
       return;
     }
-    // `paused` says nothing about home. An unpromoted epic whose promotion
-    // was blocked (entitlement, access) goes `promoting` -> `paused` and is
-    // still local-homed; a cloud-homed epic paused over orphaned local
-    // edits is not. Writing `false` for both patched History and the
-    // last-known caches as though a cloud task existed for the first kind -
-    // enabling Pin and dropping local-home treatment until a list refresh
-    // corrected it. Keep whatever home the caches already hold.
+    // A blocked promotion can pause locally and orphaned edits can pause a
+    // cloud task. Preserve cached home to avoid enabling Pin on a local task.
     if (status === "paused") {
       // A blocked first sync should leave the task in its computer's group.
       useHostLocalTasksStore.getState().endTaskSync(userId, epicId);
@@ -391,25 +317,16 @@ function attachHomeCacheSync(
     const localHome = status === "local" || status === "promoting";
     if (localHome === lastSyncedLocalHome) return;
     lastSyncedLocalHome = localHome;
-    // EVERY host's caches for this user, not the session host's. Where an
-    // epic is durable is a property of the epic, and the surfaces holding
-    // the marker are app-wide: History and the tab strip's pin batch
-    // (`useEpicTaskPinnedStates`, on `useHostClient()`) key under the
-    // EFFECTIVE host, which need not be the host this Epic's session lives
-    // on. Scoped to the session host, a promotion on host B left host A's
-    // `home: "local"` rows and its infinite-stale `getTaskContexts` batch
-    // untouched, so the tab's Pin action stayed unresolved for the life of
-    // the cache.
+    // Patch this user's caches across hosts. History and tab pinning can
+    // read a different host's cached home long after a promotion.
     setEpicLocalHomeInCloudTaskCaches(
       queryClient,
       { hostId: null, userId },
       epicId,
       localHome,
     );
-    // The retained "Show more" tails live in the pages store, exactly as
-    // they do for the pin patch - a promoted row loaded through pagination
-    // kept `home: "local"` (and its cloud-only actions disabled) until a
-    // reset or refresh without this half.
+    // Paginated rows live separately. Update them too so a promoted row
+    // can offer cloud actions.
     setCloudEpicTasksPageLocalHomeForUser(userId, epicId, localHome);
     void queryClient.invalidateQueries({
       predicate: (query) => mayReadEpicHome(query, epicId),

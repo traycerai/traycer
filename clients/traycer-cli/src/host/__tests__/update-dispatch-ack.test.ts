@@ -18,8 +18,6 @@ import {
   type UpdateDispatchAckDecision,
 } from "../update-dispatch-ack";
 
-// Direct unit suite for the §5.2.8 child-side ACK writer.
-
 const roots: string[] = [];
 
 async function freshHome(): Promise<string> {

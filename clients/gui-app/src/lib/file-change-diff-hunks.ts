@@ -113,10 +113,8 @@ const DIFF_COUNT_CACHE_LIMIT = 512;
 const diffCountCache = new Map<string, DiffLineCounts>();
 
 /**
- * Fingerprint of one side of a diff. A `null` side - a created or deleted
- * file - gets its own sentinel rather than skipping the cache entirely.
- * Bulk creation is exactly the shape that produces the most rows per frame,
- * so it is the shape that needs the memo most.
+ * A distinct marker for a missing side keeps creates and deletes cacheable,
+ * especially when a single frame adds many files.
  */
 function sideFingerprint(content: string | null): string {
   return content === null ? "~" : contentFingerprint(content);

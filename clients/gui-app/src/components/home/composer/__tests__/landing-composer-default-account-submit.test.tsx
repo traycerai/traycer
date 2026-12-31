@@ -532,9 +532,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
   });
 
   it("holds a staged send on an uncached source error until the named account is available", async () => {
-    // The harness signs user-a in; a staged send is handed to its task only
-    // while this window's account stores are that account's too, as they are
-    // once a person is signed in.
+    // Staged sends require account stores bound to the signed-in user-a.
     const previousTarget = boundAccountPreferences();
     bindAccountPreferences({
       accountId: "user-a",

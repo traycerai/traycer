@@ -41,9 +41,6 @@ describe("ownProcessStartIdentityAsync", () => {
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
-  // While one probe is in flight, concurrent callers share it rather than
-  // each starting their own - and once it settles, later calls are served
-  // from the cache instead of a fresh probe.
   it("concurrent calls while a probe is in flight share one reader call and the same answer", async () => {
     const mod = await loadFreshModule();
     const reader = vi.fn(async (_pid: number) => "linux:boot-a 4242");
@@ -56,16 +53,12 @@ describe("ownProcessStartIdentityAsync", () => {
     expect(reader).toHaveBeenCalledTimes(1);
     await expect(first).resolves.toBe("linux:boot-a 4242");
     await expect(second).resolves.toBe("linux:boot-a 4242");
-    // A call after settlement is served from the cache as well.
     await expect(mod.ownProcessStartIdentityAsync()).resolves.toBe(
       "linux:boot-a 4242",
     );
     expect(reader).toHaveBeenCalledTimes(1);
   });
 
-  // A failed probe is remembered only for the retry window - within it,
-  // repeated calls are answered from memory with no new probe; past it, the
-  // next call probes again, and a stamp it finds is cached for good.
   it("a null answer is remembered for the retry window, then probed again and cached", async () => {
     vi.useFakeTimers();
     try {
@@ -78,12 +71,10 @@ describe("ownProcessStartIdentityAsync", () => {
       await expect(mod.ownProcessStartIdentityAsync()).resolves.toBeNull();
       expect(reader).toHaveBeenCalledTimes(1);
 
-      // Still within the window: answered from memory, no new probe.
       await vi.advanceTimersByTimeAsync(mod.OWN_START_IDENTITY_RETRY_MS - 1);
       await expect(mod.ownProcessStartIdentityAsync()).resolves.toBeNull();
       expect(reader).toHaveBeenCalledTimes(1);
 
-      // Past the window: probes again, and this time it succeeds.
       reader.mockImplementation(async (_pid: number) => "linux:boot-a 4242");
       await vi.advanceTimersByTimeAsync(2);
       await expect(mod.ownProcessStartIdentityAsync()).resolves.toBe(
@@ -91,8 +82,6 @@ describe("ownProcessStartIdentityAsync", () => {
       );
       expect(reader).toHaveBeenCalledTimes(2);
 
-      // Once cached, later calls never call the reader again, however long
-      // afterwards they run.
       await vi.advanceTimersByTimeAsync(mod.OWN_START_IDENTITY_RETRY_MS * 5);
       await expect(mod.ownProcessStartIdentityAsync()).resolves.toBe(
         "linux:boot-a 4242",
@@ -103,11 +92,7 @@ describe("ownProcessStartIdentityAsync", () => {
     }
   });
 
-  // A REJECTING probe must settle to null rather than throwing out of
-  // `ownProcessStartIdentityAsync`, and is retried on the same window as an
-  // ordinary null answer - the old contract cached the rejection's null
-  // forever, so a single timed-out probe on a loaded machine cost the
-  // desktop its presence record for the process's whole life.
+  // Caching a rejection forever could cost the desktop its presence record.
   it("a rejecting probe settles null instead of throwing, and is retried after the window", async () => {
     vi.useFakeTimers();
     try {
@@ -137,8 +122,6 @@ describe("ownProcessStartIdentityAsync", () => {
     }
   });
 
-  // Once a stamp is cached, it is final - a reader rigged to answer
-  // something else afterwards is never even consulted, from either read.
   it("a cached stamp is never replaced, and neither reader is consulted again", async () => {
     const mod = await loadFreshModule();
     const asyncReader = vi.fn(async (_pid: number) => "linux:boot-a 1111");
@@ -200,12 +183,8 @@ describe("ownProcessStartIdentity (sync)", () => {
   });
 });
 
-// A FAILED sync probe must not suppress the very next
-// async read. Only an ASYNC failure should open the
-// `OWN_START_IDENTITY_RETRY_MS` window; today the sync failure's
-// `ownStartIdentityFailedAtMs` is the same field the async path consults, so
-// a supervisor whose lock acquisition's sync probe timed out gets `null`
-// back from the async read too, immediately, with no probe at all.
+// Only an async failure starts the retry window. A sync timeout must leave
+// the supervisor free to try an async read immediately.
 describe("a sync failure must not suppress the immediately-following async read", () => {
   it("probes async right after a failed sync read, instead of answering from the sync failure's memory", async () => {
     const mod = await loadFreshModule();

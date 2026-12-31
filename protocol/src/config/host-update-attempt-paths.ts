@@ -1,8 +1,6 @@
 import { join } from "node:path";
 
-// The two host-home resources the update transaction is built on (Host
-// update progress tech plan §1.1). They are deliberately SEPARATE files
-// with separate lifetimes:
+// The update lock and record have separate lifetimes.
 //
 //   update-attempt.lock  - the execution authority. A path-based
 //                          `cross-process-lock` file; exists only while a
@@ -13,8 +11,7 @@ import { join } from "node:path";
 //                          segment (a parked or terminal attempt has a
 //                          record and deliberately no lock).
 //
-// Neither replaces the legacy `update-progress.json` marker, which remains
-// untouched and authoritative until the cutover ticket retires it.
+// The legacy `update-progress.json` marker has its own path and format.
 //
 // ### Why these take a directory instead of an `Environment`
 //

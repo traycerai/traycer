@@ -412,8 +412,7 @@ describe("chatTurnMinimapItems and who typed a message", () => {
 /**
  * The rail's geometry effect measures the transcript container, which forces a
  * layout while the virtualized list is measuring its own rows - so the gate
- * that decides whether it runs at all is worth pinning on its own. It lost its
- * only direct coverage when the old overlay suite went.
+ * that decides whether it runs at all is worth pinning on its own.
  */
 describe("shouldRunChatTurnMinimapRail", () => {
   it.each([

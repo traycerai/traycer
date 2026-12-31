@@ -34,11 +34,6 @@ function PopoverTrigger({
  * What the popover's own box contributes, which is a fact about what the
  * caller put inside it rather than about the popover.
  *
- * All three were being assembled by hand, and the copies disagreed: 19 sites
- * wrote `p-0`, 15 of them `gap-0`, and the four largest added `rounded-xl
- * overflow-hidden` on top. Three sites also restated `p-2.5` / `gap-2.5`,
- * which is what the default already sets.
- *
  * - `padded` — the popover IS the surface: a sentence, a small form, a few
  *   controls, laid out on the popover's own gutter and rhythm.
  * - `bare` — the content draws its own edges (a command list, a picker whose

@@ -278,11 +278,8 @@ describe("<BundleFileSection /> image routing", () => {
     );
   });
 
-  // The compact height bound now lives INSIDE `ImageDiffView` itself (it
-  // needs both sides' decoded dimensions, which only it has - see
-  // `image-diff-view.test.tsx` for the sizing contract); `ImageDiffView` is
-  // mocked at this routing level, so there is no wrapper class to pin here
-  // anymore.
+  // ImageDiffView is mocked here. Its compact height depends on both decoded
+  // sizes, so image-diff-view.test.tsx checks it.
 
   it("routes SVG files to compact ImageDiffView even though git marks them as text", () => {
     const changedFile = file({ path: "assets/icon.svg", isBinary: false });
@@ -404,8 +401,6 @@ describe("<BundleFileSection /> image routing", () => {
     expect(screen.getAllByTestId("bundle-image-preview")).toHaveLength(2);
   });
 
-  // Live E2E found a real conflicted binary image falling
-  // through to the old generic bundle placeholder instead of ImageDiffView.
   // The host's bulk listChangedFiles numstat path has no MERGE_HEAD-aware
   // fallback for unmerged paths, so `isBinary: false` is the REAL shape a
   // two-sided binary UU conflict can carry here - this pins the dispatch

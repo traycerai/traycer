@@ -117,12 +117,8 @@ export const configShellListDetectedV10 = defineRpcContract({
 
 // v1.1 adds the optional `wslHealth` annotation to each row (a Windows
 // wsl.exe that cannot host a terminal: the installer stub, or no registered
-// distribution). Shipped as a minor rather than an in-place change to v1.0
-// because cli-v1.2.0 released the v1.0 response shape: a released peer never
-// sends the key, so it may only exist at a version that peer does not
-// negotiate. The extra object key is strippable by the within-major skew
-// handler, so a v1.1 host answering a v1.0 client drops it on the wire. See
-// the RPC backward-compat decision log.
+// distribution). Released v1.0 peers omit this field, so it needs a new
+// minor. A v1.1 host strips the key when answering a v1.0 client.
 export const configShellListDetectedV11 = defineRpcContract({
   method: "config.shell.listDetected",
   schemaVersion: { major: 1, minor: 1 } as const,

@@ -17,41 +17,26 @@ import {
 } from "./remote-fetcher";
 
 /**
- * The window's connection registry (redesign connection-registry §1).
- *
- * One per window, module-scoped for the same reason the remote session cache
- * is (`host-transport/remote/active-remote-sessions.ts`): the things it
- * answers about - which row a host id resolves to, what the authority says
- * that host's lease is - are per-window facts that non-React owners (session
- * stores, transports) have to reach without a provider in scope. Threading it
- * through React context would also have put a new export on `gui-app`'s
- * `@/lib/host` barrel, which 93 suites mock as a whole module: every one of
- * them would strand on the new name while reading as an unrelated failure.
+ * The connection registry is scoped to the window. Session stores and
+ * transports need directory rows and lease status outside React providers.
+ * Keep this independent of the GUI host barrel that suites mock wholesale.
  *
  * `HostRuntime` installs the source on `start()` and clears it on `dispose()`.
- * With nothing installed every subscription is a no-op and every read answers
- * `null` - a bare harness gets the same answers an unbound client always gave,
- * rather than a throw from a module nobody in that harness wired.
+ * Without a source, row and lease reads return `null`. Subscriptions can
+ * still be registered before installation.
  *
  * WHAT THIS OWNS, and why it is here rather than on `HostClient`:
  *
  *  - **The per-host "row changed" signal.** `HostClient.createRequesterForHostId`
  *    re-reads its row on every property access, so a row that ARRIVES late is
  *    picked up with nothing to re-resolve - but a React consumer still has to
- *    be told to look again. That telling was once `bind()`'s change event; the
- *    active slot it spoke for is gone (P4.2), and this signal is what outlived
- *    it. It is a fact about a HOST (its row moved), not about a privileged
- *    binding, so it belongs to the registry.
+ *    be told to look again when that host's row changes.
  *  - **Lease reads**, projected from the ONE authority the engine publishes -
  *    never a second copy. The registry holds no lease state of its own; it
  *    reads through {@link HostConnectionLeaseSource} so there is exactly one
  *    lease vocabulary in the app.
  *  - **Ref-counted acquisition with a keep-warm linger** for every host kind
- *    (§1). Note what this does NOT do: it does not pool the local host's
- *    per-RPC unary dial. That dial is deliberate structure (P1.3's S1), and
- *    pooling it would change local request isolation - a behavior change this
- *    consolidation is not allowed to make. The generalization is at the LEASE,
- *    which is where §1's ref-count and linger actually live.
+ *    applies to leases. Local unary calls still need isolated per-RPC dials.
  */
 
 /** Where the registry reads directory rows from, and how it hears they moved. */
@@ -62,10 +47,8 @@ export interface HostConnectionDirectorySource {
 }
 
 /**
- * Where the registry reads LEASES from. Deliberately a port rather than state:
- * the authority engine is the only producer of lease status in this app, and a
- * registry that cached its own copy would be the second status vocabulary the
- * epic exists to delete.
+ * The authority alone produces lease status. Read through it so the
+ * registry cannot introduce a second interpretation.
  */
 export interface HostConnectionLeaseSource {
   readonly leaseFor: (hostId: string) => HostLeaseSnapshot | null;
@@ -92,11 +75,7 @@ export interface HostConnectionLease {
   /** Fires when this host's row or lease moves. */
   readonly onChanged: (listener: () => void) => () => void;
   /**
-   * THE reconnect policy for this host (§6). Every stream owner addressing
-   * this host reaches its rebuild pacing, reopen lanes and wake episodes
-   * through here, so the policy exists once per lease instead of once per
-   * owner - which is what "exactly one reconnection policy per transport
-   * kind" means operationally.
+   * Stream owners on the same host share one reconnect policy per lease.
    */
   readonly reconnect: HostReconnectEngine;
   readonly release: () => void;
@@ -152,29 +131,10 @@ export function installHostConnectionRegistrySource(
   // Installing a source IS a change event, so it goes through the same
   // reconciler every other change event does.
   //
-  // This used to adopt each record's answers in a private loop that
-  // deliberately notified nobody, reasoning that "a subscriber that mounted
-  // before the source did reads through `useSyncExternalStore`'s own
-  // getSnapshot on its next render anyway". That holds only for a subscriber
-  // which has never observed anything, and it contradicts the invariant
-  // `resetHostConnectionRegistry` states directly below: subscribers
-  // deliberately SURVIVE a dispose/reinstall, because dropping them is a
-  // StrictMode bug. A survivor HAS observed the previous source's values, and
-  // `useSyncExternalStore` does not poll while idle - so with no notification
-  // here and no later change from the new source, it keeps the old snapshot
-  // indefinitely, and `useReactiveHostReadiness` /
-  // `useReactiveOwnerIdentityKey` keep answering for a source that is gone.
-  //
-  // Reusing `reconcileAllRows` rather than repairing that loop in place is the
-  // point: a second copy of "compare, adopt, notify" is what allowed this one
-  // to drift from the real one in the first place. It also inherits both rules
-  // that copy had lost - structural comparison via
-  // `hostDirectoryEntryEquals` / `hostLeaseSnapshotEquals` (the rows are
-  // rebuilt per read, so reference equality would report every record as
-  // changed), and the UNCONDITIONAL coarse arm, whose own comment records that
-  // gating it on `changed.length` reintroduces the P4.2 defect for consumers
-  // waiting on a host that has no record yet - which is exactly the state a
-  // freshly installed source is in.
+  // Subscribers can survive a reinstall. Without a notification, an idle
+  // useSyncExternalStore can retain the old source's snapshot indefinitely.
+  // Reuse the structural comparison for rebuilt rows and notify coarse
+  // listeners even when the host they need has no record yet.
   reconcileAllRows();
 }
 
@@ -193,17 +153,8 @@ export function installHostConnectionRegistrySource(
  *
  * The records themselves survive to keep their listeners attached.
  *
- * The cached per-host answers are nulled here too, but that is belt-and-braces
- * and is stated as such rather than left to read as load-bearing: it is not
- * observable through this module's public surface. `entry()`/`status()` read
- * through the source rather than the cache, so with no source installed they
- * already answer `null`; and `installHostConnectionRegistrySource` re-adopts
- * every record's answers unconditionally, so the next install resyncs the
- * cache whether or not this cleared it. The thing that actually guarantees
- * freshness after a reinstall is that adopt loop. (Found by the test author
- * for this lane, which could not build a case discriminating the two - the
- * right conclusion being to correct the claim, not to invent a test that
- * appears to prove it.)
+ * With no source, entry() and status() return null. Clearing cached
+ * answers resets the comparison baseline for the next installation.
  */
 export function resetHostConnectionRegistry(): void {
   disposeSourceSubscriptions();
@@ -325,17 +276,9 @@ function reconcileAllRows(): void {
   // because a record is what holds the previous row to compare against. The
   // coarse arm exists for consumers that cannot name their host - they read
   // the id off a pinned requester, which answers `null` until the row lands,
-  // so the host they are waiting on is exactly the one with no record. Gating
-  // this arm on `changed.length` made those consumers unreachable: the row
-  // they were waiting for arrived, no record existed for it, nothing was
-  // "changed", and the window stayed disabled. That is the P4.2 defect this
-  // signal exists to prevent, reproduced inside the mechanism meant to fix it.
-  //
-  // Firing on every source emit costs nothing observable: every coarse
-  // consumer reads through `useSyncExternalStore` with a value-compared
-  // snapshot, so a wake that changes no answer renders nothing - which is
-  // also exactly how those consumers already behaved on `client.onChange`,
-  // an event that likewise fires for reasons unrelated to their own host.
+  // so the host they need may have no record. Gating on changed.length
+  // would miss that row's arrival. A value-compared useSyncExternalStore
+  // snapshot avoids rendering when the answer stays the same.
   for (const listener of [...anyRowListeners]) {
     listener();
   }
@@ -397,10 +340,6 @@ function releaseRecord(record: HostRecord): void {
  * because its callers CANNOT name their host - the row not existing yet is the
  * thing they are waiting on. That is the arm the three reactive projections
  * ride; precision there would mean never waking for the row that matters.
- *
- * Historically this was the per-host replacement for `HostClient.bind()`'s
- * change event, which is why it exists at all - but it no longer needs that
- * comparison to be understood, and the slot has been gone since P4.2.
  */
 export function subscribeHostRowChanged(
   hostId: string,
@@ -480,10 +419,7 @@ export function hostConnectionRefCountForTest(hostId: string): number {
 /**
  * Do these two rows describe the same host state?
  *
- * Lifted out of `gui-app`'s `useHostDirectoryEntry` (where it was a per-hook
- * `useRef` cache) so the registry can answer "did THIS host's row move" once
- * for every consumer. The field list is load-bearing and each entry earned its
- * place; see the hook's own history for the incidents behind the last three.
+ * Every field below contributes to change detection for per-host listeners.
  */
 export function hostDirectoryEntryEquals(
   a: HostDirectoryEntry | null,

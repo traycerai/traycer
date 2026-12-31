@@ -38,7 +38,6 @@ import { StartPageSettingsSection } from "@/components/settings/start-page-setti
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import type { SettingsGroupDefinition } from "@/lib/settings-search/settings-definitions";
 
-/** How one section of Appearance looks (`appearance-sections.ts`). */
 interface AppearanceSectionView {
   readonly icon: LucideIcon;
   /** The one line under the section's name, above its rows. */

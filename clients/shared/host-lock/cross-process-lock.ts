@@ -20,10 +20,7 @@ import {
   type ProcessIdentityVerdict,
 } from "./process-identity";
 
-// Cross-process file lock protocol (Host Update Layer Redesign Tech Plan,
-// "cli-lock" rule 3: "Electron main implements the identical lock protocol
-// [as the CLI] (same file, desktop PID + start-time identity)"). Both the
-// CLI (`traycer-cli/src/store/cli-lock.ts`) and desktop main
+// The CLI (`traycer-cli/src/store/cli-lock.ts`) and desktop main
 // (`desktop/src/electron-main/host/desktop-cli-lock.ts`) are thin wrappers
 // around this module - it owns the on-disk lock-file format, holder
 // identity, positive-evidence breaking, and the `.break` arbitration
@@ -513,10 +510,7 @@ async function createBreakLockFile(
 // UNCONDITIONAL - it verifies the crashed holder's identity and age from
 // the read a few lines up, but never re-verifies the file still holds
 // those exact bytes immediately before deleting it by path. TWO
-// recoverers already suffice to exploit this (no third contender or
-// completed unrelated cycle required); accepted the same way the CLI's
-// staged-store ticket accepted its own break-lock double-recovery
-// residual - it requires a breaker crash AND a second contender's own
+// recoverers suffice. After a breaker crashes, the race requires a second
 // recovery attempt to be descheduled between its validation and its
 // unlink at essentially the exact moment a first recoverer completes its
 // own unlink-then-create step underneath it.
@@ -1072,20 +1066,9 @@ async function tryAcquireOnce(
       // and only then calls release. If the child died and its group/tree is
       // not positively gone, retaining the lock is the fail-closed outcome.
       //
-      // The condition is the outstanding publication ITSELF, deliberately not
-      // `current.pid !== meta.pid`. That comparison used to stand in for "the
-      // publication has not been handed back yet", which held only while a
-      // supervising parent never published its OWN pid mid-session. It does
-      // now - the maintenance lease publishes the executing process across an
-      // in-process action so the lock is attributed to whoever is actually
-      // doing the work - and a self-publication would otherwise FORGE the
-      // handback signal: a handback that fails before its rename (ENOSPC on
-      // the liveness temp, say) leaves the parent published with the group
-      // flags still set, and the failure paths that deliberately skip
-      // restoration (the win32 branch, and a POSIX reap error) rely on this
-      // guard to hold the lock. Keyed on the flags, retention survives that;
-      // keyed on the pid, release unlinked a lock whose actuator group was
-      // still alive and let the next contender in beside it.
+      // A maintenance action can publish the parent’s own PID. A failed
+      // handback can leave the group flags set even with the same PID, so
+      // releasing by PID alone could admit a contender beside a live group.
       if (
         current.supervisedProcessGroupId !== undefined ||
         current.retainOnPublisherDeath === true
@@ -1160,8 +1143,6 @@ async function acquireLockAtPath(
     // exactly like any other indeterminate case: no break attempt, just
     // the deadline check + poll sleep below.
     if (shouldBreak && read.kind === "present") {
-      // Test-only no-op in production (see `pauseBeforeBreakForTest`'s
-      // doc comment).
       await pauseBeforeBreakForTest();
       // `read.raw` is the exact bytes the break decision above was based
       // on - `breakStaleLock` re-verifies (under its own arbitration lock)

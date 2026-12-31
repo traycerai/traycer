@@ -174,9 +174,6 @@ const NOTE_COPY: Record<NonNullable<EpicSweepWorktreeRow["note"]>, string> = {
  * call — while still-checking rows are disabled. Selecting an in-use row
  * surfaces the shared holder disclosure; confirm carries stopOwners for those
  * paths.
- *
- * Self-contained: the History row, History's bulk selection, and the Epic
- * status row all render it with just a list of epic ids.
  */
 export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
   const { epicIds, taskTitle, onOpenChange } = props;
@@ -727,8 +724,8 @@ function sweepSessionHost(
  * change with the same Task set is a retarget, so host A's uncertain/
  * failed map cannot attach to host B's identically named path.
  *
- * `null` means CLOSED — no session at all. An open dialog always has one,
- * including one that has yet to be pointed at a machine.
+ * Return `null` with no tasks or while a chosen host's ID is unresolved.
+ * Waiting for the fleet or a host choice gets a distinct hostless key.
  */
 function sweepSessionKey(
   host: SweepSessionHost,
@@ -1710,11 +1707,6 @@ function SweepTierPill(props: { readonly row: EpicSweepWorktreeRow }) {
   );
 }
 
-/**
- * The per-row caution line: the row's note, plus the classifier's specific
- * Review blockers (uncommitted counts, unmerged commits, submodule branches)
- * so an unchecked row names exactly what checking it would lose.
- */
 function sessionOutcomeHint(
   outcome: SweepSessionOutcome | undefined,
 ): ReactNode {

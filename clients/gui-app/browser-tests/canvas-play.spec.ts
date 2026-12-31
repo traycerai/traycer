@@ -975,9 +975,7 @@ test.describe("board full view expanded over the window", () => {
     );
   });
 
-  // A split pane leaves the tile far narrower than the window, and the
-  // header's trailing controls - sizing, Comments, Expand - used to run off
-  // its right edge, where the surface clips them.
+  // A split pane can clip trailing header controls well inside a wide window.
   for (const width of [390, 240]) {
     test(`Expand stays inside a ${width}px tile and raises the canvas from there`, async ({
       page,

@@ -27,8 +27,7 @@ import {
  * by task for each task's own row, and the rest, whose task has no row in the
  * strip, as the Needs you rows of their own, so nothing shows twice. Read in
  * every view, since the Needs you task count counts a task with no row too.
- * Empty under the layout editor's sample scene, where the person's own
- * prompts are never read (B1).
+ * The layout editor's sample scene exposes an empty value.
  */
 export function StripNeedsYouScope(props: {
   readonly controller: StripItemsSource;

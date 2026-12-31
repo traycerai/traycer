@@ -137,8 +137,6 @@ export function buildComposerExtensions(
       getHasPastedImageBytes: args.getHasPastedImageBytes,
       getIngestPastedComposerImages: args.getIngestPastedComposerImages,
     }),
-    // Cmd+C / Cmd+X -> structured plain text (list markers, mentions, slash
-    // commands) instead of ProseMirror's default blank-line-joined textContent.
     ChatCopySerializer,
     ChipPointerExtension,
     createTextOnlyGuardExtension({ pickerStore: args.pickerStore }),

@@ -7,7 +7,6 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
-/** Which computer's folders the Installed tab lists. */
 export function InstalledComputerPicker(props: {
   readonly ref: Ref<HTMLDivElement>;
   readonly scope: HostScope;

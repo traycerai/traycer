@@ -5,12 +5,8 @@ interface MissingFilePlaceholderProps {
 }
 
 /**
- * A preview tile whose file is gone from disk, typically deleted or moved
- * while its tab stayed open. Kept apart from `BinaryPlaceholder` on purpose:
- * that layout names the file's type and offers Open Externally, and neither
- * holds for a file that no longer exists. There is no retry action either,
- * because the tile already checks the file again each time its pane regains
- * focus.
+ * A missing file has no type or external target for BinaryPlaceholder.
+ * The tile rechecks on focus, so it needs no retry button.
  */
 export function MissingFilePlaceholder(props: MissingFilePlaceholderProps) {
   return (

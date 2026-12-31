@@ -520,9 +520,7 @@ function bootstrapMain(config: BootstrapConfig): void {
   // into. An element's own `hidden` skips only what is inside it, so the
   // element itself still answers true.
   //
-  // An engine without the method is left alone, which is how the reveal
-  // behaved before this rule: a page it would have skipped is scrolled to
-  // as any other.
+  // Without checkVisibility, leave the decision to the client rect check.
   const isSkipped = (target: Element): boolean =>
     "checkVisibility" in target && !target.checkVisibility();
   // Containment of any kind, on the root or on the body. `contain` names it;

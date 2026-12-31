@@ -4,14 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-/**
- * `.onboarding-button` is every control the first-task coachmark wears, on
- * desktop and in the installed mobile app alike.
- *
- * jsdom loads no stylesheet - a computed style comes back empty - so the rule
- * is read from the source file, the same way `first-task-coachmark.test.tsx`
- * pins the guide's layers.
- */
+// Read the shared desktop and mobile coachmark rule directly because
+// jsdom loads no stylesheet here.
 const css = readFileSync(
   join(process.cwd(), "src/components/onboarding/onboarding.css"),
   "utf8",
@@ -32,12 +26,8 @@ describe(".onboarding-button", () => {
     );
   });
 
-  /**
-   * And again at phone WIDTH, which is the rule that cannot fail. The review
-   * measured 40px on an iPhone, so `(pointer: coarse)` did not resolve there
-   * the way it does in a desktop browser - and a touch target is not a thing to
-   * leave resting on a query whose answer we cannot see from here.
-   */
+  // An iPhone can miss the coarse pointer rule, so the width breakpoint
+  // must independently enforce the 44px minimum.
   it("clears it again from the phone breakpoint, independently of the pointer", () => {
     const start = css.indexOf("@media (max-width: 767px) {");
     expect(start).toBeGreaterThan(-1);

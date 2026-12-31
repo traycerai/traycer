@@ -90,7 +90,6 @@ function mountedChatIds(handle: OpenedStoreForTest): string[] {
   return handle.store.getState().chats.allIds.slice().sort();
 }
 
-/** The successor's first list answer. */
 async function answerFirstChatList(handle: OpenedStoreForTest): Promise<void> {
   await act(async () => {
     handle.store.getState().applyChatRecords([], null);

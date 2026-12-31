@@ -104,14 +104,10 @@ export function NotificationFocusBridge(): null {
   );
   useChatLinkOpening(notificationEvent, taskOrChat, activate);
   useConnectorLinkOpening(notificationEvent, connectorLink, activate);
-  // Read unconditionally at the top level (Rules of Hooks) even though it is
-  // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =
     parsed?.kind === "v1" ? parsed.envelope.originHostId : null;
   const originHostEntry = useHostDirectoryEntry(candidateOriginHostId ?? "");
-  // Same top-level-read pattern as `originHostEntry` above, for the
-  // activation-completed analytics call in the V1 branch below - a legacy
-  // click carries no feed identity and is intentionally left unanalyzed.
+  // Legacy clicks lack the feed identity used for activation analytics.
   const candidateFeedId =
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
@@ -385,11 +381,7 @@ function useOccurrenceReadDelivery(
 }
 
 /**
- * DERIVATION, not the coarse bit. A `true` here reroutes a click that was
- * already made into the "originating host is unavailable" centre instead of
- * opening what the person asked for, so it must not fire on the cloud merely
- * failing to read liveness — that turned a healthy approval prompt into a dead
- * end for as long as one degraded Redis read persisted.
+ * An inconclusive liveness read must not block a usable route.
  *
  * Routable therefore means "the transport would attempt this", which is exactly
  * `dialableHostEndpoint`: `indeterminate` dials, a CONFIRMED refusal

@@ -23,15 +23,9 @@ import type { CommandFn } from "../runner/runner";
  * `worktree.listBindingsForEpic` rows verbatim, which is what a caller parsing
  * this wants and what the human table deliberately is not.
  *
- * Parses the CANONICAL v1.2 response, not the v1.0 base schema this used to
- * read. Zod strips unknown keys, so the old parse silently discarded
- * `isGitResolvePending` - the host's authoritative "these git facts are still
- * an unverified placeholder" marker - and the table then reported a resolving
- * row as `not git` / `missing on disk`, which is the one thing the protocol
- * says a client must not do with a pending row. A pre-v1.2 host is bridged up
- * transparently (every row stamped `isGitResolvePending: false`, which is
- * correct: an old host has no pending concept and never sends a signal that
- * would clear it), the same way `worktree list` reads its v1.4 schema.
+ * Keep v1.2 `isGitResolvePending` through parsing so Git placeholders never
+ * appear as confirmed missing folders or non-Git rows. The bridge defaults
+ * it to false for older hosts that cannot signal completion.
  */
 export function buildWorkspaceListCommand(opts: {
   readonly epicId: string | null;

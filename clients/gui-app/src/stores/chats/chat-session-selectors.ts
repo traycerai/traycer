@@ -8,17 +8,6 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 
-/**
- * Composer-facing projections of the worktree-aware chat event stream.
- *
- * Each selector returns the most recent matching event by array order. The
- * host writes events in append order, so the last entry of a given type wins
- * when the chain alternates (e.g. a `setup.running` retry supersedes an earlier
- * `setup.failed`). The in-transcript setup card derives its own per-lifecycle
- * view-model from the same stream (see `buildSetupCardRows`); these selectors
- * remain for the composer-restore and missing-worktree flows only.
- */
-
 export type { RestorableSetupInterruption };
 
 /**
@@ -27,17 +16,9 @@ export type { RestorableSetupInterruption };
  * Drives composer restore for setup failures and stop-during-setup
  * cancellations.
  *
- * A STORE-SHAPED adapter over the shared derivation, not a second copy of it.
- * The rule itself lives in
- * `@traycer/protocol/persistence/chat-transcript/setup-interruption`, because
- * on the windowed `chat.subscribe` line the HOST computes this answer and ships
- * it on the snapshot: the event it comes from occupies no ordinal, so a
- * windowed client can never fetch it and could not run this scan even if it
- * wanted to. Two implementations of one rule is what that module's doc exists
- * to prevent - see the empty-string disagreement it cites.
- *
- * This wrapper keeps the call sites' `(state)` shape so the store's own tests
- * and `useChatSetupFailureRestoreDriver` read the same way they always have.
+ * useChatSetupFailureRestoreDriver uses the same protocol rule as the host
+ * so both agree even on empty strings. The setup card builds a separate
+ * per-lifecycle view of the stream.
  */
 export function selectRestorableSetupInterruption(
   state: Pick<

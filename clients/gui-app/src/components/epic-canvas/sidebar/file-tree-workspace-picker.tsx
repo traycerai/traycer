@@ -87,8 +87,6 @@ export function FileTreeWorkspacePicker(props: FileTreeWorkspacePickerProps) {
         isError={listQuery.isError}
         rows={rows}
         selectedRow={selectedRow}
-        // Secondary line per row = its full path, preserving the path info
-        // the previous folder-row UI showed.
         secondaryLabel={(row) => row.runningDir}
         onSelect={(row) => {
           props.onSelectPath(row.runningDir);

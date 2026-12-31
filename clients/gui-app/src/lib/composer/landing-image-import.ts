@@ -147,14 +147,9 @@ export async function importImagesUnder(
     // blob actually is. Metadata disagreement is corruption: preserve the
     // source rather than import mismatched content into the landing draft.
     //
-    // A `null` size is NOT a disagreement - it is a node that never declared
-    // one. `atomFromAttrs` maps a missing `size` attribute to null, so an
-    // older image node claims no size at all, and comparing that to a real
-    // byte length rejected a perfectly good blob. It mattered: a stash
-    // conversion swallows `ImageBlobCorruptError` and falls back to the
-    // hash-only content, then records the conversion and lets the stash
-    // database be dropped - so the one durable copy of those bytes went with
-    // it. Only a size the node actually claims is checked.
+    // A null size means the node declared none. A false corruption error can
+    // leave a hash-only draft when migration drops the stash database and
+    // with it the only durable copy of the image.
     if (
       atom.mimeType !== blob.mimeType ||
       (atom.size !== null && atom.size !== blob.bytes.byteLength)
@@ -168,9 +163,8 @@ export async function importImagesUnder(
   // written into the partition, and the ordinary path charges nothing for a
   // candidate whose hash is already a live root - which is right for a hash
   // whose bytes are here, and wrong for a source hash that is rooted while
-  // absent: `rootByteCost` prices that at zero, so importing it was free.
-  // A 68-byte paste was being refused at the same moment this could write
-  // megabytes.
+  // absent. After hydration, `rootByteCost` can be zero if the node
+  // declares no size.
   const reservation = tryReserveLandingImageResidency(
     resolved.map(({ sourceHash, bytes }) => ({
       hash: sourceHash,

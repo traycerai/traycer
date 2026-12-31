@@ -237,7 +237,6 @@ const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
  */
 export type HostEndpointProvider = () => HostTransportEndpoint | null;
 
-/** Generates request IDs. */
 export type RequestIdProvider = () => string;
 
 export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
@@ -247,8 +246,8 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
   readonly dialTimeoutMs: number;
   readonly frameTimeoutMs: number;
   /**
-   * Where this transport's dial outcomes and per-host connectivity go
-   * (redesign P1.3). See {@link LocalHostLiveness} for why sessions here are
+   * Receives dial outcomes and per-host connectivity.
+   * See {@link LocalHostLiveness} for why sessions here are
    * refcounted connectivity episodes rather than one per RPC. Shells with no
    * selection authority to feed pass `NO_TRANSPORT_EVIDENCE`.
    */
@@ -458,20 +457,6 @@ interface FreshSocketCapabilityCheck {
 }
 
 /**
- * Concrete `IHostMessenger` that runs a single unary RPC over a freshly
- * dialed WebSocket connection per call.
- *
- * Per-request lifecycle:
- *   resolve bearer → dial → send `open { token, manifest }`
- *        → await `openAck { manifest }`
- *        → run client-side `checkCompatibility` against the host manifest
- *        → compute the asymmetric per-method on-wire schema version
- *        → transform caller's canonical params to on-wire shape
- *        → send `request` framed at the computed on-wire version
- *        → await `response` (correlated by `requestId`)
- *        → transform on-wire response back to caller's canonical shape
- *        → close (1000)
- *
  * Asymmetric per-method version-on-wire (specs/versioned-RPCs.yml, D-S6):
  *   - Same major, client newer minor: on-wire = host's older minor; request
  *     params are Zod-stripped to the older schema; response is upgraded from
@@ -541,11 +526,7 @@ export class WsRpcClient<
   private readonly hostAttestationWindowMs: number;
   private readonly evidence: TransportEvidenceReporter;
   private readonly liveness: LocalHostLiveness;
-  /**
-   * Serialized ONCE at construction, not per request: every member is a
-   * process constant, so re-projecting it on each of this transport's
-   * per-request sockets would allocate an identical object per RPC.
-   */
+  /** Serialize once because every identity field is a process constant. */
   private readonly clientIdentity: ClientHandshakeIdentity;
   private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
@@ -1393,7 +1374,6 @@ export class WsRpcClient<
       this.door?.refused(cause.fatalDetails, owner);
   }
 
-  /** `releasedSignOnFor`'s answer, or `null` when there is none or it throws. */
   private askReleasedSignOn(
     authority: HostRequestAuthority,
     cause: ReleasedUnaryCause,
@@ -2936,10 +2916,7 @@ export function hostFatalError(
   ) {
     const error = new RetryableTransportError({
       code: "RPC_ERROR",
-      // BOTH arms above are no-dispatch, which is why this is `false` and not
-      // a judgement call: one is `phase === "beforeRequest"`, the other is the
-      // host's own attestation that it stayed `awaitingRequest`. Neither owes
-      // the next attempt a key.
+      // Neither case dispatched the call, so replay needs no key.
       replaySafetyFromKey: false,
       message: details.reason,
       requestId,
@@ -2990,8 +2967,7 @@ function isPostOpenTimeoutAttestation(frame: HostFrame): boolean {
  * True for the frame that answers the caller's own request: the host ran this
  * exact call and reported its outcome, error envelope included.
  *
- * Correlated on `requestId` HERE rather than left to `decodeResponseFrame`,
- * even though one session carries one request. A response for another id
+ * Check `requestId` during the grace period. A response for another id
  * proves nothing about this one, and resolving on it would replace an honest
  * "outcome unknown" with a definite correlation failure - the opposite of what
  * a caller that has to reconcile needs.
@@ -3037,8 +3013,7 @@ interface SessionOptions {
 }
 
 /**
- * The local transport's connectivity, as the selection authority needs to see
- * it (redesign P1.3, Q3 ruling (c)).
+ * How the selection authority sees local transport connectivity.
  *
  * A one-request socket opens and closes per call. A persistent session holds
  * one socket for the host, so a naive per-request announcement would still
@@ -3052,22 +3027,11 @@ interface SessionOptions {
  *
  * So sessions here track CONNECTIVITY, not requests: the client refcounts the
  * host's open sockets, announcing one logical session on the 0 -> 1 edge and
- * retracting it on 1 -> 0. Between those edges an idle gap of a few
- * milliseconds between two RPCs no longer reads as the host dying and coming
- * back. Dial ATTEMPTS stay per-socket - they are genuine per-attempt evidence,
- * and each carries the call's own request id.
- */
-/**
- * Monotonic source for local RPC session ids, PROCESS-scoped (module state)
- * rather than per client instance - the same shape `WsStreamClient` uses for
- * `local-stream:s<n>`. The evidence kernel it reports into is renderer-
- * lifetime and keys sessions by id: when the host runtime is rebuilt while an
- * old instance's socket is still open, a per-instance counter restarting at
- * zero made the replacement announce the SAME `local-ws:s1`, the authority
- * deduplicated the second establishment, and the old socket's eventual `lost`
- * deleted and tombstoned the shared id - retracting the replacement's live
- * evidence and letting later refusals deaden or fail over from a host that
- * still had a live socket.
+ * retracting it on 1 -> 0. Each socket reports its dial outcome with the
+ * request ID.
+ *
+ * Keep the counter outside the client. The renderer keys sessions by ID, so
+ * reusing one would let an old socket's loss retract a replacement session.
  */
 let localRpcSessionSeq = 0;
 
@@ -3085,10 +3049,6 @@ class LocalHostLiveness {
     this.openSocketsByHost.set(hostId, next);
     if (next > 1) return;
     localRpcSessionSeq += 1;
-    // Scoped to the process-wide counter rather than to the request id, so
-    // the id names the CONNECTIVITY episode it belongs to (not whichever RPC
-    // happened to open the first socket of it) and is unique across every
-    // client instance that ever reports into this renderer's kernel.
     const sessionId = `local-ws:s${localRpcSessionSeq}`;
     this.announcedByHost.set(hostId, sessionId);
     this.evidence.sessionEstablished(hostId, sessionId, "local-ws", undefined);
@@ -3270,8 +3230,8 @@ function openSession(options: SessionOptions): Session {
   /**
    * Builds the failure for a transient transport/timeout event (dial timeout,
    * handshake `onerror`/`onclose`, `openAck` frame timeout). It is retryable
-   * only while the request frame has not yet been sent; a malformed frame or a
-   * host-originated error never routes through here.
+   * before send or when the sent request carried a negotiated idempotency
+   * key. Malformed frames and host errors take separate paths.
    */
   const transientFailure = (message: string): HostRpcError => {
     if (requestSent && !requestReplaySafe) {
@@ -3618,12 +3578,8 @@ function openSession(options: SessionOptions): Session {
       // frames do, and both are handed to the caller:
       //   - its no-dispatch attestation, which lifts the ambiguity by proving
       //     nothing ran; the caller maps it to a `RetryableTransportError`;
-      //   - this request's OWN response, which is the definitive answer. The
-      //     host ran the call and said what happened, so failing the wait over
-      //     it would report a transport failure the host has just contradicted
-      //     - an `agent.sendMessage` whose message was delivered exited
-      //     `E_HOST_UNREACHABLE` while its own success frame sat on this
-      //     socket, and its callers resent the message.
+      //   - this request's own response. Ignoring a successful response
+      //     could cause the caller to repeat a completed operation.
       // Anything else keeps the recorded response-timeout failure: a close, a
       // malformed frame, an unrelated fatal, and a response correlated to some
       // other request, none of which says what became of this one.
@@ -3668,22 +3624,8 @@ function openSession(options: SessionOptions): Session {
   };
 
   socket.onclose = (event: WebSocketCloseEvent) => {
-    // `closed` is the ONLY thing that distinguishes a close we initiated -
-    // `abort()` and `close()` both set it before calling `socket.close()` -
-    // from one the host delivered. It has to be read BEFORE the assignment
-    // below overwrites it; that assignment used to be the first statement
-    // here, which destroyed the discriminator one line above the code that
-    // needs it. Reporting our own teardown as a refusal is not a cosmetic
-    // mislabel: refusals feed the selection authority's death detection, and
-    // a HEALTHY host was measured accumulating three suppressed refusals -
-    // exactly the death threshold - so there is no headroom for manufactured
-    // ones.
-    //
-    // This is the same defect the remote path already fixed and wrote down
-    // ("a client's own teardown request is self-evidence", `remote-session.ts`),
-    // where it let three app-driven reconnects reach the confirmed-death
-    // streak on a host that never stopped answering. The local leg never got
-    // the treatment; the classification below is deliberately the same one.
+    // Capture `closed` before overwriting it so our own teardown alone
+    // cannot count as a refusal toward the host's death threshold.
     //
     // `failAll` stays unconditional: the first failure wins and the resolvers
     // are already settled, so it is a no-op on the paths that reach here

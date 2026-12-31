@@ -1,5 +1,3 @@
-// With no server pool in the build, a Rules read that never reached the
-// computer shows the away notice naming it, not the page's own line.
 import "../../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";

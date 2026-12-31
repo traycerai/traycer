@@ -19,12 +19,6 @@ import { providerSettingsTabSchema } from "@traycer/protocol/host/provider-nativ
  * alias dump identically - the difference between them only shows up on the day
  * someone edits the live one, which is the day it is too late.
  *
- * This is the guard the `providers.list@9.1` freeze asked for and could not
- * give itself. That freeze pinned four leaves and its own comment had to admit
- * the rest were "NOT every live schema this row can reach", leaving a reader to
- * rediscover which. The list below IS that answer, mechanically derived, and it
- * fails the moment the answer changes.
- *
  * WHEN THIS TEST FAILS:
  *
  *   - A path APPEARED. Someone wired a new live sub-schema into a released
@@ -47,13 +41,8 @@ import { providerSettingsTabSchema } from "@traycer/protocol/host/provider-nativ
 /**
  * Every field of a released `providers.list` row that still reads a live enum.
  *
- * All four released rows reach this exact set, which is an assertion below and
- * not an assumption here - each row gets its own `it`. They are NOT the same
- * shape: 9.0 and 9.1 carry fields 7.0 never had. They coincide because every
- * field those later rows added was pinned rather than left live, so it
- * contributes no path. That is the invariant worth watching - a row diverging
- * from the others means a new field went onto a released line still reading
- * live, and the row that diverges names the line it happened on.
+ * The rows differ in shape but pin additional fields, so the set of live
+ * enum paths should match across rows.
  *
  * These are ACCEPTED as live, not endorsed. The accepted reason for all of them
  * is the same and it is a scoping one: pinning a leaf only helps if the
@@ -74,11 +63,6 @@ import { providerSettingsTabSchema } from "@traycer/protocol/host/provider-nativ
  *     irrelevant - `denySources` is `z.array(enum)` nested inside `tools[]`
  *     either way, and dropping the member rescues the call on both arms.
  *
- *     An earlier revision of this comment claimed the single-server one had
- *     "no array to be dropped from" and needed a `.catch()` instead. That was
- *     false, and it is the shape of error worth guarding against here: the path
- *     was read down to `.server` and the reasoning stopped there, when the two
- *     `[]` segments that decide the answer come after it.
  *   - `profiles[].rateLimitLimitedScopes[].severity` needs MORE than a pin when
  *     you come to freeze it. The advice above ("a leaf got pinned, delete the
  *     line") is the whole interaction most entries need; this one is the
@@ -101,8 +85,7 @@ import { providerSettingsTabSchema } from "@traycer/protocol/host/provider-nativ
  *     says nothing about the other path to the same declaration, which is
  *     precisely the reading error this test exists to make impossible.
  *
- * Both of those facts were invisible until this walk stopped deduplicating by
- * object identity; see `collectEnums`.
+ * Deduplicating by object identity can hide paths (see collectEnums).
  */
 const ACCEPTED_LIVE_ENUM_PATHS: readonly string[] = [
   "apiKey.source",
@@ -191,9 +174,6 @@ type ZodNodeDef = z.core.$ZodTypeDef & {
   readonly innerType?: z.ZodType;
   readonly element?: z.ZodType;
   readonly valueType?: z.ZodType;
-  // A record has TWO child schemas and zod stores both on the def. Omitting
-  // `keyType` here is not a missing convenience - it is the walk silently
-  // skipping a child, which is the one failure mode this guard cannot have.
   readonly keyType?: z.ZodType;
   readonly shape?: Readonly<Record<string, z.ZodType>>;
   readonly options?: readonly z.ZodType[];
@@ -267,19 +247,13 @@ function collectEnums(
       for (const [key, child] of Object.entries(def.shape ?? {})) {
         collectEnums(child, path ? `${path}.${key}` : key, found, depth + 1);
       }
-      // The catchall too - same class of hole as the record key below, and
-      // `object` being a HANDLED kind means the throw in `default:` cannot
-      // catch it for us.
       if (def.catchall) {
         collectEnums(def.catchall, `${path}{catchall}`, found, depth + 1);
       }
       return;
     }
     case "template_literal": {
-      // NOT an inert leaf, despite looking like one: its `parts` interleave
-      // string literals with schemas, and a schema here constrains the wire
-      // exactly as a bare enum would.
-      //
+      // Template schema parts constrain the wire alongside literal segments.
       // The marker indexes into `parts` INCLUDING the literal segments, so
       // adding a prefix renumbers it - `slug`1`` becomes `slug`2`` with nothing
       // having actually moved. Acceptable because the index is what makes two
@@ -299,15 +273,8 @@ function collectEnums(
       return;
     }
     case "record": {
-      // BOTH children, with distinct markers. Walking only the value was this
-      // guard's own named hole: the `default:` note below lists "a `z.record`
-      // whose KEY is the enum" as a way to go vacuously green, and `record` is
-      // a HANDLED kind, so the throw down there never fires for it - the key
-      // enum was just dropped in silence. Today every record on these rows is
-      // `tools[].inputSchema` (`key=string`, `value=unknown`), so this walks
-      // nothing new; it is here for the row that binds an enum-keyed record
-      // later, which is precisely the case the list cannot be trusted to catch
-      // by inspection.
+      // Mark record keys and values separately. The default branch cannot
+      // detect a skipped child of a handled kind.
       if (def.valueType) {
         collectEnums(def.valueType, `${path}{}`, found, depth + 1);
       }
@@ -353,15 +320,7 @@ function liveEnumPaths(row: z.ZodType): string[] {
   const paths: string[] = [];
   for (const [enumSchema, where] of enumsOf(row)) {
     if (!live.has(enumSchema)) continue;
-    // EVERY path, not one representative per enum. A representative would make
-    // this blind to the case that matters most: a NEW field wired to an enum
-    // already on the list. The MCP capability paths were measured here until
-    // remedies pinned the released MCP descriptor; the remaining
-    // `profiles[].reusedTombstone.accentColor` is a real path a
-    // one-per-enum list hid: the set went 29 -> 54 when this was fixed, and
-    // 54 -> 58 when identity dedup came out of `collectEnums`. So the two
-    // shortcuts between them were hiding 29 of the 58 real paths - half the
-    // answer, from a walk that looked exhaustive.
+    // Keep every path. One per enum would hide new fields using a known enum.
     for (const path of where) paths.push(path.replace("providers[].", ""));
   }
   return paths.sort();
@@ -382,39 +341,26 @@ describe("released providers.list lines reach no UNREVIEWED live enum", () => {
   }
 
   it("the head row is NOT subject to this rule, by design", () => {
-    // The head line is supposed to bind live schemas - that is how the next
-    // growth attempt reddens the catalog snapshot here first. If this ever came
-    // out empty it would mean the head had been frozen by mistake and nothing
-    // was tracking live any more.
+    // The head must expose more enum paths than the reviewed live subset
+    // so the catalog snapshot can still detect growth in live schemas.
     expect(liveEnumPaths(providersListResponseSchema).length).toBeGreaterThan(
       ACCEPTED_LIVE_ENUM_PATHS.length,
     );
   });
 
   it("sees an enum used as a record KEY, not just as a record value", () => {
-    // Raised in review, and it was this guard's own documented hole: the
-    // `default:` branch names "a `z.record` whose KEY is the enum" as a way to
-    // pass vacuously, but `record` is a HANDLED kind, so that throw never fires
-    // for it - the walk simply skipped the key in silence.
-    //
-    // No row binds an enum-keyed record today (every record on these rows is
-    // `tools[].inputSchema`, `key=string`), which is exactly why this needs a
-    // synthetic fixture: there is no natural one to notice the omission with,
-    // and "no current row does this" is how a latent hole stays open.
+    // Use a synthetic record because the released rows have no enum keys.
     // `providerSettingsTabSchema` is imported directly rather than plucked out
     // of `enumsOf(...)`, for two reasons. `z.record` needs a key typed as a
     // `$ZodRecordKey`, which the map's `z.ZodType` values are not; and pinning
     // a NAMED live enum makes the fixture say which declaration it is proving
     // reachable, instead of whichever one the walk happened to yield first.
-    // It is live by construction - the head row binds this very object, which
-    // `the head row is NOT subject to this rule` above depends on too.
+    // The head row binds this exact enum object.
     const keyed = z.object({
       byTab: z.record(providerSettingsTabSchema, z.string()),
     });
     expect(liveEnumPaths(keyed)).toEqual(["byTab{key}"]);
 
-    // The value side still works, and the two are told apart by their marker -
-    // so a future failure names which half of the record leaked.
     const valued = z.object({
       byName: z.record(z.string(), providerSettingsTabSchema),
     });
@@ -422,14 +368,8 @@ describe("released providers.list lines reach no UNREVIEWED live enum", () => {
   });
 
   it("sees an enum reached through a CATCHALL or a TEMPLATE LITERAL", () => {
-    // Two more of the same class as the record key, both found by review after
-    // that one was fixed - which is the argument for these controls existing at
-    // all. A walk that skips a child schema in silence reports no path and
-    // passes; every kind that can hold one therefore needs a control, not an
-    // assurance.
-    //
-    // `catchall` is the sharper of the two, because `.catchall(...)` is already
-    // an idiom in this tree rather than a hypothetical.
+    // Skipping a child can hide a new live enum. Exercise both catchall
+    // and template parts with a known live enum.
     const viaCatchall = z
       .object({ a: z.string() })
       .catchall(providerSettingsTabSchema);
@@ -440,15 +380,11 @@ describe("released providers.list lines reach no UNREVIEWED live enum", () => {
     const viaTemplate = z.templateLiteral(["tab-", providerSettingsTabSchema]);
     expect(liveEnumPaths(z.object({ slug: viaTemplate }))).toEqual(["slug`1`"]);
 
-    // Both genuinely constrain the wire, so a leak through either would be a
-    // real one rather than a notational curiosity.
     expect(viaCatchall.safeParse({ a: "s", x: "zzz" }).success).toBe(false);
     expect(viaCatchall.safeParse({ a: "s", x: "mcp" }).success).toBe(true);
     expect(viaTemplate.safeParse("tab-zzz").success).toBe(false);
     expect(viaTemplate.safeParse("tab-mcp").success).toBe(true);
 
-    // And the two object variants that set a catchall implicitly stay inert,
-    // so traversing it adds no path to the accepted list.
     expect(liveEnumPaths(z.looseObject({ a: z.string() }))).toEqual([]);
     expect(liveEnumPaths(z.strictObject({ a: z.string() }))).toEqual([]);
   });

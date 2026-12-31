@@ -7,11 +7,6 @@ import { decodeHostLayer0Record } from "../host-state";
  * absence stays absent; an unknown cause stays diagnostic, never dropped.
  */
 describe("decodeHostLayer0Record skew", () => {
-  /**
-   * Older host: pid.json with no `layer0` key means the field is not
-   * recorded. That must decode as null, never as a fabricated healthy
-   * acquired verdict.
-   */
   it("decodes an older-host missing layer0 field as absent/null", () => {
     expect(decodeHostLayer0Record(undefined)).toBeNull();
     expect(decodeHostLayer0Record(null)).toBeNull();

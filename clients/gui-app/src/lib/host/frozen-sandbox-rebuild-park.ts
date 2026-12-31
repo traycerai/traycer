@@ -70,19 +70,11 @@ export function useRegistrySandboxFreeze(hostId: string | null): SandboxFreeze {
 }
 
 /**
- * Holds a stream owner's rebuild after its session closed `SANDBOX_FROZEN`
- * until the host list shows that sandbox thawed or gone, then counts one
- * release. The unary verdict cache in `host-messenger.ts` ends on the same
- * signal; a stream owner never consults that cache, so without this its
- * rebuild minted a grant authn refuses, once per backoff, for as long as a
- * frozen sandbox's tile or feed stayed mounted.
- *
- * `freeze` is `sandboxFreezeOf` of the owner's host row. The list is usually
- * stale when the fatal lands (the meter froze the row after the last poll),
- * so "not frozen" means thawed or gone only once the list has been seen
- * frozen since the park, as the verdict cache's `frozenConfirmed`. A park the
- * list never confirms ends after the verdict cache's own TTL for an
- * unconfirmed verdict, as that verdict does.
+ * Stream owners bypass the unary verdict cache. Park after SANDBOX_FROZEN
+ * to avoid requesting another refused grant on every backoff.
+ * The host list may predate the freeze. Wait for sandboxFreezeOf to show
+ * frozen after parking, then thawed or gone. If the list never confirms
+ * the freeze, use the unary verdict TTL. Count one release either way.
  */
 export function useFrozenSandboxRebuildPark(
   freeze: SandboxFreeze,
@@ -112,7 +104,6 @@ export function useFrozenSandboxRebuildPark(
   const parkIfFrozen = useCallback(
     (terminalFatalCode: string | null): boolean => {
       if (terminalFatalCode !== SANDBOX_FROZEN_FATAL) return false;
-      // Confirmed above once the list is seen frozen.
       setPark("unconfirmed");
       return true;
     },

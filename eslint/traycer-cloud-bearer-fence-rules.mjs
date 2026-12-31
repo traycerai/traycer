@@ -9,22 +9,10 @@
  * read the dependency list. TypeScript is structural and has no way to express
  * "only these files may extract a raw bearer". This rule is that expression.
  *
- * So the division of labour is:
- *
- *   - `CloudBearerSource` (the `kind: "cloud"` discriminant) makes an
- *     accidental mis-wire a `tsc` error. It is a speed bump, not a boundary.
- *   - THIS RULE is the boundary. It is what makes the seam load-bearing.
- *
- * Precedent and shape are `selectByIdRestrictions` in
- * `traycer-host-selection-layer-rules.mjs`: one capability, restricted to the
- * named files that own it, with everything else a lint error rather than a
- * convention.
+ * The `CloudBearerSource` discriminant catches accidental wiring errors.
+ * The lint rule restricts direct access through `RequestContext.credentials`.
  *
  * ── WHAT THIS RULE ACTUALLY GUARANTEES, AND WHAT IT CANNOT ──
- *
- * Stated plainly because a fence whose advertised scope exceeds its real scope
- * is worse than a narrower one described accurately: it earns trust it has not
- * got, and the next reader stops looking.
  *
  * IT CATCHES, syntactically and reliably:
  *   - `ctx.credentials.getBearerToken()` — the direct two-hop reach;
@@ -41,21 +29,8 @@
  * recognisable without type information. That is a limitation of the rule
  * CLASS, not of these selectors, and tightening the patterns will not close it.
  *
- * So the honest guarantee is: **this makes the raw-bearer reach impossible to
- * write by accident and impossible to write casually.** Someone determined to
- * extract a bearer can still do it. The rule buys a loud failure on the shapes
- * people actually reach for, and a documented boundary for review to point at —
- * not an enforced invariant.
- *
- * The version that WOULD be an invariant is type-aware linting (a custom rule
- * with `parserOptions.project`, banning the method on a receiver typed
- * `CredentialLease`/`OpenFrameBearerSource` while allowing `CloudBearerSource`).
- * That is a different rule class with a real type-check cost on every shared
- * lint, and it is not this ticket.
- *
- * The section below is the measurement that settled the SHAPE of the rule. Read
- * it before widening this to the method name — that was the first design and it
- * does not work.
+ * Distinguishing `CredentialLease` and `OpenFrameBearerSource` from
+ * `CloudBearerSource` by receiver type would require type-aware linting.
  */
 
 /**
@@ -77,22 +52,8 @@
  * boundary. A fence whose allowlist is its own violator list is worse than no
  * fence: it reports clean and inspects nothing.
  *
- * (Expressing the real property needs type-aware linting — a custom rule with
- * `parserOptions.project`, banning the method on a receiver typed
- * `CredentialLease`/`OpenFrameBearerSource` while allowing `CloudBearerSource`.
- * That is a different rule class with a real type-check cost on every shared
- * lint, and it is not this ticket.)
- *
- * So this fences the ESCAPE HATCH by name instead — the one the branding
- * genuinely cannot close, stated precisely: `RequestContext.credentials` is
- * public, so any module holding a context can reach past its declared
- * dependency and help itself to a raw bearer. `ctx.credentials.getBearerToken()`
- * is that reach, it is syntactically distinctive, and no type information is
- * needed to recognise it.
- *
- * It is PROSPECTIVE, and that is stated rather than hidden: there are currently
- * **zero** production reaches of this shape anywhere in `clients/`. It stops the
- * next one, and it does not pretend to have found a live defect.
+ * Target the distinctive `ctx.credentials.getBearerToken` access so callers
+ * cannot casually bypass their declared dependency through a public context.
  *
  * Note what is DELIBERATELY still legal, because it looks similar and is not:
  * passing `ctx.credentials` along as an `OpenFrameBearerSource` (the five
@@ -107,8 +68,7 @@
  * matching, and nothing in a green lint tells them apart. Re-run this after
  * touching the selector, the config wiring, or either package's block order -
  * and run it in BOTH packages, because a rule proven to fire in one is not
- * proven in the other (that assumption is what left gui-app unfenced for a
- * round):
+ * proven in the other.
  *
  *   cd clients/gui-app && printf '\nexport function __p(c: { credentials: { getBearerToken(): string } }): string {\n  return c.credentials.getBearerToken();\n}\n' >> src/lib/host/host-messenger.ts
  *   bunx eslint src/lib/host/host-messenger.ts --max-warnings 0   # expect exit 1, 1 error
@@ -140,8 +100,7 @@ const FENCE_MESSAGE =
  */
 export const cloudBearerContextReachRestriction = {
   // Dot AND computed access on both hops. `ctx["credentials"].getBearerToken()`
-  // fails `object.property.name` (a computed key parses as `property.value`),
-  // and it was measured escaping the earlier one-form selector.
+  // uses `object.property.value` for the string key instead of `.name`.
   selector: [
     "MemberExpression[object.property.name='credentials'][property.name='getBearerToken']",
     "MemberExpression[object.property.value='credentials'][property.name='getBearerToken']",
@@ -188,8 +147,7 @@ export const cloudBearerFenceRestrictions = [
  * the lease's own coverage. Scoped to those files by name rather than to
  * `__tests__/**`: a test in some unrelated suite reaching for a raw bearer is a
  * real violation of the rule's intent, and a blanket test exemption would erase
- * exactly what the boundary protects. (Same reasoning, and same wording, as the
- * `real-supervisor-*` exemption in the shared config.)
+ * exactly what the boundary protects.
  */
 export const cloudBearerFenceAllowlist = [
   "auth/__tests__/request-context.test.ts",
@@ -205,8 +163,7 @@ export const cloudBearerFenceAllowlist = [
  * `auth-service.test.ts` asserts what the service INSTALLS on the context - that
  * a sign-in publishes the bearer, that a same-user rotation replaces it in
  * place, that a sign-out releases the lease. Reading it back through the context
- * is how those are observable at all, so this is the same exemption class as the
- * shared suites above and not a fifth kind of thing.
+ * makes those changes observable.
  */
 export const cloudBearerFenceGuiAllowlist = [
   "src/lib/auth/__tests__/auth-service.test.ts",

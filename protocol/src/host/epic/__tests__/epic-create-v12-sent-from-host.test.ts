@@ -17,11 +17,7 @@ import {
  * places a routed browser realm by on the chat's first turn, exactly as a
  * `chat.subscribe` `send` frame's key does on every later one.
  *
- * The key grew on the `@1.2` leaf in place (both `@1.2` lines are
- * unreleased; the released-baseline fixture is the proof the `@1.0`/`@1.1`
- * lines did not move), so the only compatibility work is the `@1.1 -> @1.2`
- * upgrade path: a `@1.1` caller names no machine, and its initial message
- * arrives at the `@1.2` resolver with the honest `null`.
+ * A 1.1 caller names no machine. The 1.2 upgrade sets sentFromHostId to null.
  */
 
 const settings = {
@@ -98,7 +94,6 @@ describe("epicCreateChatUpgradeV11ToV12 fills sentFromHostId", () => {
       ...initialMessageV11,
       sentFromHostId: null,
     });
-    // The filled request is a well-formed @1.2 request as-is.
     expect(createChatRequestSchemaV12.parse(upgraded).initialMessage).toEqual(
       upgraded.initialMessage,
     );

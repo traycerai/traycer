@@ -694,12 +694,9 @@ function PathGroupHeader(props: {
 /**
  * One folder row: the name, and nothing else.
  *
- * A second dimmed line carrying each row's own path was tried and dropped —
- * inside one folder every such line repeats the same prefix, so a column of
- * them is duplication rather than information, and each row truncating at a
- * different character makes the block read as noise. The heading above states
- * the location once; hover (or long-press on touch) produces the absolute
- * path on demand.
+ * A shared heading saves repeating the directory on each row. Recents
+ * without a common base show their own paths. Hover or long-press for
+ * the full path.
  */
 function PickerRow(props: {
   readonly name: string;

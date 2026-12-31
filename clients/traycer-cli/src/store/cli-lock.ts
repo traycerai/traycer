@@ -29,10 +29,8 @@ export { isProcessAlive } from "./process-identity";
 // CLI self-upgrade promotion, manifest mutations). The lock-file protocol
 // itself - open with O_CREAT|O_EXCL, holder identity, only-positive-
 // evidence breaking, the `.break` arbitration sub-lock - lives in
-// `@traycer-clients/shared/host-lock/cross-process-lock` (Host Update
-// Layer Redesign Tech Plan, "cli-lock" rule 3: desktop main implements the
-// IDENTICAL protocol around its own SMAppService critical sections, so the
-// mechanics are singular and both sides consume the same module). This
+// `@traycer-clients/shared/host-lock/cross-process-lock` so desktop main
+// uses the same protocol around SMAppService operations. This
 // file is the CLI's thin wrapper: it resolves the environment-scoped lock
 // path and converts the shared module's discriminated "busy" outcome into
 // this package's `CliError` throwing convention.
@@ -118,8 +116,6 @@ export async function __acquireCliLockAtPathForTest(
   return outcome.handle;
 }
 
-// `withCliLock(opts, fn)` - acquire, run fn, release in finally. Catches
-// nothing on the inner function; the lock is released either way.
 export interface CliScopedFileLockOptions {
   /** The lock file, beside the file it guards. */
   readonly lockPath: string;

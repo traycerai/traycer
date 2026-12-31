@@ -444,7 +444,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
       expect(mocks.toastPlain).not.toHaveBeenCalled();
       expect(showSpy).not.toHaveBeenCalled();
 
-      // The bell holds the single task-named entry.
       const bellEntry =
         useAppLocalNotificationsStore.getState().byId[BELL_ENTRY_ID];
       expect(bellEntry).toMatchObject({
@@ -764,7 +763,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
       Promise.resolve({ status: "unknown", reason: "denied" }),
     );
 
-    // 1. Draft on the team computer only -> no draft line.
     startPageKeeps(teamComputerEntry.hostId);
     seedComposerDraft({
       epicId: EPIC_ID,
@@ -798,7 +796,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
       teamComputerEntry.hostId,
     );
 
-    // 2. Another chat of the task holds an unsent draft on the person's own computer -> shows Open Drafts.
     mocks.toastInfo.mockClear();
     startPageKeeps(localEntry.hostId);
     seedComposerDraft({
@@ -862,7 +859,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
     expect(within(row).getByTestId("notification-unread-rail")).not.toBeNull();
     expect(within(row).getByTestId("notification-acknowledge")).not.toBeNull();
 
-    // Clicking the row body (not the trailing checkmark) marks it read and never navigates.
     mocks.navigate.mockClear();
     fireEvent.click(within(row).getByTestId("notification-title"));
 
@@ -876,7 +872,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
     expect(within(row).queryByTestId("notification-unread-rail")).toBeNull();
     expect(within(row).queryByTestId("notification-acknowledge")).toBeNull();
 
-    // Re-revoking and pressing Enter on the focused row also marks it read without navigating.
     const secondHandle = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
     await revokeTask(secondHandle, { accessLost: true });
     await waitFor(() => {
@@ -961,7 +956,6 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
       localEntry.hostId,
     );
 
-    // Trigger the toast's "Open Drafts" action and mount the Drafts dialog it opens.
     const action = mocks.toastInfo.mock.calls[0]?.[1]?.action;
     expect(action?.label).toBe("Open Drafts");
     act(() => {

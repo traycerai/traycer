@@ -6,7 +6,6 @@ import type { CanvasSelection } from "./canvas-selection-store";
 export const CANVAS_SCRIPT_TEXT_NOTE =
   "This text was changed by a script. Ask the agent to change it.";
 
-/** An edit of one element's text, with the selection it is sent for. */
 export interface CanvasRetypeChange {
   readonly selection: CanvasSelection;
   readonly edit: ArtboardEdit;
@@ -22,7 +21,6 @@ export interface CanvasRetypeTarget extends CanvasTextDraftTarget {
   }[];
 }
 
-/** An element's text and the nodes that hold it, or null when it can't be told. */
 function elementText(element: HtmlElement): {
   readonly text: string;
   readonly textNodes: NonNullable<CanvasRetypeTarget["textNodes"]>;
@@ -144,7 +142,6 @@ export function canvasRetypeEdit(
   };
 }
 
-/** The change that puts back the text `change` replaced. */
 export function canvasRetypeReversal(
   change: CanvasRetypeChange,
 ): CanvasRetypeChange | null {

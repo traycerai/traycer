@@ -16,10 +16,6 @@ import { environmentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 export const STOP_SHARING_FAILED =
   "Couldn't stop using Personal on this computer.";
 
-/**
- * A failed Stop's toast. A lost answer says nothing: the caller reads the
- * computer's status instead.
- */
 function stopFailureLine(error: HostRpcError): string | null {
   if (isUnknownOutcomeTransportFailure(error)) return null;
   return computerNeedsConnection(error)

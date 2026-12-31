@@ -21,9 +21,6 @@ describe("local-first revalidation coordinator", () => {
     // The authorization-restored sequence: the follow-up settles while the
     // page is `unavailable` (so its result is dropped), the edge reopens the
     // page to `pending`, and the dispatch effect asks for the episode again.
-    // RED before the fix: the claim was permanent for the episode's life, so
-    // this second claim was refused and the cloud rows stayed absent until an
-    // explicit refresh.
     const queryClient = new QueryClient();
     const lease = claimLocalFirstRevalidation(queryClient, QUERY_KEY);
     if (lease === null) throw new Error("expected the first claim to succeed");
@@ -42,7 +39,6 @@ describe("local-first revalidation coordinator", () => {
     const queryClient = new QueryClient();
     const stale = claimLocalFirstRevalidation(queryClient, QUERY_KEY);
     if (stale === null) throw new Error("expected the first claim to succeed");
-    // A new first-page dispatch opens a new episode and claims it.
     beginLocalFirstRevalidationEpisode(queryClient, QUERY_KEY, null);
     const current = claimLocalFirstRevalidation(queryClient, QUERY_KEY);
     if (current === null) throw new Error("expected the new claim to succeed");

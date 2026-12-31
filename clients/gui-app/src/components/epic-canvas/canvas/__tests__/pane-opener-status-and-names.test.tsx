@@ -1,7 +1,3 @@
-/**
- * Regression tests for keeping chat loading/error notices visible while
- * filtering and including working activity in chat option accessible names.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   beginChatLiveMove,

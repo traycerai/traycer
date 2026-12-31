@@ -404,7 +404,6 @@ function useAddSkillOpen(canAdd: boolean): {
 interface ReadList {
   readonly list: SkillList;
   readonly rows: readonly ListRow[];
-  /** What Needs approval lists. */
   readonly waiting: readonly WaitingRow[];
 }
 
@@ -856,7 +855,6 @@ function useReviewQueue(input: QueueNow & { readonly writing: boolean }): {
   };
 }
 
-/** What the queue goes on from. */
 interface QueueNow {
   readonly rows: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;

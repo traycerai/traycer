@@ -353,7 +353,7 @@ export function parkedContinuationFixture(): {
   return { fixture, continueCalls };
 }
 
-/** The (a)/(b)/(c) sequence's three `host.status` frames, by phase. */
+/** The three host.status frames by phase. */
 export function sequencePinOperation(
   phase: "idle" | "preparing" | "parked",
 ): HostStatusUpdateOperationV2 {
@@ -367,7 +367,7 @@ export function sequencePinOperation(
   });
 }
 
-/** Pin (d)'s three `host.status` frames: idle, a stale a0, then a1 parked. */
+/** The stale a0 frame arrives between idle and a1 parked. */
 export function ackRaceOperation(
   phase: "idle" | "a0" | "a1-parked",
 ): HostStatusUpdateOperationV2 {

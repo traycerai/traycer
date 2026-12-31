@@ -173,7 +173,6 @@ export const VIEWER_ACCESS = { role: "viewer", canAct: false } as const;
 
 export interface RequestSession {
   readonly handle: ChatSessionStoreHandle;
-  /** Every frame the store put on the wire. */
   readonly sent: ChatSubscribeClientFrame[];
   /**
    * What the double's line says about saved secrets: whether it carries

@@ -2009,7 +2009,7 @@ function planSegmentSearchText(
 }
 
 // One status-aware label per item. The status / priority words are NOT rendered,
-// so they must not be indexed (they were phantom matches before).
+// so they must not be indexed.
 function todoSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "todo" }>,
 ): ReadonlyArray<string> {

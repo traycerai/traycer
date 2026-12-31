@@ -105,9 +105,7 @@ export interface StrandedRead {
   readonly method: string;
   /** Asks the read has had when it is stranded. */
   readonly base: number;
-  /** What the stranded read holds. */
   readonly data: string | undefined;
-  /** The stranded read's key. */
   readonly queryKey: readonly unknown[];
   /** The transient failure its later asks are refused with. */
   readonly refused: () => Error;

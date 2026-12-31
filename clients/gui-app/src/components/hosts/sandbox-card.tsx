@@ -993,9 +993,8 @@ function SandboxCostLedger(props: {
   readonly sandboxId: string;
   readonly frozen: boolean;
 }): ReactNode {
-  // Also mounted by the host list's banner; the hook elects one owner, so a
-  // change is still one invalidation (and a phone, which shows the tab
-  // without the banner, still refreshes).
+  // Subscribe even on phones without the host-list banner. The hook
+  // elects one owner to avoid duplicate refreshes.
   useRefreshSandboxCosts();
   const costs = useSandboxCosts();
   const now = useSampledNow();
@@ -1561,7 +1560,6 @@ function SandboxRepairAction(props: {
   );
 }
 
-/** What a sandbox puts in the host's header and its one menu. */
 /** Shares the sandbox verbs with the host's single menu; dialogs outlive it. */
 export function SandboxHeaderActions(props: {
   readonly sandbox: HostScopeSandbox;
@@ -2011,8 +2009,7 @@ function formatShape(summary: SandboxSummary): string {
 
 /**
  * The balance line: the credits sandboxes are charged against and how long
- * they cover the account's awake burn, in the warnings' own words. A frozen
- * card's state line already says what wakes it, so it gets the figure alone.
+ * they cover the account's awake burn. Frozen rows omit the projection.
  */
 function formatBalance(
   balanceMc: number | null,

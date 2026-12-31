@@ -553,9 +553,7 @@ export function useEpicTerminalRowActions(args: {
   const { authority, durable, epicId, hostId, session, tabId } = args;
   // The row's terminal lives on the host this surface LISTS (the Epic
   // session's - see the list above), so kill and rename go to that same
-  // client. The app-wide wrappers were the last two reads that stayed on
-  // the ambient host after the list moved: during a re-point they killed and
-  // renamed host B's sessions from host A's rows.
+  // client even when the app-wide host changes.
   const rowHostClient = useEpicSessionHostClient();
   const taskHome = useTaskHomeDirectory(epicId, hostId);
   const kill = useTerminalKillFor(
@@ -599,22 +597,13 @@ export function useEpicTerminalRowActions(args: {
   const submitRename = (next: string): boolean => {
     if (isHostMoving(hostId) || showHostUpdateNeededForGesture(hostId))
       return false;
-    // A refusal has to reach the caller. `canRename` is a CONJUNCTION, and
-    // BOTH conjuncts can go false while an editor is already open:
-    //   - `renameMode` becomes "disabled" when the host stops being mutable
-    //     (disconnect, permission change, or a tile that turns out to hold an
-    //     unsupported future ref);
-    //   - `renamePending` is PANEL-WIDE, not per row - both rename paths share
-    //     one mutation observer - so ANOTHER row's in-flight rename refuses
-    //     this one. That is the same single-observer fact that makes the guard
-    //     worth keeping here at all, and it is exactly why "the editor closed
-    //     on commit, so it cannot outlive a pending transition" was wrong: it
-    //     reasons per row about a panel-wide flag.
+    // Rename can become unavailable while editing. The host can move,
+    // disconnect or revoke access, and a tile can have an unsupported ref.
+    // Durable renames share a panel-wide observer, so another row's
+    // pending rename can block this one. Legacy renames use the row's
+    // own observer.
     // Closing on a refusal would drop the typed title with no RPC, no
     // optimistic patch and no error, so the caller closes only on `true`.
-    //
-    // Contrast the two epic sidebar trees, which DID drop their pending guard:
-    // those chain renames through the overlay store's stamp/tombstone.
     if (!canRename) return false;
     const trimmed = next.trim();
     // Nothing to send, but the gesture is settled - blank or unchanged is a

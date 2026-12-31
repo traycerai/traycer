@@ -168,13 +168,6 @@ import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-m
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 
-/**
- * A TEAM sandbox's card names who started it and
- * whose bundle the running wake is on, has no personal cost view, says its
- * pod's room for shells, always asks for its name before a destroy, and asks
- * before a Resume or Start bills the person pressing it.
- */
-
 const NAME = "build-box";
 const VIEWER = "user-viewer";
 const ENV = "env_team";

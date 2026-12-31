@@ -942,8 +942,6 @@ describe("home-page history helpers", () => {
         permissionRole: "owner",
         isLocalHome: false,
       });
-      // RED before the fix: role-only, so a demoted History page kept
-      // offering a rename that mutated cloud data on a withdrawn verdict.
       expect(canEditHistoryItemTitle(item, false)).toBe(false);
       expect(canEditHistoryItemTitle(item, true)).toBe(true);
     });

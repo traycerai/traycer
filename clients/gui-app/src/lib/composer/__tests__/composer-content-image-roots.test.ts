@@ -61,14 +61,8 @@ describe("composer content image roots", () => {
   });
 });
 
-/**
- * The `try`/`finally` these three submit surfaces share lives in this helper
- * rather than in their hook bodies, because the React Compiler cannot lower a
- * `try` with no `catch` and the whole hook would lose its memoization. Moving
- * it made one module responsible for an invariant three call sites depend on,
- * so it needs its own coverage - the happy path above never exercises the leg
- * that actually matters.
- */
+// Submit hooks share this helper because the React Compiler cannot lower
+// try/finally without catch. Even rejected submissions must release roots.
 describe("withHeldComposerContentImageRoots", () => {
   it("holds for the duration of the run and releases after it resolves", async () => {
     let heldDuringRun = false;
@@ -121,12 +115,8 @@ describe("withHeldComposerContentImageRoots", () => {
     expect(settleCount).toBe(1);
   });
   it("two overlapping holds under one label do not release each other (DRIVE RED)", async () => {
-    // The lifetime of a scoped hold is one async call, and two can legitimately
-    // overlap under one surface identity: a composer remounted under the same
-    // `taskId` while the previous preparation is still awaiting, or two canvas
-    // tiles showing one chat. Keyed by the label, the second `hold` overwrote
-    // the first's entry and the FIRST `finally` deleted the second's - so the
-    // bytes the still-running preparation needs were reaped mid-flight.
+    // Two tiles can show one chat. Each preparation needs its own hold
+    // or the first to settle could let the other's bytes be collected.
     const HASH_A = "aa".repeat(32);
     const HASH_B = "bb".repeat(32);
     let releaseFirst: () => void = () => undefined;
@@ -151,17 +141,14 @@ describe("withHeldComposerContentImageRoots", () => {
       () => undefined,
     );
 
-    // Both are in flight, so both documents are rooted.
     expect(landingLiveImageRootHashes().has(HASH_A)).toBe(true);
     expect(landingLiveImageRootHashes().has(HASH_B)).toBe(true);
 
-    // The FIRST settles while the second is still preparing.
     releaseFirst();
     await first;
 
     expect(landingLiveImageRootHashes().has(HASH_A)).toBe(false);
-    // The second still needs its bytes - this is the assertion that goes red
-    // when the key is the label rather than the acquisition.
+    // Release by acquisition, since both holds share a label.
     expect(landingLiveImageRootHashes().has(HASH_B)).toBe(true);
 
     releaseSecond();

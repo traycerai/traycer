@@ -13,21 +13,9 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 /**
  * One installable host version, reduced to what a row shows.
  *
- * The two surfaces that list versions read from genuinely different places —
- * the recovery console asks the LOCAL CLI bridge (`host available --json` on
- * this box, via `IHostManagement`), and the Overview asks the SCOPED HOST over
- * `host.update.check`, which is the only way to answer the question for a
- * machine in a datacenter. Their payloads differ in shape and in what they can
- * know: the bridge snapshot carries a `platformKey` and the manifest URL it
- * read, the RPC manifest carries neither, because the host's CLI already
- * projected the entry to its own platform before emitting it.
- *
- * What a person reads off a row is identical either way, so this is the shared
- * half: each caller projects its own payload to these fields, and neither has
- * to pretend to be the other to reuse the markup. An earlier pass tried the
- * other direction — synthesising a bridge-shaped snapshot from the RPC manifest
- * — which meant inventing a `platformKey` and a `manifestUrl` the host never
- * sent, on a page whose whole premise is that it does not make facts up.
+ * Project the host.update.check manifest with the separate platform key to
+ * select each asset. Avoid inventing a bridge snapshot with a manifest URL the
+ * RPC did not supply.
  */
 export interface HostVersionRow {
   readonly version: string;
@@ -58,7 +46,6 @@ export interface HostVersionRow {
  */
 export function HostVersionRows(props: {
   readonly rows: readonly HostVersionRow[];
-  /** Rows beyond the preview slice, so the toggle can say whether it is worth it. */
   readonly totalCount: number;
   readonly showAll: boolean;
   readonly onToggleShowAll: () => void;
@@ -200,7 +187,6 @@ function VersionRow(props: {
   );
 }
 
-/** The row's leading half: version, pills & date on line 1, optional reason beneath. */
 function VersionRowSummary(props: { readonly row: HostVersionRow }): ReactNode {
   const { row } = props;
   return (

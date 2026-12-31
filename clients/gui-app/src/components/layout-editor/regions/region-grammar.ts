@@ -271,7 +271,7 @@ export const SHOWN_HIDDEN_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "hidden", label: "Hidden" },
 ];
 
-/** Pull requests and Comments only (L-93 overturned). */
+/** Options for rail panels with automatic visibility. */
 export const AUTO_SHOWN_HIDDEN_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "auto", label: "Auto" },
   ...SHOWN_HIDDEN_OPTIONS,
@@ -302,7 +302,6 @@ export const SIDE_TAB_VIEW_AT_TOP =
 /** Why Tab overflow does nothing while the tabs are a side strip. */
 export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";
 
-/** How tabs fit a horizontal strip. */
 export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
   readonly value: TaskTabLayout;
   readonly label: string;
@@ -311,7 +310,6 @@ export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
   { value: "shrink", label: "Shrink to fit" },
 ];
 
-/** Which unread messages stand out. */
 export const HIGHLIGHT_UNREAD_OPTIONS: ReadonlyArray<{
   readonly value: HighlightUnread;
   readonly label: string;

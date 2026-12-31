@@ -7,14 +7,9 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatPortForwardSchema } from "@traycer/protocol/host/port-forward";
 
-/**
- * `chat.subscribe@1.14` - the port-forward line. Covers the three places the
- * surface rides (`chatQueuedItemSchema`'s new arm, `chatPortForwardSchema`'s
- * own shape, and the `portForwardsChanged` / `queueChanged` frames on the
- * `1.13` vs `1.14` server-frame unions), following the pattern
- * `chat-subscribe-held-updates.test.ts` used for the previous whole-set
- * "changed" frame.
- */
+// Port forwarding starts at 1.14. Check queue items, change frames and
+// snapshots separately so a nested schema cannot expose the new shape
+// to 1.13 peers or drop managed commands they already support.
 
 const MANAGED_COMMAND_ITEM = {
   kind: "managed-command" as const,
@@ -65,8 +60,6 @@ const CHAT_PORT_FORWARD = {
 };
 
 describe("chatQueuedItemSchema's port-forward arm (chat.subscribe@1.14)", () => {
-  // Catches: `chatQueuedPortForwardItemSchema` losing the `kind: z.literal(
-  // "port-forward")` discriminant, or the union no longer routing it there.
   it("parses a port-forward item to kind: 'port-forward' with defaults filled", () => {
     const parsed = chatQueuedItemSchema.parse(PORT_FORWARD_ITEM);
 
@@ -75,7 +68,6 @@ describe("chatQueuedItemSchema's port-forward arm (chat.subscribe@1.14)", () => 
       throw new Error("expected port-forward item");
     }
     expect(parsed.forwardId).toBe("forward-1");
-    // Catches: `delivery`/`targetTurnId`/`status` losing their `.default(...)`.
     expect(parsed.delivery).toBe("next_turn");
     expect(parsed.targetTurnId).toBeNull();
     expect(parsed.status).toBe("pending");
@@ -127,10 +119,7 @@ describe("chatQueuedItemSchema's port-forward arm (chat.subscribe@1.14)", () => 
 });
 
 describe("chatPortForwardSchema (chat.subscribe@1.14 row shape)", () => {
-  // Catches: `counters` (or any other `ownedPortForwardSchema`-only field)
-  // being added to the chat-facing row, and catches a field silently being
-  // dropped from it. The doc comment on `chatPortForwardSchema` is explicit
-  // that this row carries NO counters - unlike `ownedPortForwardSchema`.
+  // Counters belong to the owned row and must stay off the chat surface.
   it("exposes exactly the field list the chat row ships, with no counters key", () => {
     const keys = Object.keys(chatPortForwardSchema.shape).sort();
 
@@ -165,8 +154,6 @@ describe("chat.subscribe@1.13 vs @1.14: the portForwardsChanged frame", () => {
     portForwards: [CHAT_PORT_FORWARD],
   };
 
-  // Catches: `chatSubscribeWindowedServerFrameSchema` (bound live by
-  // `chatSubscribeV114`) losing its `portForwardsChanged` arm.
   it("1.14 accepts a portForwardsChanged frame", () => {
     const parsed = chatSubscribeV114.serverFrameSchema.parse(
       portForwardsChangedFrame,
@@ -178,7 +165,6 @@ describe("chat.subscribe@1.13 vs @1.14: the portForwardsChanged frame", () => {
     expect(parsed.portForwards).toEqual([CHAT_PORT_FORWARD]);
   });
 
-  // Catches: `portForwards` losing its `.default([])` on the frame.
   it("1.14 defaults an omitted portForwardsChanged set to []", () => {
     const parsed = chatSubscribeV114.serverFrameSchema.parse({
       kind: "portForwardsChanged",
@@ -193,12 +179,6 @@ describe("chat.subscribe@1.13 vs @1.14: the portForwardsChanged frame", () => {
     expect(parsed.portForwards).toEqual([]);
   });
 
-  // THE regression guard, aimed at `1.13` - the line immediately below this
-  // one, exactly as `chat-subscribe-held-updates.test.ts` aims its own guard
-  // at the newest line with peers in the field. Catches:
-  // `chatSubscribeServerFrameSchemaV113` gaining a `portForwardsChanged`
-  // variant (it must have none - `1.14` is the first line that knows this
-  // frame kind at all).
   it("1.13 has no variant for portForwardsChanged and rejects it", () => {
     expect(
       chatSubscribeV113.serverFrameSchema.safeParse(portForwardsChangedFrame)
@@ -220,9 +200,6 @@ describe("chat.subscribe@1.13 vs @1.14: the queueChanged frame's port-forward it
     };
   }
 
-  // Catches: the live `chatQueueStateSchema` (bound by `chatSubscribeV114`'s
-  // common frames) losing the port-forward arm on the `queueChanged` frame
-  // specifically (as opposed to on `chatQueuedItemSchema` alone).
   it("1.14 accepts a queueChanged frame carrying a port-forward item", () => {
     const parsed = chatSubscribeV114.serverFrameSchema.parse(
       queueChangedFrame([PORT_FORWARD_ITEM]),
@@ -249,9 +226,6 @@ describe("chat.subscribe@1.13 vs @1.14: the queueChanged frame's port-forward it
     ).toBe(false);
   });
 
-  // Catches: the `1.13` freeze accidentally dropping the managed-command arm
-  // too, rather than narrowly excluding only port-forward - the two-arm
-  // union must still admit its OTHER arm.
   it("a managed-command-only queueChanged frame is accepted by both 1.13 and 1.14", () => {
     expect(
       chatSubscribeV113.serverFrameSchema.safeParse(
@@ -324,10 +298,7 @@ describe("the chat row's state is two-valued", () => {
     ).toBe(true);
   });
 
-  // The 1.14 windowed snapshot's own `portForwards` array carries the same
-  // row schema. Fixture shape follows `subscribe-windowed-line.test.ts`'s
-  // `baseWindowedSnapshot()` / `windowedSnapshotFrame()` helpers - the minimal
-  // valid windowed snapshot that file already proves parses on this line.
+  // The 1.14 windowed snapshot also carries chat-facing rows.
   function baseChatRecord(): Record<string, unknown> {
     return {
       parentId: null,

@@ -74,7 +74,6 @@ interface ListeningBot {
 function PanelTitle(props: {
   readonly provider: PlacesProvider;
   readonly marked: boolean;
-  /** The bot's account, on a line under the service. */
   readonly handle: string | null;
 }): ReactNode {
   const { provider, marked, handle } = props;
@@ -110,7 +109,6 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const { bot, provider, locked } = places;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
-  // Jira draws a body of its own.
   const jira = provider === "jira";
   const name = listeningWords(provider).title;
   const all = view === "all";
@@ -220,7 +218,6 @@ function WhoCanMessage(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
   readonly locked: boolean;
-  /** It comes after the places, set apart by a line. */
   readonly last: boolean;
 }): ReactNode {
   const { bot, provider, locked } = props;
@@ -372,7 +369,6 @@ function SetPlaces(
   );
 }
 
-/** How many places and threads there are, which opens them all. */
 function WhereItIs(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
@@ -431,7 +427,6 @@ function WhereItIs(props: {
 function Everywhere(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
-  /** Discord keeps messages that mention no bot from Traycer. */
   readonly mentionsOnly: boolean;
   readonly about: ListeningBot | null;
   /** No place has a level of its own. */

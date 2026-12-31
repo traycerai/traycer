@@ -586,7 +586,6 @@ describe("<DevicesSessionsPanel />", () => {
       expect(dialogState.request).toBeNull();
     });
     expect(screen.queryByRole("alert")).toBeNull();
-    // Pre-fix: cancel used to surface the literal StepUpCanceledError message.
     expect(screen.queryByText("Verification canceled.")).toBeNull();
   });
 

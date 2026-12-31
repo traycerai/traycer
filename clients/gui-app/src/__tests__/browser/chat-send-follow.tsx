@@ -124,9 +124,7 @@ import { NO_FILES } from "@/lib/composer/message-files";
  * `ChatLowerDock`. Nothing here decides where a prompt goes or how a working
  * row looks; the fixture only plays the host and reads.
  *
- * `window.__followDriver` is the driver. `host.*` are the frames the host sends;
- * `send` is the person pressing Enter. `browser-tests/chat-send-owns-turn.spec.ts`
- * drives it and measures the DOM.
+ * `window.__followDriver.host` supplies host frames.
  */
 
 const EPIC_ID = "epic-follow";

@@ -17,17 +17,6 @@ export type CliAdmission =
   | { readonly kind: "refused"; readonly message: string };
 
 /**
- * Admit this CLI invocation against the data-migration startup barrier.
- * Called first in the entry, before the well-known slot refresh, the CLI log
- * or any command writes under the data root. Every invocation registers -
- * informational ones included - because nearly every command can write
- * (credentials refresh, config, logs) and a missed writer is a copy race.
- *
- * Registration does not wait for this process's start identity (a
- * PowerShell spawn on Windows); the entry is completed in the background and
- * an orderly exit removes it.
- */
-/**
  * The startup warning for a populated default data folder beside the
  * configured one that is NOT a migration's retained backup (most likely an
  * older Traycer version booted it). Bounded identity check only
@@ -50,6 +39,11 @@ export function unexpectedDefaultDataRootWarning(): string | null {
   }
 }
 
+/**
+ * Admit even informational commands before slot refresh, logs or other writes
+ * can race migration. Registration completes process identity in the background
+ * to avoid waiting for PowerShell on Windows. Orderly exit removes the entry.
+ */
 export async function admitCliInvocation(): Promise<CliAdmission> {
   try {
     const result = await admitClientProcess({

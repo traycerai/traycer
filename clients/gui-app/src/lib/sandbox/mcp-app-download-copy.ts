@@ -1,6 +1,5 @@
 import { formatCount } from "@/lib/format-count";
 
-/** What the download confirm says, for what the app asked to save and open. */
 export interface McpAppDownloadCopy {
   readonly title: string;
   readonly description: string;

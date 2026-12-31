@@ -830,7 +830,6 @@ describe("cancelling a send whose create was accepted but not answered", () => {
           createsBeforeSend,
         ),
       );
-      // The Send's create names the accepted one again.
       expect(
         mocks.createSandbox.mock.calls
           .slice(createsBeforeSend)
@@ -1088,7 +1087,6 @@ describe("a send that named no model, ready on its sandbox", () => {
     });
     mocks.modelsByHost.set(SANDBOX_HOST, [{ slug: "cached-default-model" }]);
     mocks.modelReadErrorHosts.add(SANDBOX_HOST);
-    // The catalog was read before, and its latest refresh failed.
     mocks.modelCache.set(SANDBOX_HOST, {
       data: [{ slug: "cached-default-model" }],
       isError: true,
@@ -1283,7 +1281,6 @@ describe("a send that named no model, ready on its sandbox", () => {
         const retry = within(
           await screen.findByTestId("sandbox-refusal-line"),
         ).getByRole("button", { name: "Retry" });
-        // Queued behind a foreign holder: this window does not own the send.
         expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
         const before = mocks.modelRefetches.length;
 
@@ -2014,7 +2011,6 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     });
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
     expect(mocks.wake).not.toHaveBeenCalled();
-    // The sandbox ended, so the message is saved as a draft that names none.
     expect(useLandingDraftStore.getState().drafts).toMatchObject([
       { content: MESSAGE_CONTENT, closed: true, returnedSandbox: null },
     ]);
@@ -2486,7 +2482,6 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
         sandboxId: SANDBOX_ID,
       },
     });
-    // Sent: the draft no longer names a destination.
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
         ?.returnedSandbox,
@@ -2524,13 +2519,11 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     // Only the composer from here: this window gives the second message back.
     cleanup();
     renderHook(() => useNewConversationReturnedSandbox("epic-1", null));
-    // The first message is sent from the composer, which empties its draft.
     const handed = sendFromTaskComposer(taskSurface);
     act(() => {
       useNewConversationModalStore.getState().clearDraft("epic-1", null);
     });
 
-    // The sent message comes back to the same composer, on the same sandbox.
     const ownership = holdPendingSandboxSendOwnership(handed);
     try {
       await act(async () => {
@@ -2747,7 +2740,6 @@ describe("a send whose created sandbox stalled on credits or settings while it w
         phase: "creating",
         created: true,
       });
-      // The control plane and the list the strip watches answer alike.
       const stalled = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
@@ -2777,7 +2769,6 @@ describe("a send whose created sandbox stalled on credits or settings while it w
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
 
-      // Repaired: the control plane and the list both say awake and healthy.
       const repaired = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
@@ -3487,7 +3478,6 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
 
-      // Repaired: a fresh awake row without the blocker opens it, once.
       answerSandboxRows(
         [
           sandboxSummaryFixture({
@@ -4060,7 +4050,6 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
-  /** From now on no settings read answers, as a fresh read that never does. */
   function settingsNeverAnswer(): void {
     mocks.settingsStatus = undefined;
     mocks.settingsReady = false;
@@ -4871,7 +4860,6 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         const retry = await screen.findByTestId(
           "pending-sandbox-dispatch-retry",
         );
-        // Queued behind a foreign holder: this window does not own the send.
         expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
         const refetches = mocks.modelRefetches.length;
 
@@ -5498,7 +5486,6 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
     expect(mocks.wake).toHaveBeenCalledTimes(1);
     expect(mocks.runSandboxVerb).not.toHaveBeenCalled();
-    // The message is still the person's own text, kept and shown.
     expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
       "fix the login bug",
     );
@@ -5520,7 +5507,6 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       await screen.findByTestId("pending-sandbox-dispatch-retry"),
     );
     await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1));
-    // The explicit Retry opts in to waiting for capacity.
     expect(mocks.runSandboxVerb).toHaveBeenCalledWith(
       SANDBOX_ID,
       "resume",
@@ -6514,7 +6500,6 @@ describe("a second Retry request that reaches an owner which is not at a Retry p
     expect(createChatCalls()).toHaveLength(1);
     expect(mocks.wake).not.toHaveBeenCalled();
     expect(mocks.createSandbox).not.toHaveBeenCalled();
-    // Delivered, not given back to a composer draft.
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
     ).toBeUndefined();
@@ -6645,7 +6630,6 @@ describe("a retry-family button chosen in a window that does not own the send", 
       try {
         mount();
         const button = await screen.findByTestId(testId);
-        // Queued behind a foreign holder: this window does not own the send.
         expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
 
         fireEvent.click(button);
@@ -7272,7 +7256,6 @@ describe("a task with no chat whose message came back to its own composer on a s
   });
 
   describe("says nothing", () => {
-    /** The strip has rendered with every input in place and shows no line. */
     async function expectNoLine(): Promise<void> {
       mount();
       await act(async () => {
@@ -7591,7 +7574,6 @@ describe("the queued-send strip once its sandbox is proved gone", () => {
       const id = await useStagedSandboxStore
         .getState()
         .requestRetry(SURFACE, "user-1", action);
-      // A retry aimed at a sandbox proved gone is never recorded.
       if (gone) expect(id).toBeNull();
       else if (id === null) throw new Error("the request was not recorded");
       mount();

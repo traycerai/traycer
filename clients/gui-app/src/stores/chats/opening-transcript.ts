@@ -193,7 +193,6 @@ export function openingTranscriptOf(
   };
 }
 
-/** `opening` with the rows `transcriptWindow` holds. */
 export function openingWithRows(
   opening: ChatOpeningTranscript,
   transcriptWindow: TranscriptWindow,

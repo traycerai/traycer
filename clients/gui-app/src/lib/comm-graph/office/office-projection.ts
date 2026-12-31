@@ -2,13 +2,7 @@
  * The projection, run backwards: which TILES a rectangle of projected world
  * pixels was drawn from.
  *
- * Two callers need this and there is one answer, which is why it is here and
- * not in either of them. The scene asks it to know what floor to request from
- * a painter for the rect it is about to draw; the static layer asks it to know
- * what floor to bake into one 512-pixel chunk. Both are handed a rectangle in
- * projected pixels and both have to hand a painter a rectangle in tiles, and a
- * second implementation of that would be a second chance for the two to
- * disagree about what is on screen.
+ * Share the conversion so scene painting agrees with static chunk baking.
  *
  * EVERY PROJECTOR THE VIEWS SHIP IS AFFINE - the identity for the flat,
  * oblique and amphitheatre plans, a shear for the two isometric ones - so the
@@ -29,12 +23,9 @@ import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view"
  * How far past a rectangle's edge to look for the tiles whose ART reaches into
  * it.
  *
- * A sprite is anchored at a tile and spills off it: the largest in the set is
- * 32 pixels square, and an isometric prop is drawn half a sprite left of its
- * tile's corner and a whole sprite above it. So a rectangle that asked only
- * for the tiles inside itself would lose every sprite anchored just outside
- * one - a wall at the edge of the viewport, a plant at the seam between two
- * baked chunks. Twice the largest sprite, which covers that with room over.
+ * Isometric art can extend half its width left and its full height above
+ * its anchor. Allow twice the 32 px height of a tall wall so props
+ * anchored outside the viewport or in a neighbouring chunk still appear.
  */
 export const OFFICE_PROJECTION_BLEED_PX = 64;
 

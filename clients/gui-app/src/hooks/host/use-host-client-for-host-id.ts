@@ -44,12 +44,8 @@ export function useHostClientForHostId(
  * The live directory entry for an explicit host id, used by presentation and
  * stream consumers that need row fields in addition to unary identity.
  *
- * Extracted rather than copied, and that is the point: the doc above commits
- * this lookup to being the ONE answer to "what row currently describes this
- * id". A second copy for the stream transport would be a
- * second decider on exactly that question - and a unary client and a stream
- * client disagreeing about which machine an id names is the same defect this
- * epic exists to close, one transport over.
+ * Share the lookup so unary and stream clients agree on which machine
+ * an ID names.
  */
 export function useHostDirectoryEntryForHostId(
   hostId: string | null,

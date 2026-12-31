@@ -112,11 +112,7 @@ describe("a foreground run is hidden from the tray", () => {
         hostRunning: true,
         foregroundRun: true,
       });
-      // RED for every mode: the line still reads the mode's promise today.
       expect(result.line).toBe("Host: running · started in a terminal");
-      // RED for ask/stop-if-idle (today's formula offers it for a running,
-      // non-linked/none mode); already `false` for linked, so linked is not
-      // red on this assertion, only on the line.
       expect(result.offerQuitAndStopHost).toBe(false);
       // RED for every mode (the review's ruling): Restart Host is unconditionally
       // `true` on head whenever lanes are active.

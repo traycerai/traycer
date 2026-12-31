@@ -111,14 +111,12 @@ function sortKeys(value: unknown): unknown {
 const UNARY_LINES: ManifestRegistry = hostRpcRegistry;
 const STREAM_LINES: ManifestRegistry = hostStreamRpcRegistry;
 
-/** This client's canonical version of a unary method. */
 export function clientUnaryCanonicalVersion(
   method: HostUnaryRpcMethod,
 ): string {
   return formatCanonical(UNARY_LINES, method);
 }
 
-/** This client's canonical version of a stream method. */
 export function clientStreamCanonicalVersion(
   method: HostStreamRpcMethod,
 ): string {

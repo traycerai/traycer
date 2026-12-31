@@ -8,19 +8,6 @@ import type { StreamMethodSupport } from "./ws-stream-client";
 import type { AvailabilityRecoveryKind } from "./availability-recovery-kind";
 
 /**
- * The stream-client lifecycle surface the app-wide/durable provider tree
- * actually consumes, beyond the subscribe-only `IStreamClient` seam: closing,
- * detecting closed, pushing a rotated bearer in place, and nudging every open
- * session to reconnect immediately.
- *
- * `WsStreamClient` and `RemoteStreamClient` both implement this unchanged
- * (structural typing - `WsStreamClient` predates this interface and is not
- * declared against it, but its method signatures already match). Typing the
- * provider tree's ownership layer (`buildHostStreamClient` and its consumers)
- * against this interface instead of the concrete `WsStreamClient` is what lets
- * it select between the two by `HostDirectoryEntry.kind` (T14).
- */
-/**
  * Caller-supplied sizing for the probe a probe-first reconnect runs, for the
  * one caller that holds better evidence than the transport's default: a mobile
  * resume that MEASURED how long the runtime was backgrounded. Consumed by the
@@ -51,6 +38,10 @@ export type ReconnectAllOptions = {
   readonly wakeProbe: WakeProbeTuning | null;
 };
 
+/**
+ * The provider tree selects `WsStreamClient` or `RemoteStreamClient` by
+ * `HostDirectoryEntry.kind` and manages their shared lifecycle here.
+ */
 export interface IHostStreamClient<
   Registry extends VersionedStreamRpcRegistry,
 > extends IStreamClient<Registry> {
@@ -134,13 +125,8 @@ export interface IHostStreamClient<
    * "drop the socket and re-dial" when, and only when, the session is provably
    * dead.
    *
-   * OPTIONAL, in the shape `subscribeAtVersion?` already uses on
-   * `IStreamClient`: this interface is implemented structurally by two
-   * production classes, two `implements` test classes and a couple of dozen
-   * object literals, and a required member would be a sweep of all of them to
-   * express "not measured". ABSENT MEANS NOT MEASURED, never "silent" - every
-   * caller reads `?.(ms) ?? false`, so a transport with no answer never
-   * escalates anything.
+   * Absence means unmeasured and gives no evidence of silence. Default to
+   * false so a missing answer cannot trigger a redial.
    *
    * `WsStreamClient` deliberately leaves it absent: a local socket's failure
    * modes are its own and nothing above it escalates on local silence.

@@ -403,7 +403,6 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     });
     expect(sent.inlineEdit?.pendingClientActionId).toBe("ca-1");
 
-    // The user corrects the text after the rejection.
     const corrected = chatTileUiReducer(sent, {
       type: "updateInlineEditContent",
       content: TYPED,
@@ -2165,7 +2164,7 @@ describe("selectContextUsage", () => {
   it("reports the host's null rather than falling back to a hydrated row", () => {
     // Not a `??` chain. `latestAssistantUsage: null` is an ANSWER - the chip's
     // empty form - so a hydrated row must not override the party that can see
-    // the whole transcript. Kills the mutation that writes `?? scan(...)`.
+    // the whole transcript.
     expect(
       selectContextUsage({
         liveTurnUsage: null,

@@ -54,7 +54,6 @@ const directory = {
 };
 
 let transport: OwnEnvironmentTransport;
-/** The account label the list gives each install it names. */
 let labels: ReadonlyArray<readonly [string, string | null]>;
 
 function connectorServices(): Response {

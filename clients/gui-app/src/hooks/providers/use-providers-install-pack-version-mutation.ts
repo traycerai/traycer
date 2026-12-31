@@ -82,10 +82,6 @@ export function useProvidersInstallPackVersionForClient(
           });
         }
         if (response.result.ok) return;
-        // Typed refusals ride the success path, so `onError` cannot see them.
-        // Only cover the case the panel cannot: the panel that asked unmounted
-        // mid-flight. Another pack's panel being open is not a substitute - it
-        // has no row for this version and never made the request.
         if (versionManagerPanelIsMounted(context.panel)) return;
         toast.error(installPackVersionRefusalMessage(response.result.code));
       },

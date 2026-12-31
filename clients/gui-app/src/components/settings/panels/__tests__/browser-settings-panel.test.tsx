@@ -85,8 +85,6 @@ describe("<BrowserSettingsPanel /> browser placement", () => {
   });
 });
 
-// Moved from opening-behavior-panel.test.tsx - Agent-opened tabs lives on this
-// panel now, in the Agents group rather than Links.
 describe("<BrowserSettingsPanel /> agent-opened tabs", () => {
   it("writes the surfacing mode", () => {
     render(<BrowserSettingsPanel />);

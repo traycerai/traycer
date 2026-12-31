@@ -1,14 +1,7 @@
 /**
- * A chat session's lifecycle refusal, end to end on the local transport: it
- * reaches the store as a counted retry that carries the host's code, never as a
- * terminal close or a failure notification.
- *
- * Every layer between the socket and the store is the production one: a real
- * `WsStreamClient` over a scripted socket, a real `ChatStreamClient`, and the
- * store's own status handling, failure-notification gate included. A fake
- * stream client at the store boundary could not prove that gate stays quiet:
- * it fires only on a `closed` status with a non-retryable fatal reason, so a
- * fake that reports `reconnecting` never reaches it.
+ * Drives lifecycle refusals through real `WsStreamClient` and `ChatStreamClient`
+ * layers into the store: retryable codes become counted retries, while the
+ * failure-notification gate fires only on non-retryable `closed` verdicts.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -188,7 +181,6 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Fires the socket's open and echoes the client's manifest as the openAck. */
 function completeHandshake(socket: StubStreamWebSocket): void {
   socket.fireOpen();
   const openFrame = socket.textSent.at(0);
@@ -252,7 +244,6 @@ describe("a chat session's lifecycle refusal reaches the store as a coded retry"
         });
         expect(typeof state.preSnapshotRetries?.firstAt).toBe("number");
         expect(notificationFor(code)).toBeUndefined();
-        // Still retrying, not merely quiet: the transport dials again.
         await pollUntil("the redial", () => rig.sockets.length > 1);
       } finally {
         rig.handle.dispose();
@@ -260,9 +251,7 @@ describe("a chat session's lifecycle refusal reaches the store as a coded retry"
     },
   );
 
-  // The control, in the same rig: a real verdict still ends the stream and
-  // still raises the notification. Without it, the absence above could be a
-  // rig in which the gate never fires at all.
+  // Control: "other" proves non-matching fatal closes still notify in this rig.
   it.each([OWNER_ID, "other"])(
     "only quiets CHAT_NOT_VISIBLE for the exact deleted owner %s",
     async (deletedOwner) => {

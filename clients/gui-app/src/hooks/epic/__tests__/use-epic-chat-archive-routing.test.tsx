@@ -3,9 +3,6 @@ import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-req
  * Archive and delete must address the chat's owning host, not the viewing
  * epic session. A local epic list can include foreign replicas; writing those
  * through the session host is the defect this suite pins.
- *
- * Drives the real hooks against a real `HostClient` over `MockHostMessenger`,
- * a real `QueryClient`, and a real open-epic store.
  */
 import { type ReactNode, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2248,7 +2245,6 @@ describe("a write enacted by a stand-in", () => {
 
   const otherTaskList = [...hostQueryKeys.scope(OTHER.hostId), "tasks"];
 
-  /** Each lifecycle mutation, mounted once and driven by the steps below. */
   function mountWrites() {
     const archive = renderHook(() => useEpicArchiveChat(), {
       wrapper: fixture.wrapper,
@@ -2494,7 +2490,6 @@ describe("a write enacted by a stand-in", () => {
           `${MOVED.hostId} cloud chats`,
         ]),
       );
-      // The confirmed removal is the named owner's chat.
       await deliverStaleCopyFrom(MOVED.hostId);
       expect(
         Object.hasOwn(
@@ -2510,7 +2505,6 @@ describe("a write enacted by a stand-in", () => {
           { ownerUserId: VIEWER_ID, publicationChatId: REMOTE_CHAT_ID },
         ],
       ]);
-      // The requested notices name the owner the stand-in reports.
       expect(successToasts()).toEqual(
         expect.arrayContaining([
           "Archived. Moved Host will finish when it is back",
@@ -2568,7 +2562,6 @@ describe("a write enacted by a stand-in", () => {
         `${OTHER.hostId} cloud chats`,
       ]),
     );
-    // The provisional hide is released.
     expect(useCloudChatDeletions.getState().confirmed.size).toBe(0);
     expect(useCloudChatDeletions.getState().pending.size).toBe(0);
 

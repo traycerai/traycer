@@ -10,11 +10,9 @@ export const ROUTE_PENDING_MS = 200;
  * fetched. Without it, the router keeps the previous page visible until
  * the target route's component is ready.
  *
- * This component lives in the eager startup bundle, NOT inside any route chunk,
- * so it can paint during exactly that window. It is deliberately neutral and
- * does not mirror `EpicShell`'s layout: replicating that frame would drag the
- * heavy epic-canvas graph into startup and be a maintenance burden as the shell
- * evolves.
+ * Keep this eager so it can paint while route chunks load. Importing
+ * EpicShell would pull the canvas into startup. Copying its layout
+ * would require keeping two versions in sync.
  */
 export function RoutePendingScreen() {
   return (
@@ -32,11 +30,7 @@ export function RoutePendingScreen() {
   );
 }
 
-/**
- * `RoutePendingScreen` as a `Suspense` fallback for a lazily-loaded body,
- * held back for `ROUTE_PENDING_MS` the same way the router holds its own
- * pending screen - so a fast load shows nothing rather than a spinner flash.
- */
+/** Match the router delay to avoid flashing a spinner on fast loads. */
 export function DelayedRoutePendingScreen(): ReactNode {
   return (
     <DelayedPending>

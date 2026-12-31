@@ -115,8 +115,7 @@ function isOfferStale(
 }
 
 /**
- * What the confirm dispatches first. Force is never first: it is always the
- * disclosed second step.
+ * The requested first step when a local target is available.
  *
  * - `cooperative`: the claim-gated `host.restart` RPC. The host exits for a
  *   restart its SUPERVISOR performs in-process, so the supervisor survives.
@@ -164,8 +163,7 @@ const UNREACHABLE_CLIENT_MESSAGE =
  *
  * Under the SAME mutation key as the Settings force offer, so every
  * cache-derived restart gate (`useIsMutatingOf` on this key) sees a menu/tray
- * initiated respawn too - the menu's old mutation ran under its own key and
- * was invisible to the Settings page-wide lifecycle gate.
+ * initiated respawn too.
  *
  * `onRestarted` fires only for a respawn the bridge actually performed. That
  * ENDS the logical restart action, which the caller's armed `transitionId`
@@ -268,16 +266,12 @@ function useServiceHostRestart(): UseMutationResult<
 }
 
 /**
- * The menu/tray "Restart Host" flow: cooperative first, force only by explicit
- * choice.
- *
- * Both native surfaces used to confirm and then jump straight to the bridge
- * respawn - `host restart --force` - which silently destroyed the in-progress
- * work the CLI's cooperative claim exists to protect (the GUI was strictly
- * more destructive than the CLI). This flow gives them the shape Settings →
- * Overview already has: attempt the claim-gated `host.restart` RPC, and when
- * the host refuses because work is in flight, put the live session count in
- * front of the user with Force restart as the explicit, destructive choice.
+ * For menu and tray restarts, ask the local host first when possible.
+ * Explain a busy refusal and offer force explicitly to avoid silently
+ * interrupting work. In the cooperative flow a dialable host without a
+ * client also gets an offer. With no dialable route and
+ * no client, confirmation can respawn directly to recover a stopped host.
+ * The service leg requires a local host id even when no client is present.
  *
  * Target resolution is the LOCAL machine's host by construction, never the
  * app-wide active host (which can be a remote machine): the force leg is a
@@ -330,9 +324,8 @@ function UnboundServiceRestartFlow(
 }
 
 /**
- * Confirm → forced bridge respawn, exactly what both surfaces shipped before
- * this flow existed. Reached only when NO host runtime is mounted, so there is
- * no transport to ask a cooperative question over and no id to ask about.
+ * Without a mounted runtime the cooperative flow has no transport or
+ * local id. Confirmation goes straight to the bridge respawn.
  *
  * Not a claim that such a host has nothing to protect - it may be alive and
  * busy; we simply cannot ask it. In this tree the app mounts both listeners
@@ -381,26 +374,11 @@ function CooperativeFirstRestartFlow(
 ): ReactNode {
   const binding = useHostBinding();
   const directoryQuery = useHostDirectoryList();
-  // `null` from BOTH sources (see `resolveLocalHostId`) is SETTLED, not "still
-  // loading" - which is what makes falling back to force legitimate. The
-  // ordering that guarantees it: `IRunnerHost.onLocalHostChange` fires
-  // synchronously on subscribe with the current snapshot (or `null`),
-  // `HostDirectoryService` assigns `localEntry` in that callback while
-  // installing the subscription inside `startSeeded()`, and the runtime
-  // provider awaits `directory.startSeeded()` before publishing the binding
-  // this component renders under. So a real snapshot is in hand by the first
-  // render. If that contract ever turns async, this read silently becomes
-  // "unknown" and the force path turns back into the silent kill this flow
-  // exists to remove - gate it then.
-  //
-  // Boot stopped awaiting the REGISTRY LISTING (`start()` -> `startSeeded()`),
-  // which does not touch the contract above: the local half is still awaited,
-  // and it is the only half either source here reads. `resolveLocalEntry`'s
-  // fallback scans `directoryQuery.data` for `kind === "local"`, and the
-  // merged snapshot's only local row IS `getLocalEntry()`'s - so the fallback
-  // is strictly weaker than the live read it backs up, and a listing that has
-  // not landed cannot change what it finds. Remote rows have never been able
-  // to make this answer `null` or non-`null`.
+  // The live local snapshot is available before the binding is published, even
+  // when that snapshot is null. The directory query may still be loading. Use
+  // its local row as a fallback when available. If subscription ever stops
+  // delivering the snapshot synchronously, wait for it before allowing a force
+  // restart.
   const localEntry = resolveLocalEntry(
     binding === null ? null : binding.directory.getLocalEntry(),
     directoryQuery.data,

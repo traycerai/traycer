@@ -121,11 +121,7 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
   );
 }
 
-/**
- * The edit itself, as {@link InlineTitleField} opens it: mounting it enters
- * the edit with the whole title selected, and `onEnd` fires once as it ends,
- * after `onCommit` for a title worth committing.
- */
+/** End the edit before reporting a changed, non-empty title via onCommit. */
 export function InlineTitleInput(props: {
   /** The title as it reads; the edit starts from it. */
   readonly value: string;

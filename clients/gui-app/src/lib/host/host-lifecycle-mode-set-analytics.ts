@@ -26,29 +26,15 @@ interface Expectation {
 }
 
 /**
- * `host_lifecycle_mode_set`, reported when the mode is WRITTEN rather than
- * when a surface asked for it.
+ * Track host_lifecycle_mode_set once per written change. After a baseline,
+ * both revision and mode must change. Main pushes desired.updatedBy to
+ * every window. Only a window expecting that desktop mode reports it,
+ * using the requesting surface, even without a baseline. The push and
+ * applied reply use separate IPC channels, so the first spends the
+ * expectation. Keep one tracker per window's lifecycle bridge.
  *
- * Main pushes the policy view to every window after each write it observes,
- * the CLI's included, tagged with who wrote it (`desired.updatedBy`). A push
- * whose rev moved AND whose mode changed is one mode set; main writes nothing
- * for a mode the file already has, so a remembered Stop that a busy-retry
- * repeats is one event, and a `remember()` that failed is none.
- *
- * Attribution:
- * - a desktop write is reported only by the window that EXPECTED it - the one
- *   whose surface sent that mode - with that surface as the source. Every
- *   other window sees the same push and says nothing.
- * - a CLI write expects nothing anywhere, so exactly one window reports it:
- *   the leader, the window holding the leader Web Lock
- *   (`HostLifecycleAnalyticsBridge`). A CLI write that lands while leadership
- *   is changing hands - the leader window closed, the next one not yet
- *   granted - is not reported: a missed event, never a doubled one.
- * - the set mutation's own `applied` reply carries the same view, and the
- *   reply and the push travel on different IPC pipes, so whichever lands
- *   first reports and the other finds nothing left to report.
- *
- * One instance per window, keyed by that window's lifecycle bridge.
+ * Only the leader reports CLI changes after a baseline. Without Web Locks
+ * each window leads itself. A lock handoff can miss an event.
  */
 export class HostLifecycleModeSetAnalytics {
   private seen: SeenPolicy | null = null;
@@ -132,7 +118,6 @@ function policyOf(view: HostLifecycleView): SeenPolicy {
   return { mode: view.desired.mode, rev: view.desired.rev };
 }
 
-/** A write happened (the rev moved) and it changed the mode. */
 function isModeSet(previous: SeenPolicy, next: SeenPolicy): boolean {
   return previous.rev !== next.rev && previous.mode !== next.mode;
 }
@@ -152,7 +137,6 @@ const trackers = new WeakMap<
   HostLifecycleModeSetAnalytics
 >();
 
-/** This window's tracker: one per lifecycle bridge object, made on first use. */
 export function hostLifecycleModeSetAnalyticsFor(
   hostLifecycle: IHostLifecycleHost,
 ): HostLifecycleModeSetAnalytics {

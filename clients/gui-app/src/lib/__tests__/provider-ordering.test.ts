@@ -58,7 +58,6 @@ describe("ORDERED_PROVIDERS commandcode placement", () => {
     const ids = ORDERED_PROVIDERS.map((p) => p.providerId);
     expect(ids.at(-1)).toBe("commandcode");
     expect(ids.filter((id) => id === "commandcode")).toHaveLength(1);
-    // Positive control: the previous last entry is still present, just earlier.
     expect(ids).toContain("reasonix");
     expect(ids.indexOf("reasonix")).toBeLessThan(ids.indexOf("commandcode"));
   });
@@ -77,9 +76,7 @@ describe("orderProvidersByEnablement", () => {
 
   it("puts the enabled group first, each group keeping ORDERED_PROVIDERS' relative order", () => {
     const enabledIds: ReadonlySet<ProviderId> = new Set([
-      // Deliberately NOT the first two entries of ORDERED_PROVIDERS, and out
-      // of relative order in the input set, so a pass here can't be
-      // explained by the set already matching ORDERED_PROVIDERS' order.
+      // Reverse a pair that includes a later provider to test partitioning.
       "grok",
       "codex",
     ]);
@@ -96,10 +93,7 @@ describe("orderProvidersByEnablement", () => {
       ...enabledGroup,
       ...disabledGroup,
     ]);
-    // `result[0]` proves nothing on its own - codex is already index 0 of
-    // ORDERED_PROVIDERS, so it leads whether or not the partition ran. `grok`
-    // is the real evidence: it sits at index 9 and only reaches position 1 if
-    // the partition - not the original order - decided position.
+    // `codex` already leads ORDERED_PROVIDERS; `grok` at 1 proves partitioning.
     expect(result[0]?.providerId).toBe("codex");
     expect(result[1]?.providerId).toBe("grok");
   });

@@ -8,10 +8,6 @@ type AuthBeforeLoadFn = (args: {
   context: { getAuthSnapshot: () => { status: string } };
 }) => void;
 
-/**
- * Calls a beforeLoad function, captures any thrown redirect, and returns it.
- * Returns null when the function completes without throwing.
- */
 function callAuthBeforeLoad(fn: AuthBeforeLoadFn, status: string): unknown {
   try {
     fn({ context: { getAuthSnapshot: () => ({ status }) } });

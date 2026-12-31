@@ -155,7 +155,6 @@ export function layoutFindResults(
     .map((entry) => entry.result);
 }
 
-/** A row: its label first, then a keyword. */
 function rowRank(
   labelHit: boolean,
   keyword: LayoutFindDetail | null,
@@ -164,7 +163,6 @@ function rowRank(
   return keyword === null ? null : 3;
 }
 
-/** A region: its name, then an option, its state word, then a keyword. */
 function regionRank(
   nameHit: boolean,
   option: LayoutFindDetail | null,
@@ -178,7 +176,6 @@ function regionRank(
   return null;
 }
 
-/** What a region's result shows under its name: the text its rank matched. */
 function regionDetail(
   rank: number | null,
   option: LayoutFindDetail | null,

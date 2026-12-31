@@ -27,11 +27,9 @@ export interface ArtifactExportSource {
   /**
    * The artifact's body, ALREADY SERIALIZED - not the live fragment.
    *
-   * A fragment is only readable while its room is leased, so taking one here
-   * made every selected body resident for the whole build: the caller had to
-   * hold N leases at once, and a bulk export's memory grew with the combined
-   * size of the selection. Text has no such lifetime, so the caller can
-   * serialize and release one artifact at a time.
+   * Serialize the fragment while its room is leased. Passing text lets the
+   * caller release each lease before reading the next body without keeping
+   * all the rooms resident.
    *
    * A row without either body keeps its path in a guarded archive but
    * contributes no file.

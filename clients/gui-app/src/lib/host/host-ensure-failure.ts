@@ -4,25 +4,12 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 
 /**
- * The last failed ensure - its own message and the CLI's code - for a SETTLED
- * failure surface, or `null`.
- *
- * Read from main's `HostControllerStatus.lastEnsureFailure` rather than from
- * the renderer's converge error, because most ensures are not the renderer's:
- * the launch ensure and its retry ladder run in main, and before this field
- * their failure reached no window at all - a Task Scheduler task disabled by
- * hand left "Starting Traycer…" on screen with nothing saying why. Main owns
- * the field's lifetime (set by every failed ensure, cleared by the next ok one
- * or once the host is reachable), so it cannot outlive the failure the way
- * `provisioningError` does.
- *
- * Shown verbatim whatever the code: the CLI's messages are written for the
- * person reading them, and the gate card already showed a Retry's message
- * verbatim.
- *
- * `null` while an ensure is in flight - the controller's mutation lane or this
- * renderer's own converge - so a failure is never shown under an attempt that
- * may yet succeed.
+ * Main runs launch and retries, so renderer errors miss those failures.
+ * Use main's last ensure failure and show its user-facing message verbatim.
+ * Main clears it on the next ok ensure or once the host is reachable. A Windows
+ * reopen requirement stays while the host is below the minimum version or the
+ * version a manual update asked for. Hide the message during a controller
+ * mutation or renderer converge that may succeed.
  */
 export function settledEnsureFailure(
   status: HostControllerStatus | undefined,

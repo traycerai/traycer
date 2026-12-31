@@ -58,9 +58,7 @@ export interface VersionPickerProps {
 }
 
 /**
- * "Install a different version" — the list the card body used to hold open, and
- * then Installation's Advanced disclosure held shut. It is the Updates tab's
- * now, shown open, under the answer card and the auto-update switch.
+ * The Updates tab shows the version list below the auto-update switch.
  *
  * Its heading carries the page's one Check now. The check asks the host for
  * this very catalog, so the button sits on the list it refreshes; the answer
@@ -232,10 +230,6 @@ function VersionPickerIntro(props: {
   );
 }
 
-/**
- * The page's one Check now. The refresh glyph gives way to the spinner while
- * the check runs; the label never changes.
- */
 function CheckNowButton(props: {
   readonly checking: boolean;
   readonly disabled: boolean;
@@ -287,7 +281,6 @@ function VersionPickerList(input: {
       Asking this host which versions it can install…
     </div>
   ) : (
-    // Check now is on the heading directly above; no second copy here.
     <p className={cn("py-3 text-ui-sm text-muted-foreground", padX)}>
       This host didn't return a list of installable versions.
     </p>

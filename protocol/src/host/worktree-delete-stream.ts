@@ -11,7 +11,7 @@
  * reason when the host declines before/while removing (e.g. the worktree
  * is in use by an active chat/agent).
  *
- * The target `worktreePath` is the only open-request parameter; the host
+ * `worktreePath` identifies the target. The host
  * resolves the main repo from it (or from a recorded binding when the
  * worktree's `.git` gitlink was manually broken).
  *

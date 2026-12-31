@@ -336,18 +336,9 @@ export function transcriptMessageFoldFactsEqual(
 // ---------------------------------------------------------------------------
 
 /**
- * 2: the checkpoint-overlap set left the state for the store's path table
- * (see {@link TranscriptFoldLoad}'s `checkpoint-turns`), so a version-1 state
- * would carry a field this build no longer maintains.
+ * Changes to stored fold fields, row ordering passes, dependencies or
+ * digests invalidate earlier states and require a fresh fold.
  *
- * 3: the auto-mode judge notice row took pass 5 of
- * {@link TRANSCRIPT_ROW_PASS} and moved floating setup cards to 6. A pass is
- * part of every stored row's order key, so rows a version-2 state produced
- * would sort against this build's rows by a stale pass; the state declines and
- * the store re-folds.
- *
- * 4: rederive row body digests and byte lengths after block defaults changed.
- * 5: include starting inputs in turn dependencies and outside activity in index rows.
  * 6: distinguish plain outside batches from slices that need their body.
  * 7: count direct messages, mentions and assignments as replyable in outside activity.
  * Bump this version and refresh row-body-digest-frozen.test.ts whenever

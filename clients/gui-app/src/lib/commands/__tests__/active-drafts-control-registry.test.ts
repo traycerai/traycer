@@ -113,7 +113,7 @@ describe("active-drafts-control-registry", () => {
   });
 });
 
-// H13: `Cmd+S` opens the start-page control when one is active and does
+// `Cmd+S` opens the start-page control when one is active and does
 // nothing anywhere else. The palette still uses `openDrafts`, which prefers
 // the control and otherwise opens the avatar Drafts dialog.
 describe("composer.drafts / openDrafts", () => {

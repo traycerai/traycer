@@ -114,8 +114,7 @@ export function epicPinReadingListQueryOptions(args: {
     // (`#findMatchingObservers`). A changed key matches nothing, so a fresh
     // `QueryObserver` is constructed and destroys the old one - its
     // last-query-with-data is empty, the placeholder function is handed
-    // `undefined`, and the option is inert. Verified by pin, not assumed: see
-    // "returns an answered row to unknown while the wider page is in flight".
+    // `undefined`, and the option is inert.
     //
     // Falling back to unknown is also the SAFE direction by this query's own
     // standard: `pinnedKnown: false` withholds the pin action, where carrying a

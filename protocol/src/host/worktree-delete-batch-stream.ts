@@ -132,12 +132,8 @@ export type WorktreeDeleteBatchTargetV11 = z.infer<
   typeof worktreeDeleteBatchTargetSchemaV11
 >;
 
-/**
- * Client-minted UUID naming a command. Validated as a UUID rather than an open
- * string so a client cannot collapse distinct commands onto a shared constant
- * and have the single-flight map silently attach the second one to the first's
- * already-finished result.
- */
+// Mint a fresh UUID for each command. Reuse can replay another command's
+// result.
 const commandIdSchema = lazySchema(() => z.uuid());
 
 export const worktreeDeleteBatchByPathOpenRequestSchema = lazySchema(() =>

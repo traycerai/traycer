@@ -51,7 +51,6 @@ interface HostDoctorReport {
  */
 const HOST_DOCTOR_RESPONSE_BUDGET_MS = 65_000;
 
-/** Printed above a report the running host did not supply. */
 const LOCAL_ONLY_NOTICE =
   "Checked on this machine only; problems only the running host can see may be missing.";
 

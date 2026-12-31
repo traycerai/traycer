@@ -3,11 +3,7 @@ import { streamRuns } from "./support/chat-send-follow.ts";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // A wheel UP right after a send: the reader must stay where the wheel left
-// them. The owner's "stuck after send", against the fixture in
-// `src/__tests__/browser/chat-send-follow.tsx`: the reader nudges the wheel
-// DOWN right after Enter, or mid-stream, while rich content streams in. The
-// reader must stay on the follow line: no mode flip, no pill, and the view at
-// the bottom once the stream stops.
+// them.
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
 

@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
-/** The Model routing page's title and card. */
 export function RoutingShell(props: {
   readonly description: string | undefined;
   readonly children: ReactNode;

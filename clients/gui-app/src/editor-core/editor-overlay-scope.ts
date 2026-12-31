@@ -151,7 +151,6 @@ export function editorOverlayAttachment(
   return attachment?.read(() => attachment) ?? null;
 }
 
-/** Entry point for editor actions and deferred overlay anchor reads. */
 export function readEditorOverlayAnchor<T>(
   editor: Editor,
   readAnchor: (view: EditorView) => T,

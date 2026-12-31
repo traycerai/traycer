@@ -867,7 +867,6 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     };
   }
 
-  /** Mounts `messageId`'s row (empty of any find unit) in the scroller. */
   function mountRow(messageId: string): HTMLElement {
     const row = document.createElement("div");
     row.dataset.messageId = messageId;
@@ -875,7 +874,6 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     return row;
   }
 
-  /** Mounts a find unit for `unitId` inside an already-mounted row. */
   function mountUnit(row: HTMLElement, unitId: string, text: string): void {
     const unit = document.createElement("span");
     unit.dataset.chatFindUnit = unitId;

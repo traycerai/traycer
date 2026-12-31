@@ -56,7 +56,6 @@ export function FactoryWidgetFrame(props: FactoryWidgetFrameProps): ReactNode {
   );
 }
 
-/** A framed widget: its title, what it draws, and the notes its figures carry. */
 export function FactoryWidgetCard(
   props: FactoryWidgetFrameProps & {
     /** A heading that is more than the title's words, drawn in its place. */

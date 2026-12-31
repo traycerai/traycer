@@ -382,16 +382,8 @@ export const listGuiHarnessesResponseSchemaV20 = lazySchema(() =>
 
 // ── Frozen catalog row BODY for every line from 2.1 through 7.0 ────────────
 //
-// Every one of those lines used to be spelled `guiHarnessOptionSchema.extend({
-// id: <pinned enum> })`, i.e. a pinned id over the LIVE body. That pins only
-// half a row: the id could not drift, but a field added to the live body
-// widened all six SHIPPED lines at once. `authStatus` was the first field to
-// actually test that, so the body is hand-frozen here and the released lines
-// below now differ from one another ONLY by their id enum - which is what
-// their comments always claimed.
-//
-// Byte-identical to the live body at the freeze cut, so the committed
-// `frozen-catalog-lines` snapshots for 2.1-6.0 are unchanged by the freeze.
+// Freeze the body as well as the id enum. Extending the live row would add
+// every new field to released responses. Lines 2.1–7.0 differ only in ids.
 // Do NOT add fields here; add them to `guiHarnessOptionSchema` above, which
 // only the head line binds.
 //
@@ -473,12 +465,7 @@ export const listGuiHarnessesResponseSchemaV40 = lazySchema(() =>
 // 2026-07-25); the v6.0 line of `agent.gui.listHarnesses` adds omp, and the
 // v6→v5 downgrade bridge filters it out for already-shipped v5.0 callers so
 // their strict decode never sees a value it can't parse.
-//
-// The row body is the hand-frozen `guiHarnessOptionBaseShapeV70` shared by
-// every line from 2.1 up: these lines differ only by the id enum - verified
-// against the `cli-v1.1.8` tree, where this whole file is byte-identical to
-// HEAD. It used to reuse the LIVE row, which pinned the id but left the body
-// tracking live; see that shape's comment.
+// Share the frozen body so new live fields cannot widen this response.
 export const guiHarnessOptionSchemaV50 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV50,
@@ -496,11 +483,7 @@ export const listGuiHarnessesResponseSchemaV50 = lazySchema(() =>
 // 2026-07-29); the v7.0 line of `agent.gui.listHarnesses` adds Hugging Face,
 // and the v7→v6 downgrade bridge filters it out for already-shipped v6.0
 // callers so their strict decode never sees a value it can't parse.
-//
-// The row body is the hand-frozen `guiHarnessOptionBaseShapeV70` for the same
-// reason `guiHarnessOptionSchemaV50` uses it - the two lines differ only by
-// the id enum, verified against the `cli-v1.1.9` tree, where this whole file
-// is byte-identical to HEAD.
+// Only the id set differs from v5.0. Keep the same frozen body.
 export const guiHarnessOptionSchemaV60 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV60,
@@ -557,8 +540,7 @@ export type ListGuiHarnessesResponseV70 = z.infer<
 // it would fail the entire `listHarnesses` response and empty that peer's
 // picker. Only a cross-major bridge can filter rows.
 //
-// Do NOT add fields or ids here; add fields to `guiHarnessOptionSchema` above,
-// which only v8.0 (the head line) binds.
+// Keep ids fixed and add fields only to the live guiHarnessOptionSchema.
 const guiHarnessOptionBaseShapeV71 = {
   ...guiHarnessOptionBaseShapeV70,
   authStatus: lazySchema(() =>
@@ -583,15 +565,12 @@ export type ListGuiHarnessesResponseV71 = z.infer<
 
 // ── Frozen protocol-v8.0 catalog row + response ────────────────────────────
 // v8.0 shipped in `cli-v1.3.0` / `host-v1.3.0`, which was cut from a branch
-// that predates Antigravity. Until now v8.0 bound the LIVE row, on the (then
-// true) reading that it was the unreleased head line - so the id added to the
-// live enum afterwards silently widened a line already in the field.
+// that predates Antigravity.
 //
 // The BODY is `guiHarnessOptionBaseShapeV71`, not the live row: that shape is
 // byte-identical to the live body at this cut, and binding it here is what
 // keeps v8.0 from drifting the next time a field is added above - the exact
-// half-frozen row the V70 note describes. Do NOT add fields or ids here; add
-// fields to `guiHarnessOptionSchema`, which only v9.0 (the head line) binds.
+// half-frozen row the V70 note describes. Keep fields and ids frozen here.
 export const guiHarnessOptionSchemaV80 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV80,
@@ -608,12 +587,7 @@ export type ListGuiHarnessesResponseV80 = z.infer<
 >;
 
 // ── Frozen protocol-v9.0 catalog row + response (pre-`auto`) ───────────────
-// 9.0 is the Antigravity line: the live id enum over the hand-frozen 7.1 body.
-// It stopped being the head line when 9.1 opened for the `auto` permission mode
-// and the `nativeAutoJudge` row field, and is frozen here the way 8.0 was
-// frozen when 9.0 opened - same response, same reason. (This freeze was
-// authored against 8.0 and moved up one major on the merge to main, which had
-// opened 9.0 for Antigravity in the meantime.)
+// 9.0 combines the Antigravity id set with the frozen 7.1 body.
 //
 // The delta 9.1 carries is of BOTH kinds, and they degrade differently for a
 // 9.0 peer, which is why the freeze has to be explicit rather than implied:
@@ -659,9 +633,6 @@ export type ListGuiHarnessesResponseV90 = z.infer<
 // unavailable reason, the auth status) are the same objects 9.1 bound before
 // the freeze, which is exactly what 9.1 shipped - except the id, which is
 // pinned to `guiHarnessIdSchemaV90` since `1.5.0` shipped major 9.
-//
-// Do NOT add fields or ids here; add them to `guiHarnessOptionSchema` above,
-// which only the head line (10.2 today) binds.
 export const guiHarnessOptionSchemaV91 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV90,
@@ -702,9 +673,6 @@ export type ListGuiHarnessesResponseV91 = z.infer<
 // order, for the reason 9.1's copy is one: a derived row keeps reading every
 // live leaf. The id is `guiHarnessIdSchemaV90`, shared by all three minors -
 // no minor of a major may grow a response enum over its predecessor.
-//
-// Do NOT add fields or ids here; add them to `guiHarnessOptionSchema` above,
-// which only 10.2 (the head line) binds.
 export const guiHarnessOptionSchemaV92 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV90,
@@ -748,9 +716,6 @@ export type ListGuiHarnessesResponseV92 = z.infer<
 // with 10.1 - no minor of a major may grow a response enum over its
 // predecessor, so the next id opens major 11 and freezes this one's id then,
 // as `guiHarnessIdSchemaV90` was frozen for major 9.
-//
-// Do NOT add fields here; add them to `guiHarnessOptionSchema` above, which
-// only 10.2 (the head line) binds.
 export const guiHarnessOptionSchemaV100 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchema,
@@ -786,9 +751,6 @@ export type ListGuiHarnessesResponseV100 = z.infer<
 // ── Frozen protocol-v10.1 catalog row + response (pre-`canJudge`) ──
 // 10.1 is released, so it stops binding the live row here and 10.2 opens above
 // it for `canJudge`. A field-for-field hand copy, as 10.0's is.
-//
-// Do NOT add fields here; add them to `guiHarnessOptionSchema` above, which
-// only 10.2 (the head line) binds.
 export const guiHarnessOptionSchemaV101 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchema,

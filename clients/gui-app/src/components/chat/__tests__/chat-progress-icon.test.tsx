@@ -310,10 +310,7 @@ describe("<ChatProgressIcon />", () => {
   });
 
   it("shows the background glyph for an UNOPENED chat the host reports as background-only", () => {
-    // No session handle, so awareness is the only authority. Reading it as a
-    // bare id set could not express this: every working chat got the turn
-    // spinner, which put an unopened background-only chat at odds with the
-    // calm glyph the sidebar's descendant rollup showed for that same chat.
+    // Without a session handle, awareness supplies the activity tier.
     mockSessionState.activityTiers.set(CHAT_ID, "background");
 
     renderIcon();

@@ -40,10 +40,7 @@ export function useChatOfferOwner(props: ChatOfferSource): CloneSourceOwner {
   // The EPIC SESSION's client, by intent: the cloud lookup below SHARES the
   // list the sidebar tree already fetched for this epic, and that fetch rides
   // the session's client - so this must too, or it is a cache miss per host
-  // for an answer that is the same everywhere. (It used to be the app-wide
-  // client for the same sharing reason, back when the sidebar read app-wide;
-  // the two moved together.) Not this tile's host either, for the same
-  // cache reason.
+  // for an answer that is the same everywhere.
   const bannerAppHostClient = useEpicSessionHostClient();
   const providedOwnerUserId =
     props.sourceOwnerUserId !== undefined && props.sourceOwnerUserId.length > 0
@@ -86,10 +83,8 @@ export function useChatCloneOffer(props: ChatOfferSource) {
   const sourceTitle = chatRecord?.title ?? published?.title ?? "";
   // The facts the banner's copy varies on (shared-chat support). Ownership:
   // only a POSITIVE mismatch against the signed-in user flips the
-  // foreign-owner copy - an unknown owner or identity stays on the own-chat
-  // sentences, which were this banner's whole vocabulary before collaborators
-  // existed. A team sandbox's chat names its sandbox rather than a collaborator or a
-  // machine; an owner not yet told apart stays on the own-chat sentences.
+  // foreign-owner copy. An unknown owner or identity keeps the own-chat
+  // wording. Team ownership alone doesn't identify a sandbox.
   const { ownedByViewer, environmentOwned } = useChatOwnerCopyFacts(
     sourceOwnerUserId,
     props.sourceHostId,

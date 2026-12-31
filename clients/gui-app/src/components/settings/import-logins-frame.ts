@@ -19,7 +19,6 @@ export interface ImportLoginsFrame {
   readonly Footer: ComponentType<{ readonly children: ReactNode }>;
 }
 
-/** Plain elements for a surface with no dialog. */
 export const PLAIN_IMPORT_LOGINS_FRAME: ImportLoginsFrame = {
   Header: PlainImportLoginsHeader,
   Title: PlainImportLoginsTitle,

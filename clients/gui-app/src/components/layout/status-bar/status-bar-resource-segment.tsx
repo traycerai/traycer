@@ -30,21 +30,18 @@ interface StatusBarResourceSegmentProps extends ComponentPropsWithoutRef<"button
   readonly hostId: string | null;
   readonly hostLabel: string;
   /**
-   * Whether that host was PICKED rather than followed — the burden of proof the
-   * projection has to meet before its numbers may be printed under this host's
-   * name. See `attributedProjection`.
+   * An explicit host pick requires attribution before displaying metrics under
+   * that name. See `attributedProjection`.
    */
   readonly hasExplicitPick: boolean;
   /**
-   * The watched host is this computer, so the desktop shell counts in its
-   * total, as it does in the resource monitor's headline
-   * (`readingShowsLocalDesktop`).
+   * Include desktop shell usage when watching this computer, as in the
+   * resource monitor headline.
    */
   readonly watchesThisMachine: boolean;
   /**
-   * Radix injects this through `PopoverTrigger asChild`. Declared for the same
-   * reason `EpicsFilterTrigger` declares it: the slot hands the trigger's ref
-   * and handlers to this component, and they have to reach the real `<button>`.
+   * Forward the ref and handlers from Radix `PopoverTrigger asChild` to the
+   * button.
    */
   readonly ref?: Ref<HTMLButtonElement>;
   /** `false` for every passive mount: the Settings preview, an option picture. */
@@ -52,18 +49,10 @@ interface StatusBarResourceSegmentProps extends ComponentPropsWithoutRef<"button
 }
 
 /**
- * The strip's right-hand readout, and the resource monitor's trigger.
- *
- * Pinned to the strip's right edge at its natural width (`shrink-0`) and
- * printing every selected metric with its label at every window width: the
- * usage cluster to its left is the box that gives way, scrolling its readings
- * rather than pushing this readout off the strip, so nothing here has to
- * shorten itself for a narrow window.
- *
- * It renders no popover of its own: `ResourceMonitorPopover` owns the single
- * always-mounted `resources.subscribe` stream, and mounting that popover CLOSED
- * around this segment is exactly what keeps these numbers live without anybody
- * opening anything. So this is a trigger, never a second reader.
+ * Keep the resource trigger at its natural width while usage scrolls. When
+ * bound to a host, ResourceMonitorPopover keeps the stream open for visible
+ * metrics even while the popover is closed. This segment only triggers; it
+ * never subscribes to `resources.subscribe` itself.
  */
 export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   const {

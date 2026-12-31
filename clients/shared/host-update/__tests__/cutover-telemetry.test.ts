@@ -9,8 +9,6 @@ import {
   isTerminalizationObservationHealthy,
 } from "../cutover-telemetry";
 
-// Direct unit suite for the Ticket 07 §4.2 shadow/telemetry gates.
-
 describe("gate readings — no samples is not a passing grade", () => {
   it("zero observations reads as insufficient-data, NOT a healthy ratio", () => {
     // The failure this exists to prevent: `0 / 0` rendering as "0 failures"
@@ -121,11 +119,7 @@ describe("per-gate observation shaping", () => {
   });
 });
 
-// F3 calibration controls (Ticket 07 fix round). The reviewer's exact probe
-// was `{total: 10, healthy: 11}` reading `ratio: 1.1` and CLEARING a 0.99
-// gate — an aggregation defect certifying a cutover on bad data. `malformed`
-// exists to make that impossible: a defective sample must never reach the
-// ratio arm `gateClears` compares against.
+// Malformed samples must never reach the ratio check, even at threshold zero.
 describe("gate readings — malformed samples never clear, at any threshold", () => {
   it("the reviewer's exact probe — {total: 10, healthy: 11} is malformed, not a 110% pass", () => {
     const reading = evaluateGate({ total: 10, healthy: 11 }, 1);
@@ -133,8 +127,6 @@ describe("gate readings — malformed samples never clear, at any threshold", ()
       kind: "malformed",
       defect: "healthy-exceeds-total",
     });
-    // THE POINT: a defect must clear NOTHING, including a threshold of 0 —
-    // the exact case that let `ratio: 1.1` slip through as a pass before.
     for (const threshold of [0, 0.01, 0.5, 0.99, 1]) {
       expect(gateClears(reading, threshold)).toBe(false);
     }

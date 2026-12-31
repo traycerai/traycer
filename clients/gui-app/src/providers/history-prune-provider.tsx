@@ -11,21 +11,16 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 export interface HistoryPruneProviderProps {
   /**
-   * The LIVE app router (the one `TraycerApp` builds with the real desktop
-   * `windowId` and hands to `<RouterProvider>`), NOT the module-level
-   * `@/router` type-registration singleton. The scheduler reads its `history`
-   * (for the branded persistent-history controller) and its `state` (for the
-   * in-flight gate) at execution time, so multi-window routers each prune their
-   * own stack and the feature stays inert under browser/memory history.
+   * Pass the live window router. The registration singleton cannot supply
+   * this window's history and pending navigation state. Browser and memory
+   * histories have no persistent controller to prune.
    */
   readonly router: AppRouter;
 }
 
 /**
- * Mounts the load-free prune scheduler that keeps the persisted back/forward
- * stack free of dead entries.
- * This is the renderer's single mount point for
- * `installPruneScheduler`.
+ * Wait for canvas and draft hydration and the per-window snapshot.
+ * Empty stores would mark live back/forward entries as dead.
  *
  * Why an effect: this is genuine external-store synchronization (a Zustand +
  * controller subscription installed for the component's lifetime), which is the
@@ -98,11 +93,6 @@ export function HistoryPruneProvider(
   return null;
 }
 
-/**
- * `true` once BOTH backing stores have finished hydrating from persistence. The
- * snapshot is a primitive boolean, so `useSyncExternalStore` sees a stable value
- * and the gate flips exactly once.
- */
 function useStoresHydrated(): boolean {
   return useSyncExternalStore(
     subscribeStoreHydration,

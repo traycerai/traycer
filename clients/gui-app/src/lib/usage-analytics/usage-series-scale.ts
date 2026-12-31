@@ -5,17 +5,10 @@
  * The generic model scale has sixteen fixed slots, assigned in the order the
  * caller supplies. The harness scale layers semantic brand preferences over
  * the same validated slots, with dedicated anchors for its key identities.
- * `buildUsageSeriesScaleForBuckets` splits the supplied keys deliberately:
- * the keys past the cap are chosen by SPEND (so "Other" is the long tail)
- * while the order of the ones that fit is total-independent (so a series does
- * not change color
- * when a refetch merely reorders magnitudes). Slots 1-8 are the dataviz
- * skill's validated primary hues;
- * 9-16 are their shade/tint cousins (see `usage-analytics-chart.css`), a
- * deliberately weaker ring that only the cheaper series ever land in. Past
- * sixteen distinct keys the tail folds into "Other" rather than generating
- * a seventeenth color - a generated color is indistinguishable from an
- * existing one under CVD and breaks every validated-palette check.
+ * `buildUsageSeriesScaleForBuckets` selects by spend. Alphabetical order
+ * keeps colors stable as ranks change within the same selection. Slots 9–16
+ * are variants of the first eight hues. Fold overflow into “Other” because
+ * a generated color could be indistinguishable under color vision deficiency.
  */
 import { ownValue } from "@/lib/own-value";
 
@@ -28,10 +21,8 @@ const USAGE_SERIES_SLOTS = Array.from(
 );
 
 /**
- * Preferred categorical slot for every harness currently shipped by Traycer.
- * The first three harnesses below use dedicated semantic tokens instead: they
- * are the identities users recognize most readily, and their colors must not
- * move when another harness enters or leaves the response.
+ * Harness slot preferences. The brands in `FIXED_HARNESS_COLOR` use semantic
+ * tokens so their colors stay stable when other harnesses enter or leave.
  *
  * For monochrome brands after OpenCode, the preference deliberately chooses a
  * distinct hue. Repeating black/gray would erase categorical separation in a

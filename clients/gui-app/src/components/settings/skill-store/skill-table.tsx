@@ -49,7 +49,6 @@ const COLUMNS: TableColumns = {
 /** The first row under the column heads, which are the table's first. */
 const FIRST_INDEX = 2;
 
-/** The skills of the environment, or of one bot, one row each, as the search, the ticks, the sort and the grouping leave them. */
 export function SkillTable(props: {
   readonly table: TableContents;
   /** The rows the search and the ticks leave, and the held ones (`useHeldRows`). */
@@ -212,7 +211,6 @@ export function SkillTable(props: {
   );
 }
 
-/** A heading as the table lists it, and which of the table's rows it is. */
 interface ListedGroup {
   readonly group: RowGroup;
   readonly folded: boolean;
@@ -236,7 +234,6 @@ function lastIndexOf({ group, folded, rowIndex }: ListedGroup): number {
   return folded ? rowIndex : rowIndex + group.rows.length;
 }
 
-/** A heading over the rows with one value, which it folds. */
 function GroupHeading(props: {
   readonly group: RowGroup;
   readonly folded: boolean;

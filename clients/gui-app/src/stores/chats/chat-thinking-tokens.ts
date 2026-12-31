@@ -24,7 +24,6 @@ const STATUS_ACCEPTS_THINKING: Record<ThinkingTurnStatus, boolean> = {
   errored: false,
 };
 
-/** Whether `turn` is a live turn that can still be thinking. */
 function turnIsLive(turn: ChatActiveTurn | null): turn is ChatActiveTurn {
   return turn !== null && STATUS_ACCEPTS_THINKING[turn.status];
 }
@@ -42,11 +41,6 @@ export function thinkingTokensFromSnapshot(
   return { turnId: activeTurn.turnId, estimate };
 }
 
-/**
- * What survives a `turnStateChanged`: the reading only while the SAME turn is
- * still live. A turn that ended (terminal status or no turn at all) or was
- * replaced clears it - the "turn-end state the GUI already receives".
- */
 export function thinkingTokensAfterTurnState(
   current: ChatThinkingTokensReading | null,
   activeTurn: ChatActiveTurn | null,
@@ -55,11 +49,6 @@ export function thinkingTokensAfterTurnState(
   return activeTurn.turnId === current.turnId ? current : null;
 }
 
-/**
- * Applies a light `thinkingTokens` frame. Accepted only for the live active
- * turn; a frame for any other turn (one that already ended, or one this store
- * has not seen start) leaves the current reading as it is.
- */
 export function thinkingTokensAfterFrame(
   current: ChatThinkingTokensReading | null,
   activeTurn: ChatActiveTurn | null,

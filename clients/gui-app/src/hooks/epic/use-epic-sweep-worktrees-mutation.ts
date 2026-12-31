@@ -77,22 +77,12 @@ function sweepTold(variables: SweepWorktreesVariables): boolean {
 }
 
 /**
- * The Sweep action: streams one host-owned batch command for every approved
- * path via the shared cleanup runner (host-side busy-check intact, headless
- * teardown best-effort), then refreshes the worktree listing/binding caches so the
- * history PR pills, task rollups, and the task-status strip converge. Not
- * `useHostMutation`: there is no single host RPC here - the whole mutation is
- * the streamed multi-path run. `hostId` comes from the candidate query's
- * settled act-time proof, so a host swap between proof and confirm cannot
- * redirect the command or its cache invalidation.
- *
- * Every stream opens on the confirm's press: once its sign-in ended none
- * opens, and those worktrees settle as not removed. Its toasts are said only
- * where that press may still be told, and the caches refresh either way.
- *
- * Runs in the BACKGROUND (matching Settings worktree deletion): the dialog
- * acknowledges the sweep and closes at the click, and the outcome lands as a
- * summary toast when every stream settles.
+ * After confirmation, stream one host-owned batch for all approved paths
+ * in the background. Freeze the host from the proof for removal and cache
+ * refresh. Keep host busy checks and best-effort headless teardown. Open
+ * the stream only under the confirming sign-in and show a summary only
+ * while its press may still receive it.
+ * Refresh caches for settled paths even when suppressing the toast.
  */
 export function useEpicSweepWorktrees(): UseMutationResult<
   SweepWorktreesResult,
@@ -151,16 +141,9 @@ export function useEpicSweepWorktrees(): UseMutationResult<
 }
 
 /**
- * Drops staged + remembered composer intents that reference the worktrees a
- * settled sweep ACTUALLY removed (failed paths keep their intents - the
- * worktree still exists). Without this, a pick staged before the sweep keeps
- * offering the deleted worktree as an "existing worktree" in new chats: the
- * staged tier is deliberately never re-validated by the composer seeding.
- *
- * `hostId` is the host the removal ran on (the dialog's act-time proof, frozen
- * in the variables). Both stores scope by it, so only that machine's staged
- * slots and remembered defaults are touched - an identically-named path or
- * branch on another host still materializes there and keeps its pick.
+ * Composer seeding trusts staged choices without revalidation. Clear staged
+ * and remembered choices only for confirmed removals on this host. Keep
+ * failed paths and identical names on other hosts.
  */
 function purgeIntentsForRemovedWorktrees(
   hostId: string,
@@ -189,12 +172,8 @@ function purgeIntentsForRemovedWorktrees(
 }
 
 /**
- * Worktree paths with an in-flight sweep, read from the mutation cache by the
- * shared key rather than from one hook instance. The Sweep dialog is mounted
- * independently per surface (a History row and the task-status strip each
- * render their own), so a component-local `isPending` would only ever see the
- * run IT started - reopening from the other surface would happily re-stream
- * the same paths. Mirrors `usePendingSetPinnedEpicIds`.
+ * Share pending paths across surfaces so another dialog can disable
+ * those paths while the mutation is pending.
  */
 export function useSweepingWorktreePaths(
   hostId: string | null,
@@ -294,9 +273,7 @@ function emitSweepSummaryToast(outcome: WorktreeCleanupOutcome): void {
   }
   reportableWarningToast(
     summary.message,
-    // The reason the host gave, on screen at the moment of the action. The
-    // report context below stays fixed product copy: a report is public and
-    // these reasons name absolute paths.
+    // Keep absolute paths on screen and out of the public report.
     summary.detail === null ? undefined : { description: summary.detail },
     {
       title: "Sweep incomplete",

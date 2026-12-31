@@ -4,14 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Runs on every platform, including a real win32 CI runner - unlike the
-// POSIX-only cases elsewhere in this suite, nothing here is skipped or
-// mocked to a chosen platform. `fs.constants.O_NOFOLLOW` / `O_NONBLOCK` /
-// `O_NOCTTY` may be `undefined` on some platforms (Windows among them), and
-// `placedFileFingerprint` maps each to `0` when it is not a number. This
-// file proves that fallback does not break the two ordinary readings - a
-// real file that verifies, and a real missing path - on whichever platform
-// actually runs it.
+// Use real platform flags, including on Windows CI. Where O_NOFOLLOW,
+// O_NONBLOCK or O_NOCTTY are unavailable, the zero fallback must still
+// distinguish a verified file from a missing one.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -104,9 +99,6 @@ describe("placedFileFingerprint on the real platform - the flag fallback must no
       "production",
       paths.hostHomeDir("production"),
     );
-    // A fingerprint, not "unreadable": whatever this platform's
-    // O_NOFOLLOW/O_NONBLOCK/O_NOCTTY fallback resolves to, a genuine
-    // matching file still verifies.
     expect(evidence.installed).toEqual({ kind: "verified", version: "1.2.3" });
   });
 
@@ -114,7 +106,6 @@ describe("placedFileFingerprint on the real platform - the flag fallback must no
     const installDir = paths.hostInstallDir("production");
     mkdirSync(installDir, { recursive: true });
     const executablePath = join(installDir, "traycer-host");
-    // Never written - a plain "no entry at all" path, no symlink involved.
     await writeHostInstallRecord(
       "production",
       installRecord("1.2.3", executablePath, sha256Of("binary-bytes")),

@@ -104,9 +104,8 @@ export type SupervisorLifecycleGate =
 /**
  * Decide whether this supervisor may run at all under the lifecycle policy.
  *
- * Byte-for-byte today's behaviour whenever the mode is Background, which is
- * every install without a policy file: one read of an absent file, and the
- * first attempt consumes its own adoption as it always did.
+ * In background mode (the default without a policy file), the first
+ * attempt consumes its own adoption because the gate needs no proof.
  *
  * Under any other mode the proof is consumed FIRST - before the presence probe,
  * which can take seconds on Windows - so an explicit start's grant is claimed

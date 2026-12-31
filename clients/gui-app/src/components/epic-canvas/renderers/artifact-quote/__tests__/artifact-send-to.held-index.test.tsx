@@ -1,4 +1,3 @@
-/** The selection bar's Send to across a hold of the task's index. */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Editor } from "@tiptap/core";

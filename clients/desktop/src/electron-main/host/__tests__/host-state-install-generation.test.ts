@@ -7,10 +7,7 @@ import {
   type DesktopHostInstallRecord,
 } from "../host-state";
 
-// The desktop half of the Q3 cold review's F1 (reviewer B): one construction
-// of the install generation, not six. The CLI's five sites were migrated in
-// `bafc226ec`; this file is the sixth, and the one that talks across a process
-// boundary - desktop main captures the fingerprint from disk and hands it to
+// Desktop captures the install fingerprint from disk and passes it to
 // `host stamp-runtime`, whose CAS recomputes it in the CLI. The comparison
 // means something only because both sides feed one encoder the whole record.
 //

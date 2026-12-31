@@ -205,10 +205,6 @@ describe("canonicalChord", () => {
 });
 
 describe("modifier-only chord matching (digit actions)", () => {
-  // Profile shortcuts: this confirms the debate's verified finding -
-  // `matchDigitAction`'s generic mask matching already handles a mod+shift
-  // chord like any other combination, so `model.profile.byDigit` needed no
-  // dispatch-layer changes, only a new bound action.
   it("parses 'mod+shift' as a mod+shift-only modifier mask", () => {
     expect(parseModifierChord("mod+shift")).toEqual({
       mod: true,

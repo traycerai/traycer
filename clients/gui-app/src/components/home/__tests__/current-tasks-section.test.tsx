@@ -1165,7 +1165,6 @@ describe("<CurrentTasksSection />", () => {
       const held = holdEpicBatchDelete(queryClient, ["epic-a"]);
       renderSection();
 
-      // The neighbour is the control.
       expect(rowButton("a").getAttribute("aria-disabled")).toBe("true");
       expect(rowButton("b").hasAttribute("aria-disabled")).toBe(false);
 
@@ -1812,7 +1811,6 @@ describe("<CurrentTasksSection />", () => {
       expect(screen.queryByText(COVERAGE_NOTICE)).toBeNull();
       expect(screen.queryByTestId("epics-list-loading")).toBeNull();
       expect(rowIds()).toEqual([]);
-      // View history stays reachable from the header.
       fireEvent.click(screen.getByRole("button", { name: /^View history/ }));
       expect(testState.openHistory).toHaveBeenCalledTimes(1);
     });
@@ -2122,7 +2120,6 @@ describe("<CurrentTasksSection />", () => {
       const view = renderSection();
       act(() => rowButton("c").focus());
 
-      // Unpinning removes the row from Pinned; it is not open either.
       setGroups({
         inProgress: [task("a", {})],
         pinned: [task("b", { isPinned: true })],
@@ -2137,7 +2134,6 @@ describe("<CurrentTasksSection />", () => {
       const view = renderSection();
       act(() => rowButton("c").focus());
 
-      // `c` starts working: it leaves Pinned for In progress.
       setGroups({
         inProgress: [task("a", {}), task("c", { isPinned: true })],
         pinned: [task("b", { isPinned: true })],

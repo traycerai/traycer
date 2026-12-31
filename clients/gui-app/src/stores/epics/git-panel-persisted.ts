@@ -53,12 +53,8 @@ function parsePersistedBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-// Rebuild one epic's persisted entry into the current shape. The v1 blob carried
-// `selectedWorktree` (a `{ hostId, runningDir }` that no longer maps to a
-// persisted `selectedRepo` workspace shape); it is dropped - `selectedRepo`
-// resets to null and the panel re-picks a default root. Every other field is
-// kept when valid, else defaulted, so the result can never surface an
-// `undefined` field.
+// Default missing or invalid fields. A legacy selectedWorktree alone leaves
+// selectedRepo null so the panel can try an available default root.
 function migratePersistedEpicState(value: unknown): GitPanelEpicState {
   if (!isRecord(value)) return defaultEpicState;
   return {

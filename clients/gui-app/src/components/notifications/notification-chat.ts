@@ -115,13 +115,7 @@ export function chatMarkKindIn(
   });
 }
 
-/**
- * The mark a notification's chat wears, or `null` when it has none here: the
- * chat's live record where this window holds it, by the one decider every
- * task surface uses, else the sender its row carries. This is the one place a
- * notification looks its chat up: only a task with a live session in this
- * window holds its chats' records.
- */
+/** Return just the kind of the live or fallback sender mark, if any. */
 export function notificationChatMarkKind(
   chat: NotificationChat,
 ): TaskChatMarkKind | null {

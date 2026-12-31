@@ -357,7 +357,6 @@ describe("the computer picked on the Start page", () => {
     expect(page.createsOn()).toBe(OWN);
     expect(pickedHostId()).toBe(SANDBOX);
 
-    // Awake again, the same pick answers itself.
     page.list(sandboxRow("awake"));
     expect(stagedSandboxHostId()).toBe(SANDBOX);
     act(() => {

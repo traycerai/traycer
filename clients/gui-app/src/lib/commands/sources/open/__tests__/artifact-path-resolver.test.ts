@@ -124,7 +124,6 @@ describe("buildArtifactPathIndex", () => {
       },
     ]);
     const index = buildArtifactPathIndex(tree, artifacts);
-    // The malformed (empty folder) entry contributes no path; the valid one does.
     expect(index.has("")).toBe(false);
     expect(index.get("reviews")?.id).toBe("b");
     expect(index.size).toBe(1);
@@ -135,7 +134,6 @@ describe("buildArtifactPathIndex", () => {
   });
 
   it("fails closed (no entry) when two live artifacts share a logical path", () => {
-    // Two distinct artifacts both projecting to `dupes/clash` is ambiguous.
     const collide: readonly Node[] = [
       {
         id: "p",
@@ -164,7 +162,6 @@ describe("buildArtifactPathIndex", () => {
       const { tree, artifacts } = slices(order);
       const index = buildArtifactPathIndex(tree, artifacts);
       expect(index.get("dupes/clash")).toBeUndefined();
-      // The unambiguous parent path is unaffected.
       expect(index.get("dupes")?.id).toBe("p");
     });
   });
