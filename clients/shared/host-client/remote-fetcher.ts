@@ -72,11 +72,13 @@ export type RegisteredHostList = HostListResponse & {
  *                      whether to revalidate. Never destructive here.
  *  - `network-error` — transient transport/timeout/5xx or a malformed body; the
  *                      query layer surfaces it as retriable, not "no hosts".
+ *                      A discarded read was overtaken and says nothing about
+ *                      registry availability.
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: RegisteredHostList }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" };
+  | { readonly kind: "network-error"; readonly discarded?: boolean };
 
 /**
  * Every OSS reader of the registry opts into `include=sandboxState`: without
@@ -136,7 +138,7 @@ export interface HostRegistryCheck {
   current(): boolean;
   /** A directory caller can still need its own answer after a newer fleet won. */
   deliverSuperseded?: boolean;
-  /** Stop new fleet requests while still delivering in-flight rows for pinning. */
+  /** Stop new fleet requests while preserving the outcome of in-flight reads. */
   fleetSuperseded?(): boolean;
   fallback(reason: ListCheckFallback): void;
 }
