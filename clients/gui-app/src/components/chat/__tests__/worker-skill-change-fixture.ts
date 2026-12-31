@@ -8,7 +8,6 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export const WORKER_NAME = "Reword steps";
 
-/** An update of the skill `skillId` by a worker of the bot's, made at `at`. */
 export function workerChange(skillId: string, at: number): WorkerSkillChange {
   return {
     at,

@@ -53,8 +53,7 @@ import { writeTextAtomically } from "./lifecycle-probe";
 //
 // Three of the four files are SHARED with Traycer Desktop, so their names,
 // shapes and parsers live in `@traycer/protocol/config` and every read below
-// goes through those parsers - a torn or malformed file reads as `invalid`,
-// which every caller treats exactly like `absent`. The fourth,
+// goes through those parsers. Malformed records are invalid. The fourth,
 // `supervisor-run.json`, is private to this CLI (see `SupervisorRunState`).
 //
 // Reads never throw. A reader of these records is either the supervisor
@@ -479,15 +478,6 @@ export interface InheritedRunOwnership {
  * run that was desktop-owned must stay so. Without this the successor never
  * saw a live presence, started `adopted: false`, and a Linked host whose
  * desktop died during an update ran unowned indefinitely.
- *
- * The condition is the owed exit's own footprint on disk - the run state kept
- * and `supervisor.json` gone - not merely a predecessor that is gone. A
- * supervisor that never reached its exit (killed, crashed, ended with the
- * logon session, OOM) leaves `supervisor.json` beside its run state, and so
- * does one whose own removal failed (`removeSupervisorRecords` keeps it then).
- * That run ended without owing anyone a successor, and the next unattended
- * start - a logon trigger, or the service manager's relaunch after a crash -
- * is a new run that has to observe its own desktop.
  *
  * Carried over only when ALL hold, and `null` otherwise:
  *

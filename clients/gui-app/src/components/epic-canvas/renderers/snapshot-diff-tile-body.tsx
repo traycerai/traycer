@@ -186,12 +186,8 @@ function StoredSnapshotDiffTile(props: SnapshotDiffTileBodyProps): ReactNode {
           })}
         />
         {/*
-          Invariant 6. The sibling `segmentPending` gate below already refuses
-          to spin on a DISABLED query (see its comment - `isLoading`, not
-          `isPending`, because a content-less edit disables the query and
-          leaves `isPending` true forever). That fix was right and stayed
-          local; this is the same shape one level up, where the chat session
-          handle never resolves because the tab's host never answered.
+          Bound the wait for the chat session handle because the tab's
+          host may never answer.
         */}
         <BoundedTileLoad
           hostId={hostId}

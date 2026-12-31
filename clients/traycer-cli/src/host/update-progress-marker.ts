@@ -67,11 +67,8 @@ export interface HostUpdateProgress {
   readonly writerStartIdentity: ProcessStartIdentity | null;
 }
 
-// One identity per process. Two `host update` invocations racing for the
-// same target can write byte-identical `state`/`targetVersion`/`updatedAt`
-// (millisecond clock), and content alone would then let the first to finish
-// clear or fail-stamp the second's live marker - which the second could
-// never clear, because the stamp no longer matches what IT wrote.
+// Two updaters can publish identical content in the same millisecond. Give
+// each process its own id so neither clears or fails the other's update.
 const PROGRESS_WRITER_ID = `${process.pid}-${randomBytes(6).toString("hex")}`;
 
 /**
@@ -158,12 +155,8 @@ export type ConditionalMarkerDelete =
 export type ConditionalMarkerReplace = "replaced" | "changed" | "failed";
 
 /**
- * Identity of two marker records: every field, `writerId` included. Content
- * alone is not identity - two updaters racing for the same target can write
- * the same `state`, `targetVersion` and millisecond `updatedAt` - so the
- * writer's identity is what tells "mine" from "an identical one of theirs".
- * Two `null` writer ids (markers from an older CLI) compare equal on content,
- * which is the best that record can offer.
+ * Compare writer id and start identity as well as content. Legacy nulls
+ * compare equal to each other, leaving only the fields those writers supplied.
  */
 export function sameProgress(
   a: HostUpdateProgress,
@@ -199,10 +192,8 @@ function markerScratchSuffix(): string {
 }
 
 /**
- * Write `progress` to a private sibling of `target` and return its path. The
- * name is unique per writer: a shared `${target}.tmp` let two concurrent
- * writers overwrite each other's staging file, so one renamed the OTHER's
- * bytes into place and the other's rename failed on a file that had moved.
+ * Stage in a unique sibling so racing writers cannot overwrite or rename each
+ * other's bytes.
  */
 async function stageMarkerFile(
   target: string,
@@ -216,21 +207,6 @@ async function stageMarkerFile(
   return tmp;
 }
 
-/**
- * Delete the marker only if it still reads as `expected` - a compare-and-
- * delete that cannot erase a marker another writer landed in between.
- *
- * For a clear that decided from a marker it READ ("this `failed` is stale,
- * the host is current"), WROTE, or TOOK OVER under the contender lock (this
- * invocation's own `updating`, by the time the update finished). Another
- * updater can replace that marker with a
- * live `updating` at any point, and deleting that would erase the only
- * progress signal the legacy path has, rendering a real download → swap →
- * restart as a quiet host. A read-then-unlink pair leaves exactly that window
- * open, and a lock does not close it because the `updating` write precedes
- * its writer's lock acquisition. See `swapMarkerIfUnchanged` for how the
- * window is closed. Never throws (same rule as the other marker I/O).
- */
 // The marker lock. Every conditional primitive takes the CURRENT marker out
 // of the live path (`rename(marker → scratch)`) to compare it, and puts it
 // back when it is not the one expected. For the instant between the take
@@ -264,12 +240,9 @@ async function stageMarkerFile(
 // one, or mid self-upgrade) still writes into the window, which is why
 // the swap's "empty path is not proof" arms below stay.
 //
-// Cost: the acquisition is one O_EXCL create, a metadata write and an
-// unlink - no spawn: the holder's start time and stamp are the cached
-// own-process reads. A wedged lock (a holder alive past the wait, or one
-// whose identity cannot be verified so it is never broken) degrades every
-// conditional write to `failed` after the wait; the busy warn names the
-// lock file so an operator can remove it.
+// Acquire by exclusive create and metadata write. Release unlinks the
+// owned lock. A stuck or unverifiable holder can cause conditional writes
+// to fail after the bounded wait. The busy warning names the lock.
 const MARKER_LOCK_WAIT_MS = 2_000;
 const MARKER_LOCK_POLL_MS = 25;
 
@@ -320,6 +293,12 @@ async function underMarkerLock<T>(
   }
 }
 
+/**
+ * Clear only the marker read, written or taken over by this invocation.
+ * Another writer can publish before taking the contender lock, so even its
+ * holder needs a conditional swap to avoid erasing live progress. Marker
+ * failures are advisory and never throw to the caller.
+ */
 export async function deleteUpdateProgressMarkerIfUnchanged(
   environment: Environment,
   expected: HostUpdateProgress,
@@ -338,13 +317,9 @@ export async function deleteUpdateProgressMarkerIfUnchanged(
  * takeover under the contender lock, and the restore of a taken-over record
  * when the run then does nothing.
  *
- * `host update` stamps `failed` over the `updating` IT wrote or took over,
- * and by then another updater may have landed its own `updating` at the
- * same path (its write precedes its lock wait, so holding the lock proves
- * nothing about the marker). Stamping over that would report the old failure
- * for the whole of the new update. A read-then-write pair only narrows that
- * window; this closes it with the same rename/link protocol the conditional
- * delete uses.
+ * A writer can publish before it waits for the contender lock. Use the same
+ * conditional swap as deletion to keep an old failure from masking a new
+ * update.
  *
  * An ABSENT marker is `changed`, not a free slot: the live path is also empty
  * for the instant another conditional swap holds the current marker in its
@@ -367,38 +342,6 @@ export async function replaceUpdateProgressMarkerIfUnchanged(
   return "changed";
 }
 
-/**
- * The compare-and-swap both conditional operations are built on, from the
- * atomic operations the filesystem does offer (writers only ever
- * `rename(tmp → marker)`, and this module is every writer):
- *
- * 1. `rename(marker → scratch)` takes the CURRENT marker out of the live path
- *    atomically. From here on nothing a writer does can touch what we hold,
- *    and anything it lands is a NEWER marker at the live path.
- * 2. Inspect the scratch. If it is NOT what we expected, it is a live marker a
- *    writer landed between the caller's read and step 1, and it goes back:
- *    `link(scratch → marker)` restores it atomically and fails with EEXIST if
- *    an even newer marker has landed since - in which case the newer one
- *    stands (last write wins, exactly as it does between two writers).
- * 3. If it IS what we expected, drop the scratch and, for a replace, land
- *    `next` the same way - `link(staged → marker)`, so a marker that arrived
- *    in the meantime wins over the stamp instead of being overwritten by it.
- *
- * The one observable cost is a window between steps 1 and 3 in which the live
- * path is momentarily empty; a reader polling in that instant sees "no
- * marker" for one poll. That is strictly better than the failure modes it
- * replaces, where a live marker was erased or overwritten for the rest of its
- * update. Every step is guarded: `rm` with `force` still rejects on EACCES /
- * EPERM / EBUSY, and this is advisory state that must never fail the update.
- * The outer catch is the contract; the inner ones choose the right outcome.
- *
- * Leftovers are bounded and inert: a process killed mid-swap leaves at most
- * one `.reconcile-*` (and a stamp at most one `.tmp-*`) beside the marker,
- * and nothing reads those paths - the host daemon and this module read the
- * live path only. They are deliberately NOT swept here: a sweep keyed on age
- * or pid would be one more concurrent actor in a directory whose whole
- * difficulty is concurrent actors, for a few hundred bytes per crash.
- */
 async function dropMarkerFile(
   environment: Environment,
   path: string,
@@ -461,13 +404,8 @@ async function landMarkerAtomically(
         return "exists";
       }
       if (errnoCode(createErr) === "ENOENT") {
-        // `from` is gone (or the marker directory is) - nothing to retain,
-        // so neither this warning nor the caller's may name a retained
-        // path. Neither route landed anything; the distinct value is what
-        // keeps the callers' "retained at <path>" lines honest. The drop is
-        // a best-effort no-op on a path that is already gone; it matters
-        // only when `from` still exists and the wx create failed for a
-        // missing DIRECTORY on the target side, so no scratch is left.
+        // A missing source or target directory leaves no reliable retained
+        // path to report. Try dropping any remaining source too.
         await dropMarkerFile(environment, from, `${step}-gone`);
         createCliLogger(environment).warn(
           "Host update progress marker conditional swap failed - the file to land is gone, nothing was retained",
@@ -518,21 +456,9 @@ const WRITER_ID_PID = /^(\d+)-[0-9a-f]+$/;
  * this from opposite sides: what cannot be proven abandoned is not replaced
  * outside the lock, and what cannot be proven live is not put back.
  *
- * A pid alone is not the writer. The OS reuses pids, so an updater that
- * crashed after publishing its marker can leave a pid that some unrelated
- * process holds by the time the next `host update` reads it - and a
- * liveness probe then vouches for a writer that no longer exists (the
- * pre-lock claim defers to it, and a park restores its marker as a proven
- * live one). A record that carries the writer's creation stamp is therefore
- * held to `verifyProcessIdentity`, the same verdict the CLI lock and the
- * host's `pid.json` are judged by: `alive-same` (the pid is alive AND was
- * created when the writer was) is `live`; `dead` and `alive-different` (an
- * impostor behind a recycled pid) are `dead`; `indeterminate` is `unknown`.
- * A record without a stamp - written by a CLI before the field existed, or
- * by one whose probe failed at the write - is judged by the pid alone,
- * which is the most that record can be held to; the host daemon judges
- * every record that way today. That residual retires with those CLIs: a
- * marker lives for one update attempt.
+ * Pids can be recycled. Check a recorded creation stamp. A mismatch means
+ * dead and an indeterminate check means unknown. Use pid alone only when
+ * the writer id provides one and no stamp was recorded.
  *
  * The stamped path is strictly NARROWER than the pid-only one, on purpose:
  * a pid the OS proves alive whose stamp cannot be read back (`powershell`
@@ -614,12 +540,8 @@ export function updateProgressRecordHasProvenLiveWriter(
 }
 
 /**
- * Whether THIS process wrote the record.
- *
- * The executor mirrors its own attempt writes onto this marker, so "a marker
- * exists" is the normal state during an update and says nothing on its own.
- * Ticket 07's detective half needs the other question - is a marker being
- * driven by somebody ELSE - and that is what this separates out.
+ * The executor mirrors its writes here, so marker presence alone cannot
+ * distinguish another writer from our own update.
  *
  * Identity, not liveness: `writerId` is minted once per process, so a record
  * carrying ours was written by us however many times we have rewritten it. A
@@ -637,15 +559,9 @@ export function updateProgressRecordWrittenByThisProcess(
  * The pre-lock publish: claim the live path for `next` WITHOUT overwriting
  * an update that may be in progress.
  *
- * `host update` publishes its `updating` before it waits for the contender
- * lock, so the transfer is visible remotely from its first byte. That write
- * used to be the one unconditional write on the path, and it could land over
- * the marker of the updater currently HOLDING the lock - mid-swap, mid-
- * restart - after which that updater's stamp and clear (CAS against its own
- * record) could never land, and this run's `failed` on a lost download
- * would stand over a live mutation as a terminal outcome. The rule is the
- * same one the lock-holder applies under the lock: nothing is overwritten
- * blind.
+ * A pre-lock claim can expose transfer progress remotely. Defer to a live
+ * writer so its cleanup still matches and a failed download cannot mask
+ * its ongoing work.
  *
  * - `published`: the path was empty and `next` is now there;
  * - `replaced-stale`: the path held a record no writer is acting on
@@ -762,7 +678,6 @@ async function createUpdateProgressMarkerIfAbsentLocked(
 ): Promise<"created" | "exists" | "failed"> {
   const logger = createCliLogger(environment);
   try {
-    // The directory exists: `underMarkerLock` ensured it before the take.
     const target = hostUpdateProgressMarkerPath(environment);
     const staged = await stageMarkerFile(target, next);
     const landing = await landMarkerAtomically(
@@ -834,11 +749,6 @@ async function createUpdateProgressMarkerIfAbsentLocked(
   }
 }
 
-/**
- * What a conditional swap expects to find in its scratch: the exact record a
- * caller read, or the exact malformed bytes `createUpdateProgressMarkerIfAbsent`
- * found standing where a record should be.
- */
 type SwapExpectation =
   | { readonly kind: "record"; readonly record: HostUpdateProgress }
   | { readonly kind: "malformed"; readonly raw: string };
@@ -856,9 +766,16 @@ async function swapMarkerIfUnchanged(
   return held ?? "failed";
 }
 
-// The swap proper, with the marker lock HELD by the caller (see
-// `underMarkerLock`): from the take to the land or restore, no other
-// conditional writer can land in the empty path.
+/**
+ * Hold the marker lock across the swap. Rename the live file to private
+ * scratch and compare it there. Restore a mismatch, discard a matched deletion
+ * or keep the original until replacement succeeds so failures can restore it.
+ * Use a hard link or exclusive create to let a newer marker win. Readers may
+ * briefly see no marker or an incomplete exclusive write. I/O failures are
+ * advisory. A crash can leave one `.reconcile-*` and one staged `.tmp-*` per
+ * swap. Readers ignore them, and sweeping by age or pid would race other
+ * writers.
+ */
 async function swapMarkerIfUnchangedLocked(
   environment: Environment,
   expected: SwapExpectation,
@@ -892,7 +809,6 @@ async function swapMarkerIfUnchangedLocked(
     // drop helpers catch internally).
     let staged: string | null = null;
     if (next !== null) {
-      // The directory exists: `underMarkerLock` ensured it before the take.
       staged = await stageMarkerFile(target, next);
     }
     const dropStaged = (): Promise<void> =>
@@ -1020,7 +936,7 @@ async function swapMarkerIfUnchangedLocked(
     });
     return "swapped";
   } catch (err) {
-    // Belt for the braces above: no marker I/O may fail the update.
+    // Marker I/O must never fail the update.
     logger.warn("Host update progress marker conditional swap failed", {
       environment,
       step: "unexpected",
@@ -1103,10 +1019,8 @@ async function readMarkerState(
   try {
     raw = await readFile(path, "utf8");
   } catch (err) {
-    // ENOENT is the ordinary answer. Anything else (EACCES, EISDIR) is a
-    // file this module can neither read nor compare: `unreadable`, kept
-    // apart from `absent` so a create-if-absent does not answer it with a
-    // replacement, and named in the log with its errno.
+    // Only ENOENT means absent. Warn on other errors and preserve the
+    // unreadable file because its contents cannot be compared.
     if (errnoCode(err) === "ENOENT") return { kind: "absent" };
     logger.warn("Host update progress marker could not be read", {
       environment,

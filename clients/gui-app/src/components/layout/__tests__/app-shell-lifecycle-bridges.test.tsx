@@ -58,8 +58,7 @@ vi.mock("@/components/layout/tabs/tab-strip", () => ({
   TabStrip: () => <div data-testid="tab-strip" />,
 }));
 
-// Router-dependent like TabStrip. Its own suite owns its contents; these cases
-// ask only where the shell mounts it and with which props.
+// Stub router-dependent children to test shell placement without a router.
 vi.mock("@/components/layout/tabs/side-strip/side-tab-strip", () => ({
   SideTabStrip: (props: {
     readonly edge: string;
@@ -73,9 +72,6 @@ vi.mock("@/components/layout/tabs/side-strip/side-tab-strip", () => ({
   ),
 }));
 
-// Router-dependent like TabStrip: the app-variant header mounts these arrows
-// inside the router tree, but this AppShell unit test renders without a
-// RouterProvider, so stub them out the same way.
 vi.mock("@/components/layout/header/history-nav-buttons", () => ({
   HistoryNavButtons: () => <div data-testid="history-nav-buttons" />,
 }));
@@ -88,10 +84,7 @@ vi.mock("@/components/layout/header/sign-in-button", () => ({
   SignInButton: () => <button type="button">Sign in</button>,
 }));
 
-// Router-dependent like TabStrip, but only on the mobile path: the swipe
-// transition reads `useRouter`, which throws in this provider-light shell.
-// Desktop self-gates it to nothing, so the stub changes nothing there and lets
-// the mobile-app build render here at all.
+// The swipe transition needs router context on mobile.
 vi.mock("@/components/layout/shell/use-mobile-edge-swipes", () => ({
   useMobileEdgeSwipes: () => null,
 }));
@@ -134,29 +127,20 @@ vi.mock("@/components/layout/header/rate-limit-icon", () => ({
   RateLimitIconButton: () => <div data-testid="rate-limit-header-button" />,
 }));
 
-// The Windows menu strip routes its popup through a TanStack mutation; this
-// provider-light AppShell test has no QueryClient, so stub it like the other
-// host/query-backed header children above.
 vi.mock("@/components/layout/header/desktop-menu-bar", () => ({
   DesktopMenuBar: () => null,
 }));
 
-// NOTE: there is deliberately NO stub for `use-epic-open-in-new-window` here.
-// `RootDndProvider` used to call that flow, which reaches `useRouterState` and
-// throws without a router, so this provider-light test needed a stub. The flow
-// now lives in `TabDetachOwner`, mounted in the ROUTE tree - so it never mounts
-// here at all. If a stub for it ever becomes necessary again, the dependency
-// has moved back into the provider and the fix has regressed.
+// Do not stub `use-epic-open-in-new-window`: `TabDetachOwner` owns it in the
+// route tree, so needing it here means `RootDndProvider` regressed.
+
 vi.mock("@/components/resources/resource-monitor-popover", () => ({
   ResourceMonitorPopover: () => (
     <div data-testid="resource-monitor-header-button" />
   ),
 }));
 
-// The real strip resolves a host scope and re-provides two runtime contexts;
-// this provider-light test is about WHERE the shell mounts it and under which
-// placement, so it stands in for the whole surface the same way the two header
-// controls above do.
+// Stub the status bar to test placement without its host scope and contexts.
 vi.mock("@/components/layout/status-bar/app-status-bar", () => ({
   AppStatusBar: () => <div data-testid="app-status-bar" />,
 }));
@@ -165,17 +149,13 @@ vi.mock("@/components/auth/user-menu", () => ({
   UserMenu: () => <div data-testid="user-menu" />,
 }));
 
-// Router-dependent like TabStrip, and only mounted on the mobile path: an OPEN
-// drawer renders a recent-task list that reads `useRouterState`. What this
-// suite asks of the drawer is its open STATE, which lives in
-// `mobile-nav-store` and is untouched by this stub.
+// Opening the drawer reads router state. Its real open state lives in
+// `mobile-nav-store`.
 vi.mock("@/components/layout/shell/mobile-nav-drawer", () => ({
   MobileNavDrawer: () => <div data-testid="mobile-nav-drawer-stub" />,
 }));
 
-// Router-dependent like TabStrip: `PhoneTabCommands` mounts `useCloseTabFlow`
-// which reads the router. Keep `PhoneNavDrawer` real so its drawer mount is
-// exercised through the real shell; stub only the commands owner.
+// Keep PhoneNavDrawer real. Only the commands need the router here.
 vi.mock("@/components/layout/shell/phone-shell", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/components/layout/shell/phone-shell")
@@ -189,10 +169,7 @@ vi.mock("@/components/home/terminal-panel/landing-terminal-host", () => ({
   LandingTerminalHost: () => <div data-testid="landing-terminal-host" />,
 }));
 
-// Lazily loaded by the "history" tab kind's descriptor; stubbed the same way
-// `top-level-tab-host.test.tsx` stubs it, so a real History tab can be seeded
-// here without pulling its full router-backed surface into this
-// provider-light shell test.
+// Seed a real History tab without loading its router-backed surface.
 vi.mock("@/components/epics/history-surface", () => ({
   HistorySurface: () => <div data-testid="history-surface-body" />,
 }));
@@ -363,7 +340,6 @@ describe("<AppShell /> across a form change", () => {
     expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
 
-  /** A tile that needs the whole screen, as a board in full view does. */
   function TileFillingTheScreen(): null {
     useFillScreen(true);
     return null;
@@ -420,7 +396,6 @@ describe("<AppShell /> across a form change", () => {
       expect(screen.getByTestId("app-header").hidden).toBe(true);
     }
 
-    /** The one control on screen, whose End is pressed. */
     function endFromTheOnlyControl(): HTMLElement {
       const [control, ...others] = screen.getAllByTestId("header-call-control");
       expect(others).toHaveLength(0);
@@ -486,7 +461,6 @@ describe("<AppShell /> across a form change", () => {
     });
   });
 
-  // A pending confirmation outlives the menu it was opened from.
   it("holds the hidden sidebar in the swipe drawer and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
     await rotateToStrip();
 
@@ -510,19 +484,15 @@ describe("<AppShell /> across a form change", () => {
 });
 
 describe("<AppShell />", () => {
-  // Undefined until a test renders, and reset after every one: a teardown that
-  // dereferences this unconditionally throws over the top of the assertion
-  // error that stopped the render, and a binding that survived the test would
-  // let a test that forgets to render clear the PREVIOUS test's client.
+  // Reset between tests so teardown cannot mask a failed render or clear a
+  // previous client.
   let queryClient: QueryClient | undefined;
 
   beforeEach(() => {
     windowHost.runnerHost = {};
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
-    // The resource monitor is shown by default,
-    // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The tabs
-    // go across the top here, the header these cases are written about; the
-    // shipped left strip has its own cases below (`selectTabStripPlacement`).
+    // Use top tabs for these header cases. The shipped left strip has separate
+    // coverage below.
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -557,10 +527,8 @@ describe("<AppShell />", () => {
     useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
-  // The strip is the default for both readings, so the strip-drawing cases
-  // need no setup at all; the HEADER is what a test has to ask for. Both
-  // readings, because the strip stays on screen for either one of them
-  // (L-156) and this helper is for the cases about the header.
+  // Move both readings to the header because either can keep the footer
+  // visible.
   function selectHeaderPlacement(): void {
     const { arrangement } = useLayoutStore.getState();
     useLayoutStore.getState().setArrangement({
@@ -609,20 +577,10 @@ describe("<AppShell />", () => {
 
     await screen.findByTestId("app-shell-child");
 
-    // The terminal panel sits in this row as a sibling of the tab host, and its
-    // 1px resize handle carries a 10px `::after` hit area centred on it. With
-    // the panel collapsed the handle is pinned to the row's right edge, so half
-    // that hit area lands outside the viewport. The panel used to be nested
-    // inside the landing page's own `overflow-hidden` box, which absorbed the
-    // overhang; hoisted up here it needs the row to clip, or the overhang
-    // becomes document-level scrollable width and the landing page grows a
-    // horizontal scrollbar. `TopLevelTabHost` already clips itself for the same
-    // reason - this covers everything mounted beside it.
-    //
-    // `overflow-clip` specifically, not `overflow-hidden`: hidden still makes
-    // the row a scroll container that a stray `focus()` / `scrollIntoView` can
-    // scroll and never scroll back (the epic toolbar rows once vanished under
-    // the header this way). Clip has no scroll offset at all.
+    // The collapsed panel’s 1px resize handle has a centered 10px hit area
+    // extending beyond the viewport. Clip the row to prevent horizontal
+    // overflow. Unlike `overflow-hidden`, `overflow-clip` prevents focus or
+    // scrollIntoView from scrolling the row.
     const surfaceRow = screen.getByTestId("route-adapter-layer").parentElement;
     expect(surfaceRow).not.toBeNull();
     expect(
@@ -652,7 +610,6 @@ describe("<AppShell />", () => {
       fired = dispatchAction("app.status-bar.toggle", NOOP_ROUTER);
     });
     expect(fired).toBe(true);
-    // Off the default footer, which is where an untouched store starts.
     expect(useLayoutStore.getState().arrangement.usageHost).toBe("header");
   });
 
@@ -663,10 +620,8 @@ describe("<AppShell />", () => {
 
     await screen.findByTestId("app-shell-child");
 
-    // The bridge mounts but registers nothing there (it reads the action's
-    // `desktopOnly` flag), so the action has no handler and the placement it
-    // would flip stays where it was - a mobile build cannot move usage
-    // controls into a footer it never draws.
+    // The bridge skips desktopOnly actions on mobile, where moving controls to
+    // a desktop footer would hide them.
     let fired = true;
     act(() => {
       fired = dispatchAction("app.status-bar.toggle", NOOP_ROUTER);
@@ -739,12 +694,7 @@ describe("<AppShell />", () => {
     ).toBeTruthy();
   });
 
-  // Both readings hosted in the footer, and both individually switched off:
-  // the strip used to stay mounted here forever as an empty, still-bordered
-  // shell, because `usageHost`/`resourceHost` naming the footer is a
-  // PLACEMENT fact and says nothing about whether either reading is actually
-  // on. `useStatusBarVisible` is the fix - these cases exercise it through
-  // the real shell rather than in isolation.
+  // Footer placement alone cannot tell us whether either reading is visible.
   describe("status-bar auto-hide when both hosted readings are off", () => {
     afterEach(() => {
       useLayoutEditorStore.getState().endSession();
@@ -898,11 +848,9 @@ describe("<AppShell />", () => {
   });
 
   it("ignores the status-bar placement on a mobile viewport", async () => {
-    // Not an `isMobileApp` gate: a narrow DESKTOP window behaves the same, and
-    // the mobile header keeps its own controls — so `placement` is not the
-    // question there at all. `mobileFooter` is, and it is off. Set explicitly
-    // rather than left to the default: the placement being ignored here is the
-    // one an untouched install is on, which is the whole point.
+    // Even a narrow desktop window uses `mobileFooter`, off here, and keeps
+    // the mobile header controls. Set desktop placement explicitly to test
+    // that it is ignored.
     selectFooterPlacement();
     setViewportWidth(MOBILE_VIEWPORT_WIDTH);
 
@@ -915,15 +863,10 @@ describe("<AppShell />", () => {
     expect(screen.getByTestId("resource-monitor-header-button")).not.toBeNull();
   });
 
-  // The opt-in footer. Every case here is about the ONE question `AppShell`
-  // asks on a narrow viewport - is there a strip - so they all assert the
-  // mount and never the strip's contents, which the strip's own suite owns.
   describe("mobile footer", () => {
     /**
-     * The switch on, with `placement` NAMED rather than inherited. Most of
-     * these cases exist to show that the two answers are independent, and a
-     * fixture resting on whichever placement happens to be the default cannot
-     * show that - it also silently changes meaning the day the default moves.
+     * Name placement explicitly so the independence check survives default
+     * changes.
      */
     function selectMobileFooter(placement: BarHost): void {
       const { arrangement } = useLayoutStore.getState();
@@ -996,14 +939,9 @@ describe("<AppShell />", () => {
     });
 
     it("draws the strip on `header` placement too, and the header still gives up its own glyphs to it", async () => {
-      // `placement` names which of two surfaces hosts the gauge on a DESKTOP
-      // window; a phone has no separate status-bar surface for it to name, so
-      // the footer's own switch is what decides the strip here, and the
-      // header hides its usage/resource glyphs whenever that switch is on -
-      // neither reads `placement` (L-162). A strip gated on `placement`
-      // instead would be off for every phone whose device-local store
-      // happens to say `header`, and a header un-gated on the footer would
-      // draw the same reading twice.
+      // The phone footer switch controls both surfaces regardless of desktop
+      // placement. The header must yield its glyphs to avoid duplicate
+      // readings.
       selectMobileFooter("header");
       setViewportWidth(MOBILE_VIEWPORT_WIDTH);
       expect(useLayoutStore.getState().arrangement.usageHost).toBe("header");
@@ -1062,9 +1000,6 @@ describe("<AppShell />", () => {
     });
 
     it("leaves the desktop shell alone, whatever the switch says", async () => {
-      // The switch is about a viewport the desktop is not in. Placement stays
-      // the only thing that moves the strip there, and it is `header` here -
-      // so the switch being ON is not enough to draw one.
       selectMobileFooter("header");
 
       queryClient = renderAppShell();

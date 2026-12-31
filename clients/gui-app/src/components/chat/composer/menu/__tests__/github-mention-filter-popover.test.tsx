@@ -25,8 +25,7 @@ import {
  * survives. `GithubMentionFilterPopover` takes only `{ filter, onReturnFocus }`
  * and holds no reference to the picker store, so a test asserting the store
  * stayed open would be true by construction and could not fail however the
- * Escape handling changed. Containment, and the editor focus restore, are
- * covered by the hands-on Chromium probe recorded in the execution log; jsdom
+ * Escape handling changed. For focus restoration, jsdom
  * cannot even focus a ProseMirror contenteditable, so it cannot reach the
  * precondition either behaviour needs.
  */
@@ -518,9 +517,6 @@ describe("GithubMentionFilterPopover", () => {
   });
 
   it("escalates repository radio labels only as far as a collision forces, shared with every row surface", async () => {
-    // `repositoryLabel` now switches on `githubRepositoryQualification`
-    // rather than restating the escalation - this pins the walk still
-    // produces the right label at each step through the popover.
     const user = userEvent.setup();
     render(
       <GithubMentionFilterPopover

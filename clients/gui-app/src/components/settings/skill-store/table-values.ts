@@ -45,7 +45,6 @@ export interface TableValue extends ColumnValue {
   readonly bots: readonly TableValue[];
 }
 
-/** A value with nothing under it. */
 export function plainValue(value: ColumnValue): TableValue {
   return { ...value, keys: [value.key], bots: [] };
 }

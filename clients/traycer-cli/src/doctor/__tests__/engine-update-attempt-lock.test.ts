@@ -9,14 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Wiring pin: `probeUpdateAttemptLock` existing is not the same thing as
-// runDoctor consulting it. This writes a REAL lock file at the environment's
-// real `updateAttemptLockPath(hostHomeDir(env))` and lets `runDoctor` run the
-// REAL probe end to end (real `verifyProcessIdentityAsync`, real
-// `lockHolderLivenessGivenPublisher`) against a genuinely exited pid - unlike
-// the marker-lock wiring test, the probe module itself is deliberately left
-// unmocked here, since the point is to prove the engine's own wiring reaches
-// the real rule, not to pin a call shape against a stub.
+// Use a real lock file for an exited PID so runDoctor exercises the
+// environment's lock path, process identity check and liveness rule together.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {

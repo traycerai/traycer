@@ -56,7 +56,7 @@ export interface DraftImageByteTarget {
   readonly waitSignal?: AbortSignal;
 }
 
-/** For a surface with no host to ask - local legs only. */
+/** Skip the direct host read. A recorded cloud source can still answer. */
 export const NO_DRAFT_IMAGE_BYTE_TARGET: DraftImageByteTarget = {
   hostId: null,
   client: null,
@@ -112,8 +112,7 @@ async function readLocalDraftImageBytes(
  * re-probed per image), and budget-admitted write-back into this window's
  * partition. When it is full, verified bytes go only to the waiting caller.
  *
- * That helper already swallows its own transport failures and answers an empty
- * map, so there is nothing left here to catch.
+ * Treat transport failures and unexpected exceptions as misses.
  */
 async function readHostDraftImageBytes(
   hash: string,

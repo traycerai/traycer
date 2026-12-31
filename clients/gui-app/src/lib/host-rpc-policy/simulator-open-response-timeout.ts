@@ -5,12 +5,9 @@
  * boot has finished, and the host bounds that boot with its own deadline,
  * `SIMULATOR_BOOT_TIMEOUT_MS` in
  * `traycer-host/src/domain/simulator/simulator-service.ts` (three minutes):
- * past it the host answers with an error of its own. A live iOS boot took
- * 37 s, which is already past the transport's 30 s default response budget,
- * so under that default every cold open failed on the client with a frame
- * timeout while the host went on to boot the simulator and record the
- * session - the tile then recovered through the sessions stream, with a
- * spurious failure logged on the way.
+ * past it the host answers with its own error. A measured 37 s cold iOS boot
+ * exceeded the 30 s default, which can report failure while the host continues
+ * booting and records the session.
  *
  *   180 s   the host's boot deadline, after which it answers anyway
  *  + 30 s   the transport's ordinary response budget, for the work around

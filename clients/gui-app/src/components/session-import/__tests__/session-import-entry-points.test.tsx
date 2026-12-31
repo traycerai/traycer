@@ -127,7 +127,6 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
     renderPanel();
 
     expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
-    // The row's label too, not just its control: the whole row is gone.
     expect(screen.queryByText("Import your work")).toBeNull();
   });
 
@@ -137,11 +136,9 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
     renderPanel();
 
     expect(screen.getByRole("button", { name: "Import" })).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
+    );
   });
 
   it("shows 'Importing N of M…' from the run store, winning over the status query", () => {
@@ -190,8 +187,6 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
   });
 
   it("keeps the idle description when status.lastCompleted is set and nothing is active", () => {
-    // A finished run leaves no caption behind: the row always reads as the
-    // same quiet offer once nothing is running.
     sessionImportStatusMock.data = statusOf({
       lastCompleted: {
         runId: "run-done",
@@ -203,10 +198,8 @@ describe("Import your work row (via HostImportMigrationSection)", () => {
     renderPanel();
 
     expect(screen.queryByText(/Last import:/)).toBeNull();
-    expect(
-      screen.getByText(
-        "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "Bring work you already started in Claude Code, Codex, Antigravity, or OpenCode into Traycer as tasks.",
+    );
   });
 });

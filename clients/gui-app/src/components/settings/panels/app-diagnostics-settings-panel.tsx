@@ -49,11 +49,7 @@ const PANEL_DESCRIPTION =
  *
  * Everything here describes this desktop window: its own log verbosity, its own
  * log file, its own heap. None of it varies with the sidebar's host picker, and
- * that is the whole reason this page exists. All three used to render on the
- * host-scoped Diagnostics page, which meant a person with four hosts saw four
- * copies of one App log level select, four Capture heap snapshot buttons and
- * four Desktop Log entries — each pair of them writing the same single value,
- * and none of them belonging to the host named at the top of the screen.
+ * that is the whole reason this page exists.
  *
  * The rule the sidebar encodes is "if it varies by host it sits under the
  * picker" (see `settings-sections.ts`). These three never did.

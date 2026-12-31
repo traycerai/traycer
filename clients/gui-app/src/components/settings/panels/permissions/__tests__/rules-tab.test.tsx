@@ -480,10 +480,8 @@ describe("RulesTab", () => {
         body: expectedBody,
       });
 
-      // The write-through the real mutation performs: the cache now holds the
-      // saved body under the server's new stamp, and the response carries the
-      // same stamp. Re-seeding from anything older would read as "changed
-      // somewhere else" and raise the banner.
+      // Update the cache with the saved body and stamp before onSuccess.
+      // Re-seeding from older data would raise a false conflict banner.
       policy.current = record({
         body: expectedBody,
         updatedAt: "2026-09-10T00:05:00.000Z",

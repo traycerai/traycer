@@ -4,14 +4,9 @@
  * as the mobile switcher does, so a resize never changes what feedback a
  * rename gets. See the module doc on `use-rename-canvas-tab.ts`.
  *
- * Mocks ONLY the network layer (the chat and artifact rename mutation hooks);
- * `useMaybeOpenEpicHandle` is backed by a REAL `createOpenEpicStore` session and
- * `useEpicCanvasStore` is the real Zustand canvas store.
- *
- * Call sites use `void mutateAsync(vars).then(landed, failed)`, and
- * `retirePendingMutation` takes a required `outcome` argument. Mocks below
- * expose `mutateAsync` returning a controllable Promise instead of a
- * synchronous `mutate`.
+ * Chat renames use a mocked `mutateAsync`. Artifact renames use the real
+ * dispatcher with an in-memory host messenger. Both paths use the real
+ * epic session and canvas store.
  */
 import {
   act,
@@ -135,12 +130,7 @@ const HOST_ID = "host-1";
 const OTHER_HOST_ID = "host-2";
 
 /**
- * A real `HostRequester` wired to an in-memory `MockHostMessenger`, in place
- * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
- * used to hand tests. `epic.renameArtifact` is the one handler these suites
- * drive - `pendingSettles` and `artifactCalls` are the SAME hoisted queues
- * the chat mock still pushes into, so a test that mixes tile types
- * sees one call-order queue regardless of which path produced each entry.
+ * Queue chat and artifact settlements together to preserve call order.
  */
 function buildCommandRequester(): HostRequester<HostRpcRegistry> {
   const entry: HostDirectoryEntry = {
@@ -203,11 +193,8 @@ function newSession(): OpenedStoreForTest {
   });
   lanes = driver;
   artifactRevisions.clear();
-  // The write command is dispatched on MAIN now - the queue is worker-side and
-  // the requester is the session's, so `main/write-command` crosses between
-  // them. The mock requester still drives the REAL dispatcher rather than a
-  // hand-rolled stub, so this suite keeps exercising the production mapping
-  // from intent to `epic.*` RPC.
+  // The mock requester still drives the real dispatcher so the suite
+  // exercises the production mapping from intent to `epic.*` RPC.
   const requester = buildCommandRequester();
   const handle = openStoreForTest({
     epicId: EPIC_ID,
@@ -233,7 +220,6 @@ function laneSession(): LaneSessionDriver {
   return lanes;
 }
 
-/** A spec row the records lane serves, titled "New spec". */
 async function addSpec(handle: OpenedStoreForTest): Promise<string> {
   const id = `spec-${++rowSeq}`;
   artifactRevisions.set(id, 1);
@@ -255,7 +241,6 @@ async function addSpec(handle: OpenedStoreForTest): Promise<string> {
   return id;
 }
 
-/** The records lane's echo of a rename: the row again, titled `title`, one revision on. */
 async function echoTitle(
   handle: OpenedStoreForTest,
   id: string,
@@ -280,7 +265,6 @@ async function echoTitle(
   });
 }
 
-/** A chat the record list lists, bound to `HOST_ID`. */
 async function addChat(
   handle: OpenedStoreForTest,
   docResident: boolean,
@@ -305,7 +289,6 @@ async function addChat(
   return chatId;
 }
 
-/** A REGISTRY chat row, bound to `HOST_ID` unless overridden. */
 function chatRecord(
   overrides: Partial<CompatibleChatRecordSummary>,
 ): CompatibleChatRecordSummary {
@@ -400,11 +383,9 @@ describe("useRenameCanvasTab", () => {
       await handle.flush();
     });
 
-    // The mutation call carries the hook's own TRIMMED title.
     expect(mocks.artifactCalls).toEqual([
       { artifactId: id, title: "Trimmed title" },
     ]);
-    // Optimistic value is visible BEFORE the RPC has settled.
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Trimmed title",
     );
@@ -798,7 +779,6 @@ describe("useRenameCanvasTab", () => {
       { chatId, title: "First", hostId: OTHER_HOST_ID },
       { chatId, title: "Second", hostId: OTHER_HOST_ID },
     ]);
-    // No overlay stamp ever touched projection A's own row.
     expect(handle.store.getState().chats.byId[chatId]?.title).toBe(
       "Projection A",
     );
@@ -823,7 +803,6 @@ describe("useRenameCanvasTab", () => {
     });
     expect(renameArtifactInTabSpy).toHaveBeenCalledTimes(1);
 
-    // Projection A was never touched by either B rename, throughout.
     expect(handle.store.getState().chats.byId[chatId]?.title).toBe(
       "Projection A",
     );
@@ -1369,11 +1348,6 @@ describe("useRenameCanvasTab", () => {
     await echoTitle(handle, id, "Peer title");
 
     // Confirms the chain actually died: nothing left to retire.
-    //
-    // AWAITED: `retirePendingMutation` is a bridge round trip now, so the bare
-    // call is a `Promise` - and a promise is not `false`, which is exactly what
-    // this read asserts. Left unawaited the assertion compares a Promise to
-    // `false` and can only fail.
     expect(
       await handle.store.getState().retirePendingMutation(requestId, "landed"),
     ).toBe(false);

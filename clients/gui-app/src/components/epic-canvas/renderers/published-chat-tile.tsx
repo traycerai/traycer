@@ -864,12 +864,8 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     useCopyRefresh(props.retryId);
   const qualified = use(QualifiedPublishedCopyContext);
   const reportCloneListing = use(PublishedCloneListingContext);
-  // The TAB's client, not the app's. The ref records which host was chosen to
-  // serve this read at open, and `renderTile` binds exactly that host - so the
-  // app-wide client silently moved an open tab's cloud reads onto whatever host
-  // became active later, taking its credential and its capabilities with it. A
-  // previously readable tab could turn unsupported without anything about the
-  // chat changing. Host-for-life applies to the serving host too.
+  // Keep the serving host chosen at open. Switching the active host must
+  // not change the credentials or capabilities used by this tab.
   const client = useTabHostClient();
   const {
     identity,
@@ -912,11 +908,10 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   // The one transition an on-demand read cannot cover: the owner came back
   // while this copy was open. Same reachability source the sidebar row's lock
   // reads - a second source could disagree with the row that opened this tile.
-  // Rather than an "open it live" affordance (reachability alone once produced
-  // a button routing to a record-backed tile which opened nothing), the copy
-  // converts ITSELF into the live tile the row would open now, and only with
-  // the proof the button lacked: the epic's own record for this chat, under
-  // this owner host. `tileId` is the pane this tile is a tab of.
+  // Convert to a live tile only when the task record confirms the chat on
+  // the owner host. Reachability alone cannot prove that a live tab will
+  // open. A teammate’s published copy can open through the cloud instead.
+  // tileId identifies the containing pane.
   usePublishedChatLiveConversion({
     node,
     epicId: props.epicId,
@@ -942,13 +937,8 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     return () => reportCloneListing(null);
   }, [reportCloneListing, replicaMismatch, cloneListing]);
 
-  // At the surface the catalog names: this tile's reads go through
-  // the TAB's client, and when that client is null every `useHostQuery` under
-  // it disables itself, leaving `isPending` true, `data` undefined and `error`
-  // null - forever. `useCloudChatTranscript` faithfully reports that as
-  // `loading`, and the arm below rendered a spinner for it with no deadline
-  // and no words. Bounded and named now, against the SERVING host (the one
-  // whose client is null), which is not the owner host the banner talks about.
+  // Without a tab client an uncached read can stay pending. Bound the
+  // wait against the serving host, which may differ from the owner.
   //
   // Only BEFORE the first applied copy. A `ready` state whose effect has not
   // yet applied it counts as pending too, so the frame between the read
@@ -1245,14 +1235,6 @@ function useAppliedPublishedCopy(input: {
 }
 
 /**
- * Whether the bounded load gate is still owed - only BEFORE the first applied
- * copy. A `ready` state whose effect has not yet applied it counts as pending
- * too, so the frame between the read settling and the store existing shows
- * the same gate it showed a moment earlier rather than a flash of the "no
- * copy" notice. Once a copy is on screen, a later key's loading is the
- * footer's business, not this gate's. The replica arm folds in for its own
- * reason (see the call site).
- *
  * The final clause is an ALLOWLIST rather than a "not ready" test, and that
  * is load-bearing for `unauthorized`. It is the one non-ready state waiting
  * on nothing: the reads were withheld before dispatch, so no answer is in

@@ -7,7 +7,6 @@ import {
 
 const HOLDINGS_IDENTITY = "holdings";
 
-/** Where {@link useSecretHoldingsQuery} of the environment keeps its answer. */
 export function secretHoldingsKey(
   environmentId: string | null,
   viewerId: string,

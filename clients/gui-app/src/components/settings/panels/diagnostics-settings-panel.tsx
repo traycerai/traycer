@@ -65,22 +65,9 @@ const HOST_LOGS_GATE_METHOD = "diagnostics.logs.list";
 /**
  * Diagnostics for the SELECTED host, over that host's own RPC.
  *
- * Wholly host-scoped, which it did not used to be. The page carried three
- * app-scoped surfaces as well — the `desktop` verbosity row, the heap capture,
- * and this window's own log tail — under a doc comment that called the mixed
- * scope deliberate and stated it per row. Per-row honesty was not the problem;
- * REPETITION was. All three describe one app and one window, so an account with
- * four hosts rendered four copies of each, with two of them writing the same
- * single value from four places. They now live once, under Application ->
- * Diagnostics (`app-diagnostics-settings-panel.tsx`), and this page is left
- * with exactly what varies by host: `cli`/`host` verbosity and that host's own
- * log files.
- *
- * That is also why both regions now sit INSIDE `HostScopeGate` rather than
- * beside it. The gate was previously wrapped around the logs alone, because Log
- * detail always had the app row to show for an unreachable host; with nothing
- * app-scoped left, a group rendered outside the gate would be an empty card
- * under a host that cannot answer.
+ * Keep app-wide controls in Application → Diagnostics so each host
+ * does not repeat them. Gate both host regions with HostScopeGate
+ * to avoid empty cards when a host cannot answer.
  *
  * The one exception is `localConfigFallbackReason`: this computer's host, when
  * its process cannot answer — stopped, or a version predating these methods —
@@ -228,9 +215,7 @@ function DiagnosticsPanelOverRpc(props: {
  *
  * The residual arm is defensive rather than routine: inside `HostScopeGate` a
  * usable scope has a client, so `useHostLogLevelControls` returns its two rows
- * (loading, but present). It exists because silence is the one outcome this
- * page must not produce — it was the old shared empty copy, "only available on
- * the desktop app", that sent people to install an app they were running.
+ * (loading, but present). Show an explicit fallback if neither is available.
  *
  * A plain function rather than a component, and named like one, because its
  * caller needs the RESULT: `LogDetailGroup` decides whether to render a card at
@@ -296,10 +281,7 @@ function DiagnosticsPanelOverLocalStore(props: {
  * Recent logs for a host that can be dialled: its OWN log files, read over
  * `diagnostics.logs.*`.
  *
- * This app's log used to be listed alongside them, sourced from the local
- * bridge whatever the scope was. That was defensible per-page and wrong across
- * pages: one file, N hosts, N identical entries. It is now the whole content of
- * Application -> Diagnostics.
+ * Application → Diagnostics owns the app log.
  */
 function HostRecentLogsSection(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -329,12 +311,7 @@ function HostRecentLogsSection(props: {
   return (
     <RecentLogsFrame>
       {listQuery.isPending ? <LogInfoLine>Loading logs…</LogInfoLine> : null}
-      {/*
-        Carries the same report-issue affordance a failed TAIL read offers.
-        Without it the panel was harder to report from the worse the failure
-        was: a single log that would not open could be filed, while the read
-        that lists every log failing left the user with text and nothing to do.
-      */}
+      {/* A failed listing needs the same issue reporting as a failed tail. */}
       {listQuery.isError ? (
         <div className="flex items-start gap-2">
           <LogInfoLine>
@@ -400,10 +377,7 @@ function BridgeLogList(props: {
 }): ReactNode {
   const { support } = props;
   const listQuery = useSupportSnapshotQuery(support);
-  // The snapshot carries `desktop` as well as `host`, and this page is no
-  // longer where the app's own log belongs — Application -> Diagnostics reads
-  // the same entry from the same snapshot. Filtered rather than re-shaped: the
-  // bridge answers one question for both pages, and each takes its half.
+  // Both pages read one snapshot. Leave desktop logs to app diagnostics.
   const logs = (listQuery.data?.logs ?? []).filter(
     (entry) => entry.target !== "desktop",
   );
@@ -433,7 +407,7 @@ function BridgeLogList(props: {
  * path on THIS machine, so it is meaningless for a remote host — and even for a
  * local one it would resolve the path itself rather than the one the host just
  * named, which is a different file the moment two host slots share a machine.
- * The plan's degrade is the honest one: show the path and offer to copy it.
+ * Show the host path and offer to copy it.
  */
 function HostLogEntry(props: {
   readonly client: HostClient<HostRpcRegistry> | null;

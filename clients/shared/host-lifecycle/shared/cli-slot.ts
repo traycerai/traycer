@@ -5,13 +5,7 @@ export type CliSlotValidity =
   /**
    * Structurally valid slot. `attested` reports whether the **invocation**
    * probe positively ran and passed — it is not a restatement of `kind`.
-   *
-   * It was a literal `true`, which carried no information and conflated
-   * structural validity (the symlink resolves to an executable at the
-   * expected target) with invocation attestation (the binary answered
-   * `host start --help`). That is exactly the distinction the F8 phase-2
-   * probe exists to make, and a caller reading `attested` got `true` for a
-   * slot whose invocation probe had never been run.
+   * A valid executable target alone cannot confirm `host start --help`.
    */
   | { readonly kind: "valid"; readonly attested: boolean }
   | { readonly kind: "dangling" }

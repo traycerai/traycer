@@ -4,11 +4,8 @@ import type { SizedValues } from "@/lib/layout/layout-values";
  * Whether a dock member is on screen at all: its own Shown value, or the editor
  * pointing at a hidden one (L-14).
  *
- * Named once because the row's gate and the chip's used to disagree about it.
- * `planDockRow` asked `shown || ghost` while both chip derivations asked
- * `shown` alone, so a member that was Hidden AND Chip materialised as a full
- * ROW under the editor - the one picture of it the user was ever shown was the
- * one shape it never takes at rest.
+ * The row and chip must share this gate so a hidden chip previews as a
+ * chip in the editor.
  *
  * Named arguments, like its sibling below: two interchangeable booleans is a
  * signature a caller can swap and still compile, which is the class of mistake

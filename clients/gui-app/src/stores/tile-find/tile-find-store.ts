@@ -89,25 +89,10 @@ const silentTiles = new Set<string>();
 // `replayRegisteredAdapterSearch` re-runs the search unmodified once a fresh
 // adapter registers.
 //
-// Durable UI is committed explicitly by `evictTileFindUi`
-// (the close point), not mirrored continuously on every mutation. A
-// switch-away remount does not need a durable round-trip at all - the
-// tab-key `uiByTileInstanceId` entry survives it untouched (only a real
-// close wipes it, via this exact function), so continuous mirroring only
-// bought "last-mutation-wins" instead of the literal
-// "last-CLOSED-wins", with no benefit for the case it wasn't needed for.
-//
-// The earlier version also carried `current`/`activeUnitId`
-// here and restored to that exact occurrence on reopen. Deleted - the real
-// adapter keys a match as `messageId:unitId:occurrenceInUnit`, but the
-// snapshot only ever exposes `unitId`, so "same activeUnitId" silently
-// landed on the WRONG occurrence whenever a unit had more than one match
-// (see chat-find-adapter.test.ts:43-66). Reopening a closed find session now
-// restores the query and bar-open state only; the replayed search lands
-// wherever it naturally lands (its own first match), exactly like a fresh
-// search. Tab-switch fidelity (the SAME live tab, never closed) is
-// unaffected - `uiByTileInstanceId`'s own `lastSnapshot` still carries
-// whatever the adapter last published, untouched by this durable shape.
+// Promote before eviction on close so the last tab closed wins. A tab
+// switch keeps its live UI and last snapshot without a durable write.
+// Replay leaves the adapter at its default match. A unit ID alone cannot
+// identify an occurrence when several matches share that unit.
 interface DurableTileFindUiSnapshot {
   readonly isOpen: boolean;
   readonly query: string;
@@ -139,10 +124,8 @@ export function evictTileFindUiForEpic(epicId: string): void {
  * Promotes one tile's CURRENT ui state to durable
  * - called from the canvas close sweep, BEFORE `evictTileFindUi` drops the
  * tab-key entry, for every removed CHAT tile (the sweep already resolved
- * `identity` from the canvas tree, so this no longer depends on
- * `targetsByTileInstanceId` still holding a live target - the round-2
- * version's no-op-when-unregistered bug). A no-op if the tile has no ui
- * state (never opened its find bar this session).
+ * identity from the canvas tree, even if the target unregistered).
+ * Skip tiles with no UI state.
  */
 export function promoteTileFindUiToDurable(
   identity: ChatTabPersistenceIdentity,
@@ -625,9 +608,6 @@ function getUiState(
   );
 }
 
-// (item 1): restores query + bar state only, everywhere (tab switch AND
-// reopen-after-close) - the replayed search always lands on the adapter's
-// own default match, by design, not a chased occurrence.
 function replayRegisteredAdapterSearch(
   tileInstanceId: string,
   adapter: TileFindAdapter,

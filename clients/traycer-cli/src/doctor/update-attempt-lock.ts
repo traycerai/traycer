@@ -59,15 +59,6 @@ export interface ProbeUpdateAttemptLockOptions {
   ) => ProcessIdentityVerdict;
 }
 
-/**
- * An issue for a lock that cannot be read, and for one whose publisher has
- * provably exited (dead, or its pid now belongs to another process) while the
- * lock's rule still answers `indeterminate` - a record no acquisition will
- * ever break. `null` for no lock, a partial one, a publisher that is alive or
- * cannot be judged (a live installer is a real contender), a record the rule
- * will break now that its publisher is gone, and a lock that changed while it
- * was read.
- */
 export async function probeUpdateAttemptLock(
   opts: ProbeUpdateAttemptLockOptions,
 ): Promise<DoctorIssue | null> {

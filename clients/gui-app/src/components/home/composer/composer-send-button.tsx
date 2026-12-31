@@ -315,11 +315,8 @@ function SendButton(props: SendButtonProps) {
     queueing,
     touchSlop,
   } = props;
-  // Hint mode (e.g. no workspace) marks the button `aria-disabled` rather than
-  // using the `disabled` attribute, so it stays focusable and the styled
-  // TooltipWrapper's hint is reachable by hover and keyboard focus (a native
-  // `title` is suppressed on a disabled <button>). Other disabled states keep
-  // the real `disabled` attribute and the native title.
+  // Use aria-disabled for hints so the button remains focusable and the reason
+  // is reachable by keyboard. Other disabled states use disabled.
   const hintActive = disabledHint !== null;
   const { waiting } = props;
   const action = queueing ? "Queue" : "Send";

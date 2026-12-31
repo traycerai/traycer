@@ -301,11 +301,6 @@ export function useDragToDismissKeyboard(): void {
       if (stillFocused(entry)) blurUnmarked(entry);
     };
 
-    // Compared, not merely re-checked. "Some text entry is still focused" is
-    // satisfied by a DIFFERENT one, so a picker or route change that
-    // autofocuses its own field mid-gesture would have its field blurred by a
-    // gesture aimed at the field before it. Only the entry this gesture
-    // started on may be dismissed, and only while it still holds focus.
     const stillFocused = (entry: Element | null): entry is HTMLElement =>
       entry instanceof HTMLElement && document.activeElement === entry;
 

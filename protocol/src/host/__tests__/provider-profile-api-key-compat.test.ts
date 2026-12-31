@@ -29,19 +29,8 @@ const PROFILE_SCOPED_METHODS = [
  * method NAME on the released floor is handshake-fatal against a peer that
  * shipped before it existed.
  *
- * Parameterised over both methods rather than written twice, so `clear` cannot
- * quietly drift onto the floor while `set` stays off it.
- *
- * ABLATION NOTE - the `degrade` arms below cannot be falsified from here, and
- * that is a property of the framework, not a hole in the test: deleting
- * `degrade` makes `validateVersionedRpcRegistryDegrades` THROW while building
- * the registry ("Non-floor method '...' must declare a degrade strategy"), so
- * the suite reports `no tests` rather than a red assertion. Those two arms are
- * therefore belt-and-braces over a structural invariant, and they still earn
- * their place by pinning WHICH strategy (`unsupported`, not a substitute or a
- * default value). The arms carrying independent weight are the manifest ones -
- * landing on `optionalManifest` and NOT on the floor manifest is the
- * observable consequence, and nothing outside this file asserts it.
+ * A missing degrade strategy fails registry initialization. Check that
+ * both methods use unsupported and appear only in the optional manifest.
  */
 describe("per-profile API-key methods are optional, not floor", () => {
   it.each(PROFILE_SCOPED_METHODS)("%s is present in hostRpcRegistry", (m) => {

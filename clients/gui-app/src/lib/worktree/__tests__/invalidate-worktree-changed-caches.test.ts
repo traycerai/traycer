@@ -71,10 +71,8 @@ describe("invalidateWorktreeChangedCaches + branch lists", () => {
       worktreePaths: new Set(),
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // Nothing refetched while it was unmounted...
     expect(fetches).toBe(1);
 
-    // ...and reopening it re-reads rather than serving the deleted branch.
     const remounted = new QueryObserver(queryClient, {
       queryKey: branchesKey(REPO),
       queryFn,
@@ -203,10 +201,8 @@ describe("invalidateWorktreeChangedCaches + worktree.getBinding", () => {
       worktreePaths: new Set(),
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // Nothing refetched while it was unmounted...
     expect(fetches).toBe(1);
 
-    // ...and remounting it re-reads rather than serving the stale binding.
     const remounted = new QueryObserver(queryClient, {
       queryKey: key,
       queryFn,
@@ -426,7 +422,6 @@ describe("invalidateWorktreeChangedCaches + a lexically-equal (not byte-equal) f
         slashedFetches === 2 &&
         queryClient.getQueryState(slashedKey)?.isInvalidated === false,
     );
-    // The unrelated path never refetches.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(otherFetches).toBe(1);
     expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);

@@ -20,10 +20,7 @@ const TERMINAL_LOGIN_CAP: ProviderCliState["loginCapability"] = {
   selfOpensBrowser: null,
 };
 
-// The gate now takes the whole `providers.list` row, not just its
-// `loginCapability`, so it can also ask whether the host would act on the
-// click at all (`providerHostBlock`). Every test builds one of these rather
-// than a bare capability; the default is an enabled provider with one
+// The default is an enabled provider with one
 // available candidate, so a test that only cares about the argv/host checks
 // never trips the host-block branch by accident.
 function providerState(overrides: Partial<ProviderCliState>): ProviderCliState {
@@ -74,9 +71,8 @@ describe("resolveCreateProfileGate", () => {
     expect(gate.reason).toBeUndefined();
   });
 
-  // Row 1 of the terminal-login contract table (this consumer's third):
-  // a terminal-login provider is disabled here (the picker only drives
-  // browser OAuth), with copy that names the terminal, not "browser sign-in".
+  // Profile creation here supports browser OAuth, so the refusal must
+  // point terminal-login users to the terminal.
   it("disables profile creation for a terminal-login provider without saying 'browser sign-in'", () => {
     const gate = resolveCreateProfileGate(
       true,
@@ -90,9 +86,6 @@ describe("resolveCreateProfileGate", () => {
   // An ACP-authenticate provider (antigravity) has no `terminalLogin` and a
   // headless sign-in that needs no login subcommand - the host spawns the
   // server and drives ACP `authenticate` - so its argv is legitimately `[]`.
-  // The gate read `oauthArgs === null || oauthArgs.length === 0` and disabled
-  // Create profile for exactly that provider, with copy telling the user to
-  // find a local host they were already on.
   it("allows creating a profile when oauthArgs is empty but non-null", () => {
     const gate = resolveCreateProfileGate(
       true,
@@ -111,11 +104,8 @@ describe("resolveCreateProfileGate", () => {
     expect(gate.reason).toBeUndefined();
   });
 
-  // Retitled: this row used to say "for --device-auth" and passed because the
-  // gate sniffed that flag out of `oauthArgs`. It no longer does - the host
-  // declares `remoteSafe` and the flag says nothing to the client - so the
-  // marker is what this row asserts, and the argv below is retained only as a
-  // decoy proving the sniff is really gone.
+  // Keep --device-auth as a decoy. With no codePaste flow, the host's
+  // remoteSafe marker determines whether login is safe remotely.
   it("allows creating a profile on a remote host for a remote-safe flow", () => {
     const gate = resolveCreateProfileGate(
       false,
@@ -134,8 +124,6 @@ describe("resolveCreateProfileGate", () => {
     expect(gate.reason).toBeUndefined();
   });
 
-  // The mirror of the row above, and the one that would have caught the
-  // codex/grok regression: the same argv WITHOUT the marker must be refused.
   it("refuses a remote host for --device-auth argv with no remote-safe marker", () => {
     const gate = resolveCreateProfileGate(
       false,
@@ -197,9 +185,7 @@ describe("resolveCreateProfileGate", () => {
   // `providerSupportsTerminalLogin` answers false for both a null and an
   // undefined capability, so the terminal-login branch above must fall
   // through cleanly to the generic reason instead of throwing or matching on
-  // `undefined.oauthArgs`. This is the case the ordering comment ("safe
-  // against a null/absent capability") in the source claims but the suite
-  // never exercised.
+  // `undefined.oauthArgs`.
   it("falls through to the generic reason for a null loginCapability", () => {
     const gate = resolveCreateProfileGate(
       true,

@@ -7,7 +7,7 @@ import { useConfigurationName } from "./team-pick-label";
 import { useHostsRunningConfiguration } from "./use-hosts-running-configuration";
 
 /**
- * Where an environment page reaches, word for word from the prototype:
+ * Where an environment page reaches
  * - Local: `on <host>`
  * - Cloud/Team: `in <Env>` while membership is unknown, then
  *   `in <Env> · no hosts yet` | `in <Env> · Mac, Linux and 2 sandboxes`

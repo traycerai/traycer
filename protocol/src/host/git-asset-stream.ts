@@ -1,8 +1,7 @@
 /**
  * `git.streamFileAsset@1.0` - versioned streaming-RPC contract that fetches
  * one side (`old`/`new`) of a git-tracked file's raw bytes as a binary image
- * asset, for the git diff tile's image preview (image-preview decision log,
- * decisions #1-#2, #9-#10).
+ * asset, for the git diff tile's image preview.
  *
  * `runningDir`/`filePath`/`previousPath`/`stage` mirror
  * `gitGetFileContentsRequestSchema`'s conventions (`git-schemas.ts`), except

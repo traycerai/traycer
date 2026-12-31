@@ -184,13 +184,6 @@ export interface ServiceSpawnEdgeLease {
 }
 
 /**
- * No supervisor acknowledged a published grant in time. Its own class so the
- * start paths that may try again (`isUnacknowledgedSpawn`, read by
- * `startRetryingUnacknowledged` in `host/update-mutation.ts`) can tell it
- * from every other start failure.
- */
-
-/**
  * Post-registration failures whose lease then waited the ack out in vain
  * (see the catch in {@link runWithLeaseAtServiceSpawnEdge}). Identity-keyed,
  * like the refusals above, so the error itself propagates unchanged.

@@ -33,10 +33,6 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({ data: null }),
 }));
 
-function unusedClientMethod(): never {
-  throw new Error("not exercised by this test");
-}
-
 /**
  * A fake `browser.screencast` client that records what each subscription
  * PRESENTED and which of them were closed - the two facts the handoff is made
@@ -61,7 +57,8 @@ function createSubscribingClientHarness(): {
     // rotates a verdict, so answering it is a no-op rather than an omission.
     notifyCloudVerdictChanged() {},
     subscribe(method, params) {
-      if (method !== "browser.screencast") unusedClientMethod();
+      if (method !== "browser.screencast")
+        throw new Error("not exercised by this test");
       const index = presented.length;
       presented.push((params as BrowserScreencastOpenRequest).handoffToken);
       const session: IStreamSession = {
@@ -211,7 +208,6 @@ describe("useScreencastSession handoff token", () => {
       recordHandoffToken(TAB, "token-1");
     });
 
-    // The first stream is closed and one presenting the token replaces it.
     expect(harness.presented).toEqual([null, "token-1"]);
     expect(harness.closed).toEqual([0]);
   });

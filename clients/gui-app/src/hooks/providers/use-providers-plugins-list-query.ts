@@ -64,19 +64,10 @@ export function useProvidersPluginsList(args: {
     },
   });
 
-  // Opting out of the table poll removed the LAST thing that refetched this.
-  // Mutations made here update the cache themselves, but plugins also change
-  // outside the GUI - `codex plugin install` in a terminal - and nothing else
-  // would notice: the app's QueryClient sets `refetchOnWindowFocus: false` and
-  // `refetchOnReconnect: false`, and the Providers header refresh only targets
-  // the classic `{ native: null }` query, so the 30s `staleTime` marks this
-  // stale without ever scheduling the request that would clear it. An open tab
-  // could sit on a stale list indefinitely.
-  //
-  // So: a cadence of its own, at the stale window rather than the pending one.
-  // That is ~37x slower than the table poll it declined, which is the whole
-  // point - one `codex plugin list --json` every 30s, further damped by the
-  // host's own short-TTL cache, instead of one per tick.
+  // Terminal installs bypass GUI mutations. Neither focus nor reconnect
+  // refetches this list, and header refresh targets the classic query.
+  // staleTime alone schedules nothing. Refresh every 30 s while visible to
+  // pick up outside changes without running the CLI on every table tick.
   const { refetch } = query;
   const enabled = args.enabled;
   useEffect(() => {

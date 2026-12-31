@@ -11,8 +11,6 @@ import { centreOf, fixture } from "./support/fixtures.ts";
 // `MermaidBlock`, its expand button and `MermaidFullscreenDialog`. Where focus
 // lands, whether a tooltip opens on it and whether `:focus-visible` matches
 // depend on Chrome's input modality, which jsdom does not model.
-//
-// What is NOT here: the diagram's drawing, copy, download and pan or zoom.
 
 test.use({ viewport: { width: 900, height: 700 }, actionTimeout: 10_000 });
 

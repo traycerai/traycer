@@ -12,15 +12,7 @@ function isAgentNode(tree: TreeSlice, nodeId: string): boolean {
  * How many agents a whole SELECTION promotes to the top level: the agents
  * whose parent is being deleted and which are not being deleted themselves.
  *
- * That exclusion is the reason this is not a per-row sum of direct agent
- * children. A child selected alongside its parent is deleted, not promoted, so
- * counting it would overstate what survives; and a grandchild whose parent is
- * selected IS promoted, which the same rule gives for free, since its parent is
- * the one going away. `nodeIds` is read as a set, so a repeated id cannot count
- * a child twice.
- *
- * One selected row is the same rule with a one-element set, which is why a
- * row's own menu asks this too rather than keeping a single-node twin.
+ * Repeated node IDs count once, even in a multi-row selection.
  */
 function countPromotedAgentChildren(
   tree: TreeSlice,
@@ -60,7 +52,6 @@ export function agentSubtreeDeleteIds(
 
 /** Both halves of what a delete dialog says about nested rows. */
 export interface TreeDeleteDisclosure {
-  /** The dialog's description paragraph. */
   readonly description: string;
   /**
    * The dialog's cascade paragraph - what is destroyed BEYOND the rows picked

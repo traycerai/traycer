@@ -16,8 +16,7 @@ export function useHeadingFocusOnRemoval(
       const heading = element
         .closest("[data-notification-center]")
         ?.querySelector<HTMLElement>("[data-notification-center-heading]");
-      // Once the removal is committed: by then a closing center has taken the
-      // heading out, and focus that moved elsewhere is left where it went.
+      // Wait for removal to commit before checking focus and the heading.
       queueMicrotask(() => {
         if (
           heading?.isConnected === true &&

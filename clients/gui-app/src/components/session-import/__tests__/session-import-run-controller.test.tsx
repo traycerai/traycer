@@ -90,20 +90,8 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
 }));
 
 const invalidateQueriesMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
-/**
- * A `getQueryData` seam that the `auto` gate no longer uses, kept deliberately
- * as a TRIPWIRE rather than deleted with the read it once served. The real
- * module is mocked wholesale below for `invalidateQueries` already, so this is
- * a second mocked member on the same seam rather than a real `QueryClient`.
- *
- * `value` is answered to EVERY read regardless of key, so a gate that consults
- * the cache for anything finds a catalog row saying `auto`. `keys` records
- * what was asked for, and "demotes auto when the negotiated version is below
- * the auto line, and never reads the query cache to decide it" asserts it
- * stays EMPTY - which is how the removal of the cross-method catalog read
- * stays removed. Without that assertion this harness would be inert: nothing
- * reads it, and re-adding a cache read would redden nothing.
- */
+// Record every query key. A cached catalog cannot establish stream support,
+// and a read violates that rule even if the gate still demotes `auto`.
 const queryDataHarness = vi.hoisted(() => ({
   value: undefined as ListGuiHarnessesResponse | undefined,
   keys: [] as unknown[],
@@ -245,7 +233,6 @@ function requireRelease(
   return release;
 }
 
-/** The target every `start()` call in this suite hands the current binding under. */
 function startTarget(): SessionImportRunTarget {
   return targetForBinding(currentBindingRecord().binding);
 }
@@ -266,7 +253,6 @@ function runFor(hostId: string): SessionImportRunState {
   return sessionImportRunFor(useSessionImportRunStore.getState(), hostId);
 }
 
-/** The store slice for the host the suite is currently bound to. */
 function currentRun(): SessionImportRunState {
   const hostId = currentBindingRecord().binding.hostId;
   if (hostId === null)
@@ -631,8 +617,6 @@ describe("<SessionImportRunController />", () => {
 
     view.unmount();
 
-    // The completed run's release is not repeated by controller unmount. The
-    // host-B run gives back its own lease exactly once.
     expect(hostALease).toHaveBeenCalledTimes(1);
     expect(requireRelease(hostBBinding, 0)).toHaveBeenCalledTimes(1);
   });
@@ -1040,11 +1024,6 @@ describe("<SessionImportRunController />", () => {
     // The comparison requires an EXACT major match with `minor >=` inside it,
     // so a HIGHER major demotes exactly like a lower one - it is a line this
     // build cannot reason about, not evidence of support.
-    //
-    // This is what replaced `handshakeProvesPreAutoCatalog`, a veto that sat
-    // in front of a cached `agent.gui.listHarnesses` row. Both are gone: a
-    // catalog fact is a different method's fact, which is the rule the
-    // catalog broke.
     describe("the sessionImport.run line the gate reads", () => {
       it("sends auto for an advertised sessionImport.run manifest at or above the required minor", () => {
         // A higher minor within the same major, not the exact required
@@ -1074,16 +1053,7 @@ describe("<SessionImportRunController />", () => {
           );
         });
 
-        // FALSIFICATION: change the version check's minor comparison from
-        // `>=` to `===` and this goes red - a host that has moved past the
-        // required minor within the same major still understands `auto`.
         expect(requireInstance(1).permissionMode).toBe("auto");
-        // The cache tripwire on the FALL-THROUGH path. Its sibling in "never
-        // reads the query cache to decide it" cannot cover this: that case's
-        // negotiated version is below the line, so the gate returns before it
-        // ever reaches the manifest branch - which is precisely where the
-        // removed `agent.gui.listHarnesses` read used to sit. This case has a
-        // `null` negotiated version, so it runs the whole function.
         expect(queryDataHarness.keys).toEqual([]);
       });
 
@@ -1146,15 +1116,7 @@ describe("<SessionImportRunController />", () => {
     // RPC versions are negotiated PER METHOD (root AGENTS.md): a completed
     // `sessionImport.run` handshake is authoritative on `sessionImport.run`
     // in both directions, and no other method's fact may override it.
-    //
-    // This started as "a cached `agent.gui.listHarnesses` row must not
-    // override the negotiated version". That framing is now obsolete in the
-    // strongest possible way: the gate does not consult the catalog - or the
-    // query cache at all - on this path any more, so there is no override
-    // left to lose to. The catalog row below is therefore a NEGATIVE control,
-    // seeded to say `auto` precisely so it can be shown to change nothing,
-    // and the recorded-keys assertion is what turns "the catalog is not
-    // evidence" from a comment into something that can fail.
+    // Seed a catalog that advertises `auto` to prove it cannot affect the gate.
     describe("the negotiated sessionImport.run version is authoritative", () => {
       it("demotes auto when the negotiated version is below the auto line, and never reads the query cache to decide it", () => {
         streamBinding.current = createStreamBindingWithSchemaVersion(
@@ -1200,43 +1162,13 @@ describe("<SessionImportRunController />", () => {
           );
         });
 
-        // FALSIFICATION: delete the
-        // `if (versionIsBelow(negotiated, required)) return false;` line and
-        // this goes red - a negotiated `1.1` that cannot parse `auto` would
+        // A host on 1.1 cannot parse `auto`. The gate must never
         // fall through to the manifest and send it anyway.
         expect(requireInstance(1).permissionMode).toBe("auto_accept_edits");
-        // The catalog row seeded above is answered to EVERY `getQueryData`
-        // key, so if the gate read the cache at all it would find an `auto`
-        // row. It reads nothing: the decision comes from `sessionImport.run`'s
-        // own line, through `getMethodSchemaVersion` and nothing else.
-        //
-        // FALSIFICATION: restore any `queryClient.getQueryData(...)` read to
-        // `hostUnderstandsAutoPermissionMode` and this goes red even if the
-        // demotion above still holds - which is the point, since that is the
-        // cross-method inference the round removed and nothing else notices
-        // its return.
         expect(queryDataHarness.keys).toEqual([]);
       });
 
-      // Control for the case above: at the `auto` line itself, negotiated
-      // proof still wins outright.  Already covered by "sends auto unchanged
-      // when the negotiated sessionImport.run version proves the host knows
-      // it" above (negotiated === sessionImportRunV12.schemaVersion, i.e.
-      // {major:1,minor:2}) - not duplicated here.
-
       // A HIGHER major on `sessionImport.run` is not evidence of support.
-      //
-      // This case used to assert the opposite: that a live session on a higher
-      // major fell through to an advertised manifest pinned at the required
-      // major, and still sent `auto`. That state cannot exist. Both facts
-      // describe one host's one `sessionImport.run` line, so a host on major 2
-      // does not simultaneously advertise major 1 - the fixture could only
-      // build it because its second fact came from a registry no host writes.
-      //
-      // With both facts arriving through the same accessor, a higher major is
-      // simply a line this build cannot reason about, and the gate demotes.
-      // That is the safe direction and the one the comparison already
-      // encodes: `advertised.major === required.major` was never true for it.
       it("demotes when the sessionImport.run line is on a higher major this build cannot reason about", () => {
         streamBinding.current = createStreamBindingWithSchemaVersion(
           "host-auto-negotiated-higher-major",
@@ -1259,23 +1191,11 @@ describe("<SessionImportRunController />", () => {
           );
         });
 
-        // FALSIFICATION: make the same-major check a `>=` on major alone and
-        // this goes red with 'auto' - a host on the next major would then be
-        // credited with understanding a mode nothing has proven it parses.
         expect(requireInstance(1).permissionMode).toBe("auto_accept_edits");
       });
 
-      // The LIVE-session half of the exact-major rule, which the case above
-      // cannot pin: there the manifest answers `true` regardless, so relaxing
-      // `negotiated.major === required.major` to `>=` changes nothing. Here
-      // there is no manifest at all, so the negotiated read is the only thing
-      // that could return `true` - and it must not, because a higher major is
-      // a DIFFERENT wire contract, not a newer one.
-      //
-      // The minor deliberately clears the required floor. With `minor: 0` a
-      // relaxed `>=` would still fail the minor comparison and demote anyway,
-      // so the case would assert against its own input and pin nothing - the
-      // same trap the higher-major manifest fixture fell into.
+      // Clear the minor floor so only the major mismatch can cause demotion.
+      // With minor zero, a relaxed major comparison could pass unnoticed.
       it("demotes when the negotiated sessionImport.run version is on a higher major and no manifest proves it", () => {
         streamBinding.current = createStreamBindingWithSchemaVersion(
           "host-auto-negotiated-higher-major-unproven",
@@ -1301,9 +1221,6 @@ describe("<SessionImportRunController />", () => {
           );
         });
 
-        // FALSIFICATION: relax the live-session check to
-        // `negotiated.major >= required.major` and this goes red with 'auto' -
-        // the import would ride a major this client has never negotiated.
         expect(requireInstance(1).permissionMode).toBe("auto_accept_edits");
       });
     });

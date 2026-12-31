@@ -2,12 +2,7 @@ import { useStore } from "zustand";
 import { useRegisterSetupTerminalTabsFromBinding } from "@/hooks/worktree/use-register-setup-terminal-tabs-from-binding";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
-/**
- * Chat's setup-terminal tab register driver: sources the worktree binding from
- * the chat's live `chat.subscribe` store and delegates the registration effect
- * to `useRegisterSetupTerminalTabsFromBinding` (see there for the behavior and
- * the once-per-view guarantees).
- */
+/** Register setup terminals once per view and session from chat.subscribe. */
 export function useSetupTerminalTabRegisterDriver(options: {
   handle: ChatSessionStoreHandle;
   viewTabId: string;

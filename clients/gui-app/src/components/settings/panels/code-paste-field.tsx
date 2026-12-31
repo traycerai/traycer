@@ -102,9 +102,6 @@ export function CodePasteField({
     }
   }, [codePaste.submitError, locked]);
 
-  // Idempotent under disabled/locked so a stray Enter (or a paste racing an
-  // already-in-flight submit) can never re-submit or resubmit a code that
-  // already went out.
   const submit = (code: string | null): void => {
     if (disabled || locked || submitStartedRef.current || code === null) return;
     submitStartedRef.current = true;

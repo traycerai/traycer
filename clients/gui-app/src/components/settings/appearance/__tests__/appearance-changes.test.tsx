@@ -32,7 +32,6 @@ vi.mock("@/lib/appearance/curated-wallpapers", () => ({
 interface ChangeableRow {
   readonly row: string;
   readonly section: string;
-  /** Changes it with the row's own control. */
   readonly change: () => void;
   /** Its own reset, for a row that has one in place of the arrow. */
   readonly reset: string | null;
@@ -330,7 +329,6 @@ function type(name: string, value: string): void {
   fireEvent.change(control(name), { target: { value } });
 }
 
-/** Every mark on the page: the sections with a dot, and the arrows. */
 function marks(): {
   readonly sections: ReadonlyArray<string>;
   readonly arrows: ReadonlyArray<string>;

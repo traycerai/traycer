@@ -41,8 +41,7 @@ function hostOption(hostId: string): HostScopeOption {
 
 describe("sweepNeedsHostPicker", () => {
   it("asks nothing when there is one dialable host", () => {
-    // The hard requirement: a single-host install must see byte-for-byte the
-    // Sweep it had before multi-host Sweep existed.
+    // Single-host installs must keep the same Sweep UI.
     expect(sweepNeedsHostPicker(["host-a"])).toBe(false);
   });
 
@@ -169,7 +168,6 @@ describe("countTaskWorktrees", () => {
   });
 
   it("counts a worktree once however many selected owners share it", () => {
-    // Two chats and a terminal agent on one worktree: one worktree.
     expect(
       countTaskWorktrees(
         [

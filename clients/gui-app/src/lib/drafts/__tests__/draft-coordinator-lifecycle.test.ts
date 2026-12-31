@@ -609,10 +609,7 @@ interface DeferredForeignSubmitLog {
   readonly deferredRetracts: Map<string, Deferred<{ retracted: boolean }>>;
 }
 
-// `mountTabHostSession`'s fake has no way to hold a `drafts.retract` open, and
-// every existing caller resolves it immediately - adding that here rather
-// than threading a knob through `ForeignSubmitLog` keeps the six passing
-// round-3 cases untouched. This also answers `drafts.upsert`, which
+// This fake holds `drafts.retract` open and answers `drafts.upsert`, which
 // `mountTabHostSession` does not: the one test below that needs this fixture
 // edits the row while the retract is parked, and with zero debounce that
 // edit's dirty write reaches the session as an upsert.
@@ -1645,9 +1642,7 @@ describe("sweepAbsentCloudDraftMirrors", () => {
       document,
     });
 
-    // The sequence is reserved synchronously, before the apply's await
-    // settles — not after, the way it used to be: the ingest took 1, so this
-    // call takes 2.
+    // Ingest reserves 1 synchronously, so we get 2 before apply settles.
     expect(cloudDraftIngestSeq()).toBe(2);
 
     // A directory sweep whose snapshot predates this ingest (fenceSeq 0)

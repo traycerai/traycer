@@ -1,7 +1,5 @@
-// The Overview re-provides a scoped STREAM binding beside its unary one (for
-// the Data & migration group), and the real hook reads `useAuthService` -
-// which this suite deliberately does not stand up. `null` keeps the panel on
-// the ambient stream, the arrangement every assertion below already assumed.
+// The scoped hook needs useAuthService, absent here. Returning null keeps
+// the panel on the ambient stream.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -114,7 +112,6 @@ afterEach(() => {
 const HOST_ID = "host-local";
 const HOST_NAME = "Local Host";
 const RELEASED_FLOOR_METHODS = ["host.status"] as const;
-/** The maintenance family a handshake serves on a host with working RPCs. */
 const HOST_MAINTENANCE_METHODS = [
   "host.update.check",
   "host.update.install",
@@ -501,12 +498,8 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("a bridge-route Restart confirm SURVIVES the scope turning unusable and still dispatches the respawn - the recovery this machine needs most while its host is unreachable", async () => {
-    // `host-overview-panel.tsx`: `if (!usable && restartConfirm ===
-    // "cooperative") closeRestartConfirm()`. The cooperative confirm closes
-    // under `!usable` (lifecycle-gate (c3)) because its dispatch needs the
-    // scope's client; this confirm was ARMED for the bridge respawn at open,
-    // which needs none. Falsification: close on `!usable` regardless of the
-    // armed route and the dialog below is gone before it can be answered.
+    // Restart binds its route at open. Only cooperative restart needs
+    // the scope's client. The bridge can still respawn an unreachable host.
     let releaseRestart: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {
       releaseRestart = resolve;
@@ -537,7 +530,6 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
     rerender();
     expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
 
-    // Answered, it dispatches the respawn over the bridge, never the client.
     fireEvent.click(screen.getByTestId("confirm-action"));
     await waitFor(() => {
       expect(management.restartHostIfIdle).toHaveBeenCalledWith({
@@ -610,15 +602,9 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("a cooperative confirm CLOSES when the handshake re-routes Restart to the bridge under it, and the re-opened confirm dispatches over the bridge", async () => {
-    // The route is armed at OPEN, so a confirm armed for the cooperative leg
-    // must not stay answerable once the page routes Restart to the bridge -
-    // it would send the refused `host.restart`. The reachable window in
-    // production is the handshake's tri-state `null` (Restart live, route
-    // cooperative) landing `false` under the open dialog; this pin drives the
-    // same rule from `true` to `false`, which is the transition the registry
-    // lets a test express. Falsification: drop the `restartConfirm ===
-    // "cooperative" && restartViaForceFallback` close in the panel and the
-    // first `waitFor` below goes red with the dialog still on screen.
+    // Close a cooperative confirmation if the handshake withdraws restart
+    // or it could dispatch the refused method. Production can transition
+    // from unknown to false. The test registry models true to false.
     const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: ["host.restart"],
@@ -643,7 +629,6 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
     expect(fixture.restartCalls()).toBe(0);
     expect(management.restartHostIfIdle).not.toHaveBeenCalled();
 
-    // Re-opened, the confirm is armed for the bridge and dispatches there.
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-restart"));
     fireEvent.click(await screen.findByTestId("confirm-action"));
@@ -706,10 +691,8 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("a host-restart doctor fix on a capability-false local host opens the page confirm, then dispatches on confirm", async () => {
-    // Discriminator: the defect was a one-click `forceRestart.mutate()` from
-    // the Doctor sheet — skipping the same RestartHostConfirmDialog the
-    // header uses. Click must open the dialog; confirm then fires the
-    // page's forceRestart once. `onLocalFix` would land on `hostRunDoctor`.
+    // Use the header's Restart confirmation. onLocalFix would dispatch
+    // hostRunDoctor instead of the page's restart.
     const { management, fixture, queryClient } = mountBridgeRoutesOverview({
       restartHostIfIdle: () => Promise.resolve({ kind: "restarted" as const }),
       extraHandshakeMethods: undefined,
@@ -767,10 +750,8 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("a host-restart doctor fix is disabled while a same-key hostRestart is in flight, and a click does not dispatch", async () => {
-    // Discriminator: if `DoctorFixControl` still reads `localFixPending` on
-    // the local-bridge restart route, the button stays enabled (and the
-    // click is only a silent no-op). `bridgeRestartPending` owning that
-    // route's pending state disables it.
+    // Bridge restarts track bridgeRestartPending. localFixPending alone
+    // would leave an enabled button whose click silently does nothing.
     let releaseExternal: (() => void) | null = null;
     const externalGate = new Promise<void>((resolve) => {
       releaseExternal = resolve;
@@ -1053,8 +1034,6 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("a declined doctor restart still reports Host not restarted", async () => {
-    // The split must not over-rotate: a genuine restart decline keeps the
-    // restart wording, it does not become "Restart host didn't run".
     const { management, fixture } = mountBridgeRoutesOverview({
       restartHostIfIdle: () =>
         Promise.resolve({
@@ -1227,10 +1206,7 @@ describe("<HostSettingsPanel /> local bridge routes", () => {
   });
 
   it("an HOST_NOT_INSTALLED fix is disabled while a same-key hostRestart is in flight, and a click does not dispatch", async () => {
-    // Discriminator: only the restart pair was gated. Widening to EVERY
-    // bridge-routed repair disables Install host while the page's lifecycle
-    // gate is armed. Red against 8816fab7^ if DoctorFixControl still uses
-    // isBridgeRestart.
+    // Installation shares the lifecycle gate with bridge restarts.
     let releaseExternal: (() => void) | null = null;
     const externalGate = new Promise<void>((resolve) => {
       releaseExternal = resolve;

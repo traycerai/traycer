@@ -5,27 +5,10 @@ import {
 } from "@/lib/host/fleet-update/fleet-read-gate";
 import { FLEET_MAX_CONCURRENT_READS } from "@/lib/host/fleet-update/fleet-poll-policy";
 
-// The global semaphore bounding concurrent remote reads across the
-// whole fleet, and the hand-off release the module's own comment calls out as
-// load-bearing.
-//
-// WHY THIS SUITE COUNTS CONCURRENCY ITSELF RATHER THAN SAMPLING
-// `fleetReadSlotsInUseForTest()`: that export reads the exact counter (`inUse`)
-// the barging defect corrupts. Walk the broken version's timeline through —
-// four tasks running, a fifth (E) queued; task A finishes and its release does
-// `inUse` 4→3, shifts E, resolves E (E's continuation queues as a microtask);
-// a SIXTH task (G) now calls `acquireSlot()`, sees `inUse` 3 < 4, takes the
-// fast path, and resolves immediately, incrementing `inUse` to 4. E then runs,
-// then G runs — FIVE tasks in flight while `inUse` reads 4. An instrument
-// downstream of the defect (`fleetReadSlotsInUseForTest()`) reports the gate
-// as respected at the exact moment it is breached. Only an INDEPENDENT counter
-// — one this module's internals cannot touch — can see the fifth task.
-//
-// It also follows that the naive release is invisible to any assertion built
-// from ORDER alone: E's resolve is still called strictly before G's, in both
-// the correct and the broken version, so "the early waiter runs before the
-// late arrival" never distinguishes them. That is why the second describe
-// block below states plainly what it does and does not cover.
+// Count task entries independently. If release decrements the gate counter
+// before handing off, a late arrival can take the queued waiter's slot before
+// the waiter resumes. Both can run while the counter still reports the cap.
+// FIFO order alone cannot detect that overlap.
 
 function deferred<T>(): {
   readonly promise: Promise<T>;
@@ -149,12 +132,7 @@ describe("runWithFleetReadSlot — global concurrency cap", () => {
 
 describe("runWithFleetReadSlot — hand-off order (regression guard, not a barging proof)", () => {
   it("a waiter queued BEFORE a late arrival runs first when a slot frees", async () => {
-    // NOTE: this pins release ORDER, and order alone cannot distinguish the
-    // correct hand-off from the broken decrement-then-shift version — in both,
-    // the early waiter's `resolve()` is called strictly before the late
-    // arrival's. See the module-level comment above for why the concurrency
-    // suite, not this one, is where the barging class is actually caught.
-    // Kept as a cheap regression guard on the simpler, always-true property.
+    // This checks order. The independent counts above check capacity.
     const holders = Array.from({ length: FLEET_MAX_CONCURRENT_READS }, () =>
       deferred<void>(),
     );

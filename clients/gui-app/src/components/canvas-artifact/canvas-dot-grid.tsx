@@ -8,11 +8,9 @@ const DOT_GAP = 20;
 const DOT_SIZE = 1;
 
 /**
- * The dots behind the canvas, placed as React Flow's dot background places
- * them. The box always fills the stage and only its pattern moves, to the
- * viewport the reader sees, so the dots spread out and close up on every
- * frame of a zoom gesture. Stretching the box with the boards instead would
- * leave the stage bare around it on a zoom-out.
+ * Move and scale only the pattern with the visible viewport on every frame.
+ * Scaling the stage-sized box with the boards would leave bare edges on
+ * zoom-out.
  */
 export function CanvasDotGrid({
   seen,

@@ -153,10 +153,8 @@ async function electronBinary(): Promise<ElectronBinary> {
     throw new Error("electron-binary.cjs does not export its three helpers");
   }
   return withPrepareLock(() => {
-    // Inside the lock: resolving `electron` is what downloads a missing
-    // binary. Two workers doing that at once on a fresh runner left one
-    // launching a half-written binary ("Electron exited before it was
-    // ready"); here the second finds it complete.
+    // Resolving Electron can download a missing binary. Hold the lock so
+    // another worker cannot launch a partially written copy.
     const defaultBinary: unknown = requireFromDesktop("electron");
     if (typeof defaultBinary !== "string") {
       throw new Error(

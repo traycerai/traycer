@@ -186,8 +186,6 @@ describe("doorReason", () => {
   });
 });
 
-// The session OPEN shape `client-identity.test.ts` already parses.
-// `mux-payloads.test.ts` has no OPEN fixture, and that one is not exported.
 const sessionOpenBase = {
   muxVersion: 1,
   bearer: "b",

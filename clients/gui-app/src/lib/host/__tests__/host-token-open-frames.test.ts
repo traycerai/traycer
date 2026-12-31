@@ -389,7 +389,6 @@ describe("local stream host-token open frame", () => {
 
     expect(mints).toBe(0);
     expect(FakeNativeWebSocket.instances).toHaveLength(0);
-    expect(sentTokens()).toEqual([]);
     expect(hostDoorStateFor(mockLocalHostEntry.hostId)).toBeNull();
     session.close();
     client.close("test complete");

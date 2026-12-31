@@ -54,18 +54,8 @@
  * clone/transfer, the host handlers, the core's gate and its idempotence cache)
  * and NOT the seam itself.
  *
- * The seam has its own owner, and the same ablation was run against it: a
- * doubled `hot-doc` settle turns **`accounting-seam.test.ts`'s "routes each of
- * the six reporting members to its own book call"** RED (8 recorded book calls
- * against the expected 7). So the double-count property IS pinned — at the layer
- * that owns it, which is where it belongs. Making it observable from here would
- * mean building Arm A on a directly-constructed
- * `createProcessBackedAccountingPort` rather than on the harness, forking
- * `open-store-for-test.ts` against its own "one helper, not a pattern to copy"
- * rule to re-pin a property that is already pinned.
- *
- * Recorded rather than left implicit, so nobody writes either ablation a second
- * time to rediscover this.
+ * `accounting-seam.test.ts` checks each reporting member’s book calls directly.
+ * A duplicate `hot-doc` settle adds an unexpected eighth call.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -190,11 +180,7 @@ function createLaneRig(epicId: string): LaneRig {
         throw new Error("no body lane was opened - subscribe before seeding");
       }
       const donor = new Y.Doc();
-      // Pinned for the reason `runScript`'s `edited` is - see the comment
-      // there. The two are the COMPLETE set of docs in this file whose bytes
-      // reach the books, and a pin on one of them is worth nothing: the first
-      // fix pinned only `edited` and the suite still failed one run in three,
-      // one byte apart, on this doc's id instead.
+      // Pin both donor and edited ids for stable byte totals. See `runScript`.
       donor.clientID = 2;
       donor
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
@@ -409,10 +395,7 @@ async function runScript(rig: LaneRig, calls: ArmCalls): Promise<ArmRun> {
   // tidiness. A `Y.Doc` mints a RANDOM `clientID`, every struct the edit below
   // creates is tagged with it, and its varint encoding is one to five bytes -
   // so two arms running the identical script encode updates of DIFFERENT
-  // lengths, and the byte totals differ by the clientID delta. The first run of
-  // this pin failed exactly that way (68 vs 71 provisional bytes) and the
-  // difference was the random id, not the bridge. Left unpinned the pin would
-  // be a coin flip that occasionally accuses the seam.
+  // lengths, and the byte totals differ by the clientID delta.
   edited.clientID = 1;
   Y.applyUpdate(edited, grantedUpdate);
   edited.transact(() => {
@@ -503,10 +486,9 @@ describe("owed #4 - the body lifetime charges identically on both arms", () => {
     ]);
     // The comparison above is vacuous if the script charged nothing anywhere,
     // so the run has to be shown to have MOVED the books at all.
-    // By LABEL, not by index. `checkpoints[3]` is typed non-optional here, so
-    // its `undefined` guard is dead code the linter rejects - and an index
-    // would silently name a different point the moment a checkpoint is added
-    // ahead of it, which is the failure the guard was reaching for anyway.
+    // Labels stay stable when earlier checkpoints are inserted. Indexed
+    // access is typed as non-optional, so the linter rejects an undefined
+    // check on it.
     const materialized = armA.checkpoints.find(
       (point) => point.label === "materialized",
     );

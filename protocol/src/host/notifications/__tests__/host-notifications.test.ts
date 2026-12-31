@@ -1322,10 +1322,9 @@ describe("host.notifications registry membership", () => {
 });
 
 /**
- * Ticket 11 (cross-host browser): the parked-session kind is carried only by
- * the newest version of each surface. A released peer must never be handed a
- * row its closed entry union cannot represent - the failure mode there is a
- * 500 or a reconnect loop, not a missing row.
+ * The parked-session kind starts at list 2.2, feed 1.2 and cloud feed 1.1.
+ * Sending it to older peers can cause a 500 or a reconnect loop because
+ * their closed entry unions cannot represent it.
  */
 describe("browser.human.needed stays off every released contract", () => {
   const PARKED_ENTRY = {
@@ -1415,7 +1414,6 @@ describe("browser.human.needed stays off every released contract", () => {
         major: 1,
         minor: 2,
       },
-      // The cloud feed's `@1.1` has not shipped, so it grows in place.
       {
         surface: { method: "host.notifications.cloudFeed.subscribe" },
         major: 1,

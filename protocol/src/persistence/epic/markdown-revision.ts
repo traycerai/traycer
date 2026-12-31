@@ -369,15 +369,8 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
- * The envelope's canonical bytes: keys sorted at every depth, no whitespace,
- * UTF-8. The same envelope always encodes to the same bytes, which is what
- * makes its sha256 a stable revision id.
- *
- * Refuses an envelope the schema would not keep whole. The document schema
- * strips keys it does not know (an unknown node or mark field, an own
- * `__proto__` in attrs), so encoding the parse would hash a value other than
- * the caller's, and encoding the argument would store bytes a reader parses
- * to less. Either way the id would not name the envelope that was written.
+ * Buffer canonical UTF-8 bytes using the same sorting and field-preservation
+ * rules as {@link writeMarkdownRevision}. Reject lossy schema parses.
  */
 export function encodeMarkdownRevision(
   envelope: MarkdownRevisionEnvelope,

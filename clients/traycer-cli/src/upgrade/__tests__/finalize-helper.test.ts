@@ -18,24 +18,8 @@ import {
   windowsReceiptTestPowerShell,
 } from "../../__tests__/support/windows-recovery-receipt";
 
-// Coverage for the detached pending-CLI-upgrade finalize helper:
-//
-//  - scheduleFinalizationHelper writes a platform-appropriate script,
-//    launches it (Windows: an awaited, non-detached launcher), waits for
-//    the script's first line to write its armed sentinel, and returns a
-//    structured result that is `armed` only once that file exists.
-//  - The rendered script body contains the parent pid + live/staged
-//    binary paths and, once the parent exits, hands off to the staged
-//    binary's own hidden `cli finalize-upgrade` command (tested
-//    separately in commands/__tests__/cli-finalize-upgrade*.test.ts) -
-//    we don't actually execute the rendered script here, but the
-//    contract is asserted on the rendered body.
-//  - reconcilePostFinalizeMarker folds a "swapped" marker into the
-//    CLI install manifest (clears pendingUpgrade, promotes version),
-//    leaves the manifest unchanged on "swap-failed"/"parent-still-
-//    alive", and consumes the marker either way.
-
-// `store/paths` binds its home root from `os.homedir()` at module load.
+// Inspect rendered helper scripts here. The launch suites exercise
+// platform behavior against real processes.
 // Keep the environment mutation below, but redirect `homedir()` too.
 // `tmpdir()` is redirected the same way: the helper's script, sentinel and
 // abandoned files land under it.
@@ -300,8 +284,7 @@ describe("scheduleFinalizationHelper", () => {
 
     // The launcher hands off via a CreateProcessW P/Invoke with
     // CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW, not Start-Process:
-    // Start-Process gave the freeze-9 job a way to silently inherit
-    // whatever job the launcher itself never explicitly broke out of.
+    // Start-Process could leave the helper in the launcher's job.
     const launcher = decodeLauncher(spawnCall?.args ?? []);
     expect(launcher).not.toContain("Start-Process");
     expect(launcher).toContain("CreateProcessW");
@@ -691,7 +674,7 @@ describe("scheduleFinalizationHelper", () => {
   });
 
   it("emits each native P/Invoke method via DefineMethod + a complete DllImport attribute, never DefinePInvokeMethod (W-H5)", async () => {
-    // W-H5 (conclusive): `TypeBuilder.DefinePInvokeMethod` and a
+    // `TypeBuilder.DefinePInvokeMethod` and a
     // hand-attached `DllImportAttribute` custom attribute on the SAME
     // method are two independent, overlapping descriptions of the same
     // P/Invoke - `DefinePInvokeMethod` already implies its own interop
@@ -1167,8 +1150,7 @@ describe("scheduleFinalizationHelper", () => {
     expect(body).toContain("#!/usr/bin/env sh");
     expect(body).toContain("4242");
     expect(body).toContain("/usr/local/share/traycer/cli/traycer");
-    // Binary swap + service start hand off to the staged binary's own
-    // hidden `cli finalize-upgrade` command, same as the Windows script.
+    // The staged binary owns the swap and service start.
     expect(body).toContain('"$STAGED" cli finalize-upgrade');
     expect(body).not.toContain('mv -f "$STAGED" "$LIVE"');
     expect(body).not.toContain("launchctl");

@@ -338,9 +338,9 @@ describe("NewBotWindow: choosing a task", () => {
       name: "Repeated task",
     });
     expect(duplicateButtons).toHaveLength(2);
-    expect(within(duplicateButtons[0]).getByText("2h")).toBeTruthy();
-    expect(within(duplicateButtons[1]).getByText("3d")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
+    within(duplicateButtons[0]).getByText("2h");
+    within(duplicateButtons[1]).getByText("3d");
+    screen.getByRole("button", { name: "New task" });
 
     await userEvent.click(duplicateButtons[1]);
 
@@ -359,12 +359,8 @@ describe("NewBotWindow: choosing a task", () => {
     mount("Look into it");
 
     expect(screen.getByRole("dialog", { name: "New bot: choose a task" }));
-    expect(
-      screen.getByRole("button", { name: "Ship the release" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Fix the nightly run" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "Ship the release" });
+    screen.getByRole("button", { name: "Fix the nightly run" });
     for (const hidden of ["No role", "A phase"])
       expect(screen.queryByRole("button", { name: hidden })).toBeNull();
     expect(lastSearch().environmentIds).toEqual([ENVIRONMENT_ID]);
@@ -429,7 +425,7 @@ describe("NewBotWindow: a page with few editable tasks", () => {
     });
 
     expect(fakes.world.fetchNextPage).toHaveBeenCalledOnce();
-    expect(screen.getByText("Couldn't load tasks.")).toBeTruthy();
+    screen.getByText("Couldn't load tasks.");
   });
 });
 
@@ -492,7 +488,7 @@ describe("NewBotWindow: what the list says", () => {
     mount("Look into it");
 
     expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
-    expect(screen.getByText("No matching tasks")).toBeTruthy();
+    screen.getByText("No matching tasks");
   });
 
   it("lists New task as the last row", () => {
@@ -667,7 +663,7 @@ describe("NewBotWindow: the message step", () => {
     ).toBe("ship");
     await chooseTask("Ship the release");
     expect(firstMessage().value).toBe("Look into it today");
-    expect(screen.getByRole("button", { name: /^Full access/u })).toBeTruthy();
+    screen.getByRole("button", { name: /^Full access/u });
   });
 
   it("starts from the person's default permission", async () => {
@@ -931,9 +927,7 @@ describe("NewBotWindow: sending into a task", () => {
     expect(sendButton().hasAttribute("disabled")).toBe(true);
 
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(
-      screen.getByRole("searchbox", { name: "Search tasks" }),
-    ).toBeTruthy();
+    screen.getByRole("searchbox", { name: "Search tasks" });
     settle(() => {
       fakes.world.status = "ready";
     });
@@ -947,7 +941,7 @@ describe("NewBotWindow: sending into a task", () => {
     await chooseTask("Ship the release");
     expect(firstMessage().value).toBe("Look into it today");
     expect(firstMessage().readOnly).toBe(false);
-    expect(screen.getByRole("button", { name: /^Full access/u })).toBeTruthy();
+    screen.getByRole("button", { name: /^Full access/u });
     expect(sendButton().hasAttribute("disabled")).toBe(false);
 
     await userEvent.click(sendButton());
@@ -964,9 +958,7 @@ describe("NewBotWindow: sending into a new task", () => {
     givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
     const { onClose } = mount("Look into it");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
-    expect(
-      within(screen.getByRole("dialog")).getByText("New task"),
-    ).toBeTruthy();
+    within(screen.getByRole("dialog")).getByText("New task");
 
     await userEvent.click(sendButton());
 

@@ -137,10 +137,8 @@ export async function preserveLegacyProviders(
       try {
         entries = await readdir(source, { withFileTypes: true });
       } catch (cause) {
-        // Any other failure (EACCES, transient I/O) means packs that DO
-        // exist were never enumerated and will die with the old install
-        // when `invalidateAsideDir` runs - name the source and cause; the
-        // per-pack warn below cannot, because no pack was ever seen.
+        // Log the source and cause here because enumeration failed before we
+        // could warn about individual packs. Invalidation may discard them.
         if (!isExpectedAbsence(cause)) {
           logger.warn(
             "Host install carryover could not enumerate a provider source",
@@ -181,12 +179,6 @@ export async function preserveLegacyProviders(
           await rename(join(source, entry.name), join(dest, entry.name));
           moved += 1;
         } catch (cause) {
-          // The nested pack catch is intentionally best-effort for a locked
-          // or malformed provider directory, but it must not turn a failed
-          // contender verification into a warning. In particular, the
-          // second verification sits directly before `rename`; swallowing it
-          // would let this composite continue to later canonical mutations
-          // after authority was lost.
           if (authorityFailed) throw cause;
           skipped += 1;
           // Name the pack and the cause: until its registry download lands,
@@ -208,11 +200,7 @@ export async function preserveLegacyProviders(
       });
     }
   } catch (cause) {
-    // A verifier failure is not a best-effort carryover failure. In
-    // particular, it may occur after the canonical install swap; continuing
-    // would let stale work populate executable provider bytes in that tree.
-    // The verifier is deliberately invoked only outside the I/O catches, so
-    // any error reaching here from it must escape to the admitted caller.
+    // After a swap, stale work must never populate the new executable tree.
     if (authorityFailed) throw cause;
     logger.warn("Host install carryover failed; continuing", {
       oldInstallDir,

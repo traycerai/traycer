@@ -1,9 +1,4 @@
-/**
- * Schema + factory for `blank` tiles (the "New tab" opener placeholder). A
- * blank tile carries only the common ref fields; its body renders the inline
- * opener. `makeBlankTileRef` mints fresh ids; `parse` rehydrates a persisted
- * blank as a blank (fresh content id, preserved instanceId when present).
- */
+// Preserve usable content and instance ids on load. Mint missing ids.
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -15,9 +10,8 @@ import { readTileInstanceId } from "./instance-id";
 export const BLANK_TILE_NAME = "New tab";
 
 /**
- * Build a fresh blank tile ref. `hostId` is a placeholder - the inline opener
- * binds the real default host when content is created; the blank body never
- * reads a per-tab host.
+ * The blank tile carries a placeholder host. The opener resolves the host
+ * for the content being opened.
  */
 export function makeBlankTileRef(): BlankTileRef {
   return {

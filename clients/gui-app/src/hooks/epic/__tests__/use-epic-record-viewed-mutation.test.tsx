@@ -13,17 +13,15 @@ import {
 
 interface TestState {
   activeHostId: string | null;
-  userId: string | null;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
   activeHostId: "host-1",
-  userId: "user-1",
 }));
 
 const mockClient = {
   getActiveHostId: () => testState.activeHostId,
-  getRequestContextUserId: () => testState.userId,
+  getRequestContextUserId: () => "user-1",
 };
 
 // `useHostBinding` is mocked alongside `useHostClient` because the hook now
@@ -89,7 +87,6 @@ describe("useEpicRecordViewed", () => {
   beforeEach(() => {
     capturedOptions = {};
     testState.activeHostId = "host-1";
-    testState.userId = "user-1";
     useCloudEpicTasksPagesStore.setState({
       pagesByIdentity: {},
       generationByIdentity: {},

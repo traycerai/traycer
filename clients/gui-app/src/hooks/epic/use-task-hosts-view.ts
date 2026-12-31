@@ -9,7 +9,6 @@ import { SharedTaskHostsContext } from "@/hooks/epic/task-shared-reads-context";
 import { useTaskHosts } from "@/hooks/epic/use-task-hosts-query";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
-/** What the task's hosts read as: nothing, a retryable failure, or the hosts. */
 export type TaskHostsView =
   | { readonly kind: "none"; readonly resolved?: true; readonly pending?: true }
   | { readonly kind: "error"; readonly retry: () => void }

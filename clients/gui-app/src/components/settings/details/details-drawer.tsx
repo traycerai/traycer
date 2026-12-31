@@ -20,12 +20,10 @@ import type {
 } from "@/lib/settings-details-entry";
 import { HOST_DESTROYED_OUTCOME } from "@/lib/settings-details-entry";
 
-/** The parts of a line the app knows, joined; a missing one is left out. */
 function knownParts(parts: readonly (string | null)[]): string {
   return parts.filter((part): part is string => part !== null).join(" · ");
 }
 
-/** A Retry on a page's item, and how its last attempt went. */
 export interface DetailsItemRetry {
   readonly onRetry: (subject: DetailsSubject) => void;
   readonly pending: boolean;
@@ -148,7 +146,6 @@ function destroyedHostLine(entry: DetailsHistoryEntry): string | null {
   return `${entry.actor.label} was destroyed, so its copy is gone.`;
 }
 
-/** The event and its outcome, or the event alone when it has no outcome to add. */
 function operationLine(entry: DetailsHistoryEntry): string {
   return entry.outcome === ""
     ? entry.operation
@@ -203,7 +200,6 @@ function History(props: {
   );
 }
 
-/** A tab the drawer can open on. */
 export type DetailsTab = "status" | "export";
 
 /** A single drawer for every provider. Opening it starts no host lifecycle. */
@@ -228,7 +224,6 @@ export function DetailsDrawer(props: {
    * alone.
    */
   readonly controls: ReactNode;
-  /** The tab the drawer opens on: Status, or Export diagnostics. */
   readonly initialTab: DetailsTab;
 }): ReactNode {
   const entry = props.entry;

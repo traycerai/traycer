@@ -149,7 +149,6 @@ function shareAppearance(
   return kind === "html" && phone ? "icon" : "text";
 }
 
-/** What draws each kind on a task read through the index lane. */
 const INDEXED_TILES = {
   file: IndexedFileTile,
   html: IndexedHtmlTile,
@@ -172,7 +171,6 @@ function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
   );
 }
 
-/** Whether this app draws canvases, and whether only to view them. */
 function useCanvasPlatform(): {
   readonly draws: boolean;
   readonly viewOnly: boolean;
@@ -348,7 +346,6 @@ function useHtmlFrameSource(source: ArtifactSource): ArtifactSource {
   );
 }
 
-/** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;

@@ -73,10 +73,6 @@ export interface A2aReviewSessionEntry {
   readonly mark: A2aReviewRowMark | null;
 }
 
-const UNSETTLED: ReadonlySet<A2aReviewDecideResult["outcome"]> = new Set([
-  "retry",
-]);
-
 /** Outcomes that are a decision: every settled one but a message already gone. */
 const DECIDED: ReadonlySet<A2aReviewDecideResult["outcome"]> = new Set([
   "approved",
@@ -111,7 +107,7 @@ export function recordA2aReviewRun(
       reviewId: result.reviewId,
       review: rowsById.get(result.reviewId),
       outcome: describeA2aReviewDecideResult(result),
-      settled: !UNSETTLED.has(result.outcome),
+      settled: result.outcome !== "retry",
       decided: DECIDED.has(result.outcome),
       mark: null,
     })),
@@ -186,7 +182,7 @@ export function a2aReviewRunReceipt(
   ).length;
   const waiting = [
     [
-      run.results.filter((result) => UNSETTLED.has(result.outcome)).length,
+      run.results.filter((result) => result.outcome === "retry").length,
       "still pending",
     ],
     [run.unconfirmed.length, "not confirmed"],
@@ -253,8 +249,6 @@ export function settleA2aReviewDrafts(
         : !draftKeyIds(key).some((id) => settledIds.has(id)),
     ),
   );
-  // A target left to decide keeps the comment only when it has none of its
-  // own: a draft written for it is never overwritten.
   if (
     carryKey !== null &&
     !sameTarget &&
@@ -280,9 +274,7 @@ export function a2aReviewSelectionHint(
   return unchecked > 0 ? `${lead} ${unchecked} couldn't be screened.` : lead;
 }
 
-/** Lines a screening note shows before "Show more". */
 const NOTE_LINES = 3;
-/** Characters a screening note shows before "Show more". */
 const NOTE_CHARACTERS = 240;
 
 /**

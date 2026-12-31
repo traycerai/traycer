@@ -132,14 +132,9 @@ export function toastOwnerSandboxAsleep(): void {
 /**
  * Whether this failure proves the request never reached the host.
  *
- * A transport failure with no `fatalDetails` that {@link mayHaveReachedHost}
- * answers false for never left the app - the session was not ready or was
- * closed, the host was detached from the relay, the dial failed - which is the
- * guarantee that makes "nothing on it was changed" true. It says nothing about
- * WHY the host could not be reached (it may be off, or this machine's network
- * or the relay may be what is down), so the notice names only the symptom. A
- * failure carrying `fatalDetails` is a verdict or the host's own attestation
- * that it WAS reached, and an abort is the caller's own cancellation.
+ * Only promise no changes for a proven non-dispatch. The cause may be
+ * the network, relay or host. Exclude caller aborts and errors with
+ * `fatalDetails`, which can also describe local refusals.
  */
 export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
   return (
@@ -155,13 +150,9 @@ export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
  * (archive or delete an agent, delete a Task): when the request never reached
  * that host, say so and say nothing on it changed.
  *
- * A write whose outcome is unknown - its answer was lost, or it was aborted
- * after it was sent - says so under its own id (row 3 of the spec in
- * traycerai/traycer#2546). The ordinary toast says nothing for an abort, which
- * is right only when the request never left.
- *
- * Every other failure keeps the ordinary toast. This changes the wording only;
- * where the write is sent is unchanged.
+ * Lost replies and post-send aborts get an unknown-outcome toast.
+ * Distinguish them from a known failure to reach the owner or a
+ * cancellation before dispatch.
  */
 export function toastFromOwnerHostWriteError(
   error: HostRpcError,
@@ -249,19 +240,12 @@ function selectedRowsOf(
 /**
  * The one notice for a batch of writes (archive or delete several agents, or
  * delete a selection of agents and artifacts), whose members raise none of
- * their own. Each row below is a row of the spec in traycerai/traycer#2546.
- *
- *  - Left out first: a write cancelled before it was sent, or one being
- *    re-authorized, says nothing and counts for nothing.
- *  - One counted write reads like the single write it is; if its outcome is
- *    unknown (a lost answer, a keyed retry failure, or an abort after its
- *    send), it says its answer never came back.
- *  - A write that may have applied makes the result unknown: the notice says
- *    so, always, followed by the advice of any refusals.
- *  - "Nothing on it was changed" holds only for a batch of agents in which
- *    every write never reached its host.
- *  - Otherwise the counts of selected rows, followed by every distinct piece
- *    of refusal advice (`toastFromHostRefusalsInBatch`).
+ * their own. Exclude pre-send cancellations and reauthorization. Report a
+ * single counted write individually. Flag ambiguous outcomes (lost reply,
+ * keyed retry failure or post-send abort) even alongside refusal advice.
+ * For multiple writes, reserve the no-change notice for agent batches
+ * where no write reached its host. Otherwise count selected rows and
+ * include distinct advice.
  */
 export function toastFromOwnerHostBatchWriteFailures(
   outcomes: readonly OwnerHostBatchWriteOutcome[],

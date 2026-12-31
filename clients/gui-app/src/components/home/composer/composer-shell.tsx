@@ -74,8 +74,7 @@ export function ComposerDropOverlay({
 /**
  * Upward travel that opens the sheet on release. Long enough that a scroll
  * of the chat which starts on the card's top edge, or a thumb settling onto
- * it, does not open the sheet; that was how an empty composer kept opening
- * by accident.
+ * it, does not open the sheet.
  */
 const OPEN_PULL_PX = 48;
 /** Downward travel that closes the sheet on release. */
@@ -744,7 +743,7 @@ function composerShellClassName(
     !expanded && topJoin === "tab" && "rounded-se-none",
     focusRow && "flex items-center",
     // The sheet fills the SURFACE the card sits on, by taking the box of the
-    // slot above (`useComposerSheetPin`). The slot is `fixed`, so it does not
+    // slot (`useComposerSheetPin`). The backdrop is `fixed`, so it does not
     // depend on the positioned wrappers between it and that surface, and both
     // surfaces that mount it are layout roots - the canvas tile host transforms
     // its tile, the landing surface is `contain-layout` - so "fixed" resolves

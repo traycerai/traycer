@@ -596,9 +596,7 @@ export function useFilesOpenerItems(
   );
   return useMemo<ReadonlyArray<CommandItem>>(() => {
     if (ctx.activeEpicId === null) return [];
-    // `Artifacts` is always offered (even for an Epic with no attached
-    // code workspace); the old single-workspace shortcut is gone because it
-    // would hide this source.
+    // Offer Artifacts even when the task has no attached code workspace.
     return [
       openerSubpageLeaf({
         id: filesArtifactsResultSubpageId(),

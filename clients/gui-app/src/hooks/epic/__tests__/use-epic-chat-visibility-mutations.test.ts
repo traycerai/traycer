@@ -295,9 +295,7 @@ describe("useEpicSetCloudChatVisibility", () => {
 
   it("refuses to dispatch once the session holds no cloud verdict, without taking the in-flight gate", () => {
     // The sidebar row menu can be open when a demotion lands; the cached
-    // cloud-chat rows survive it, so the control still exists. RED before
-    // the fix: `onMutate` only checked the in-flight gate, and the write went
-    // out on the retained local-host context.
+    // cloud-chat rows survive it, so the control still exists.
     useAuthStore.setState({ status: "unverified" });
     renderHook(() => useEpicSetCloudChatVisibility(), {
       wrapper: makeWrapperWithClient().wrapper,

@@ -13,21 +13,11 @@ import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anch
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 /**
- * The reveal watcher, tested for the two things that actually broke it.
- *
- * 1. Finding the element ends the REQUEST but must not end the MARK. Those two
- *    lifetimes originally shared one effect, and since clearing the request
- *    mutates a value that effect depends on, React tore the effect down the
- *    instant it succeeded — and the teardown stripped the attribute it had
- *    just set. The row scrolled into view and simply never lit up.
- *
- * 2. Scrolling must move ONLY the pane the row lives in. `scrollIntoView`
- *    moves every scrollable ancestor, and in the modal that dragged the whole
- *    dialog — header, rail and all — up along with the panel.
- *
- * So the assertions below are about STATE AFTER SETTLING and about WHICH
- * element moved — not about whether some call happened. A test that only
- * asserted a scroll method was invoked would have passed against both bugs.
+ * Check after effects settle. Clearing the request must leave the row
+ * highlighted, and scrolling must move only its pane. scrollIntoView
+ * can move the whole dialog along with the panel.
+ * If the mark shares the request effect, clearing the request can run
+ * cleanup immediately and strip the new mark.
  *
  * jsdom does no layout, so it has no `checkVisibility` and every
  * `offsetParent` is null. The suite installs a `checkVisibility` that answers

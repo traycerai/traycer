@@ -1,12 +1,5 @@
-/**
- * The peer-task stand-in node: drawn on the canvas for a cross-task message's
- * foreign endpoint (see `commGraphPeerTaskStubs`), and its own rendering as a
- * `CommGraphAgentNodeView` variant.
- *
- * Split from `comm-graph-viewport.test.tsx` because the node-level cases need
- * a different mock set (`@tanstack/react-router`, `@/lib/epic-selectors`,
- * `@/lib/tab-navigation`) than the canvas-level ones need.
- */
+// Peer-task tests use different selector mocks from the canvas tests
+// and also need router and tab navigation mocks.
 const reactFlowMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
 const registerFindAdapterMock = vi.hoisted(() =>
   vi.fn<(adapter: TileFindAdapter) => void>(),

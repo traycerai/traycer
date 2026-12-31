@@ -16,19 +16,9 @@ import { isTailHydrated } from "@/stores/chats/transcript-window";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 /**
- * `lastFailedAttempt` pins - the biggest gap: nothing in the
- * store test directory asserted this DTO exists at all.
- *
- * Its own file, matching `chat-session-store-last-fallback-outcome.test.ts`'s
- * reasoning rather than extending `chat-session-store-pending-fallback.test.ts`:
- * that file's `emitLegacySnapshot`/`emitTurnState`/`deferredWindowedSnapshot`
- * helpers do not thread this field, and widening them would cost every
- * existing call site a required argument it does not exercise.
- *
- * `undefined` here is a VALUE (the attempt was consumed / superseded /
- * turn ended cleanly), never an omission - the same rule D215 pins for
- * `lastFallbackOutcome`. A `??` on any of the three write sites below would
- * make a failed turn's retry/switch/wait affordances immortal.
+ * `lastFailedAttempt` treats `undefined` as a clear across legacy snapshots,
+ * `turnStateChanged`, and deferred windowed-snapshot aux folds; a `??`
+ * fallback on any of those writes would keep stale retry affordances alive.
  */
 
 const EPIC_ID = "epic-attempt";
@@ -279,11 +269,8 @@ function deferredWindowedSnapshot(
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
-      // Unhydrated tail (same construction as the D215 file's) - every case
-      // below drives the DEFERRAL branch, not the ordinary fold. `rowCount: 2`
-      // with `fromOrdinal: 0` below leaves ordinal 1 uncovered, so a partial
-      // range genuinely stays partial rather than accidentally completing the
-      // tail (the trap `last-fallback-outcome`'s re-entry test hit).
+      // The empty tail starts at ordinal 2, leaving the last row (1)
+      // uncovered until completeTail supplies both rows.
       transcriptEpoch: 4,
       rowCount: 2,
       indexRevision: null,
@@ -325,10 +312,6 @@ describe("chat-session-store lastFailedAttempt F14", () => {
       expect(harness.handle.store.getState().lastFailedAttempt).toBe(ATTEMPT_A);
 
       emitLegacySnapshot(callbacks, undefined);
-      // Falsification: add "?? current.lastFailedAttempt" to the
-      // applyAuthoritativeSnapshot write and THIS assertion must go red -
-      // `undefined` here means the turn ended without leaving a failed
-      // attempt behind, not "the host said nothing this frame".
       expect(harness.handle.store.getState().lastFailedAttempt).toBeUndefined();
     } finally {
       harness.handle.dispose();
@@ -344,8 +327,6 @@ describe("chat-session-store lastFailedAttempt F14", () => {
       expect(harness.handle.store.getState().lastFailedAttempt).toBe(ATTEMPT_A);
 
       emitTurnState(callbacks, undefined);
-      // Falsification: add "?? state.lastFailedAttempt" to the
-      // turnStateChanged write and THIS assertion must go red.
       expect(harness.handle.store.getState().lastFailedAttempt).toBeUndefined();
     } finally {
       harness.handle.dispose();
@@ -365,18 +346,12 @@ describe("chat-session-store lastFailedAttempt F14", () => {
         isTailHydrated(harness.handle.store.getState().transcriptWindow),
       ).toBe(false);
 
-      // A turnStateChanged supersedes it to undefined WHILE the snapshot is
-      // still held - the turn ended cleanly (retried and succeeded) before
-      // the tail arrived.
       emitTurnState(callbacks, undefined);
       expect(harness.handle.store.getState().lastFailedAttempt).toBeUndefined();
 
       completeTail(harness);
 
-      // Falsification: in `advanceDeferredSnapshotAux`'s turnStateChanged
-      // caller, drop the `lastFailedAttempt: frame.lastFailedAttempt` line -
-      // the held aux keeps carrying ATTEMPT_A and THIS assertion goes red
-      // once the fold runs and re-seats from the (unsuperseded) aux.
+      // The fold must use the updated value so the old attempt stays cleared.
       expect(harness.handle.store.getState().lastFailedAttempt).toBeUndefined();
     } finally {
       harness.handle.dispose();
@@ -384,25 +359,14 @@ describe("chat-session-store lastFailedAttempt F14", () => {
   });
 
   it("keeps a NEW attempt on the same-turn retry, distinct from the one it superseded", () => {
-    // Companion to the clear-on-supersession case above: the held aux must
-    // carry whatever the LATEST frame says, not just "cleared or not" -
-    // ATTEMPT_B replacing ATTEMPT_A is the same code path as ATTEMPT_A being
-    // replaced by undefined, and a fix that only threads the undefined case
-    // (e.g. `lastFailedAttempt: frame.lastFailedAttempt ?? undefined` reading
-    // as correct by accident) would still fail this one.
+    // Deferred aux must adopt a newer attempt too, not only undefined.
     const harness = createWindowedHarness();
     try {
       const callbacks = harness.callbacks();
       callbacks.onWindowedSnapshot(deferredWindowedSnapshot(ATTEMPT_A));
 
-      // The same precondition the clear-on-supersession case above states, and
-      // for a sharper reason here: `emitTurnState` writes ATTEMPT_B into LIVE
-      // state, so both assertions below pass whether or not the snapshot was
-      // ever deferred. Without this line a fixture that stopped producing an
-      // unhydrated tail would leave this case green while proving nothing about
-      // the aux path it is named for - the trap
-      // `chat-session-store-last-fallback-outcome.test.ts` documents on its own
-      // deferred fixture.
+      // Guard against a non-deferred fixture: emitTurnState updates live state,
+      // so ATTEMPT_B below would pass even if the deferral branch never ran.
       expect(
         isTailHydrated(harness.handle.store.getState().transcriptWindow),
       ).toBe(false);
@@ -412,8 +376,6 @@ describe("chat-session-store lastFailedAttempt F14", () => {
 
       completeTail(harness);
 
-      // The aux fold has now run: the value that survives it is the one the
-      // LATEST frame carried, not the ATTEMPT_A the held snapshot arrived with.
       expect(harness.handle.store.getState().lastFailedAttempt).toBe(ATTEMPT_B);
     } finally {
       harness.handle.dispose();

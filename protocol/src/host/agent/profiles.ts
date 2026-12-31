@@ -91,8 +91,7 @@ export type AgentListProviderProfilesRequest = z.infer<
  * `selection.kind` (`ambient` | `profile`) is the sole ambient-vs-managed
  * discriminant - there is deliberately no separate `kind` field, so a row
  * can never claim ambient/managed identity that disagrees with its own
- * selection (the batch-1 review's "structurally correlate or remove the
- * redundant independent kind" finding).
+ * selection.
  */
 export const agentProviderProfileSummarySchema = lazySchema(() =>
   z.object({
@@ -127,11 +126,8 @@ export type AgentListProviderProfilesResponse = z.infer<
  * Frozen `agent.listProviderProfiles@1.0` response, pinned to the pre-Hermes
  * provider id set (`providerIdSchemaV40`) so an already-shipped v1.0 caller's
  * strict decode never sees a post-v4.0 provider (`hermes`, `omp`). The v2.0
- * line adds them via the live, still-growing
- * `agentListProviderProfilesResponseSchema` above, with a v2->v1 downgrade
- * bridge that fails closed (`DOWNGRADE_UNSUPPORTED`) for a post-v4.0-only
- * provider id instead of silently mis-decoding it. Do NOT widen this schema -
- * extend the latest schema and use the v2 bridge instead.
+ * bridge to v1 returns `DOWNGRADE_UNSUPPORTED` for ids outside that set.
+ * Extend only the latest schema.
  */
 export const agentListProviderProfilesResponseSchemaV1 = lazySchema(() =>
   z.object({
@@ -155,12 +151,8 @@ export const agentListProviderProfilesV10 = defineRpcContract({
  * provider id set (`providerIdSchemaV50`) so an already-shipped v2.0 caller's
  * strict decode never sees `omp`.
  *
- * This line IS released - the v1.1.8 tags (2026-07-25) shipped it. Until then
- * it pointed at the live `agentListProviderProfilesResponseSchema`, which is
- * how `omp` first tried to ride v2.0. The v3.0 line now carries the live
- * schema, with a v3->v2 downgrade bridge that fails closed
- * (`DOWNGRADE_UNSUPPORTED`) for a post-v5.0-only provider id. Do NOT widen
- * this schema - extend the latest schema and use the v3 bridge instead.
+ * Extend only the latest schema. The v3 → v2 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentListProviderProfilesResponseSchemaV2 = lazySchema(() =>
   z.object({
@@ -184,12 +176,8 @@ export const agentListProviderProfilesV20 = defineRpcContract({
  * pre-Hugging-Face provider id set (`providerIdSchemaV60`) so an
  * already-shipped v3.0 caller's strict decode never sees `huggingface`.
  *
- * This line IS released - the v1.1.9 tags (2026-07-29) shipped it. Until then
- * it pointed at the live `agentListProviderProfilesResponseSchema`, which is
- * the same defect that let `omp` first try to ride v2.0. The v4.0 line now
- * carries the live schema, with a v4->v3 downgrade bridge that fails closed
- * (`DOWNGRADE_UNSUPPORTED`) for a post-v6.0-only provider id. Do NOT widen
- * this schema - extend the latest schema and use the v4 bridge instead.
+ * Extend only the latest schema. The v4 → v3 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentListProviderProfilesResponseSchemaV3 = lazySchema(() =>
   z.object({
@@ -213,13 +201,8 @@ export const agentListProviderProfilesV30 = defineRpcContract({
  * provider id set (`providerIdSchemaV70`) so an already-shipped v4.0 caller's
  * strict decode never sees `reasonix`.
  *
- * This line IS released - the v1.2.0 tags (2026-08-24) shipped it. Until then
- * it pointed at the live `agentListProviderProfilesResponseSchema`, which is
- * the same defect that let `omp` first try to ride v2.0 and `huggingface` v3.0.
- * The v5.0 line now carries the live schema, with a v5->v4 downgrade bridge
- * that fails closed (`DOWNGRADE_UNSUPPORTED`) for a post-v7.0-only provider id.
- * Do NOT widen this schema - extend the latest schema and use the v5 bridge
- * instead.
+ * Extend only the latest schema. The v5 → v4 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentListProviderProfilesResponseSchemaV4 = lazySchema(() =>
   z.object({
@@ -242,10 +225,7 @@ export const agentListProviderProfilesV40 = defineRpcContract({
  * Frozen `agent.listProviderProfiles@5.0` response, pinned to the
  * pre-Antigravity provider id set (`providerIdSchemaV80`).
  *
- * This line IS released - `cli-v1.3.0` / `host-v1.3.0` shipped it, cut from a
- * branch that predates Antigravity. Until then it pointed at the live schema,
- * the same defect that let `omp` first try to ride v2.0, `huggingface` v3.0
- * and `reasonix` v4.0. v6.0 now carries the live schema.
+ * cli-v1.3.0 and host-v1.3.0 shipped this line before Antigravity.
  */
 export const agentListProviderProfilesResponseSchemaV5 = lazySchema(() =>
   z.object({
@@ -267,10 +247,6 @@ export const agentListProviderProfilesV50 = defineRpcContract({
 /**
  * Frozen `agent.listProviderProfiles@6.0` response, pinned to the provider id
  * set the 1.5.0 tags shipped (`providerIdSchemaV91`, through `antigravity`).
- *
- * This line IS released. Until the first provider id after 1.5.0 it pointed at
- * the live schema, the same defect the 2.0 through 5.0 freezes above each
- * record. v7.0 now carries the live schema.
  */
 export const agentListProviderProfilesResponseSchemaV6 = lazySchema(() =>
   z.object({
@@ -958,9 +934,7 @@ export type AgentGetProviderProfileRateLimitsRequest = z.infer<
 // No standalone `providerId` field: every arm of `providerRateLimitsSchema`
 // (including the `available: false` arm) already carries its own `provider`,
 // so an outer field would be a second, independently-settable source of
-// truth that could disagree with the nested one (the batch-1 review's
-// "remove or validate redundant provider identity" finding). Callers read
-// `rateLimits.provider`.
+// truth that could disagree with `rateLimits.provider`, which callers read.
 export const agentGetProviderProfileRateLimitsResponseSchema = lazySchema(() =>
   z.object({
     rateLimits: providerRateLimitsSchema,
@@ -976,11 +950,9 @@ export type AgentGetProviderProfileRateLimitsResponse = z.infer<
  * pre-Hermes `rateLimits.provider` enum (`providerRateLimitsSchemaV40`, whose
  * `available: false` arm carries `providerIdSchemaV40`) so an already-shipped
  * v1.0 caller's strict decode never sees a post-v4.0 provider (`hermes`,
- * `omp`). The v2.0 line adds them via the live, still-growing
- * `agentGetProviderProfileRateLimitsResponseSchema` above, with a v2->v1
- * downgrade bridge that fails closed (`DOWNGRADE_UNSUPPORTED`) for such a
- * rate-limit read instead of silently mis-decoding it. Do NOT widen this
- * schema - extend the latest schema and use the v2 bridge instead.
+ * `omp`).
+ * Extend only the latest schema. The v2 → v1 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentGetProviderProfileRateLimitsResponseSchemaV1 = lazySchema(
   () =>
@@ -1037,13 +1009,9 @@ export const agentGetProviderProfileRateLimitsV20 = defineRpcContract({
  * whose `available: false` arm carries `providerIdSchemaV60`) so an
  * already-shipped v3.0 caller's strict decode never sees `huggingface`.
  *
- * This line IS released - the v1.1.9 tags (2026-07-29) shipped it. Until then
- * it pointed at the live schema, which is how a new provider id could grow an
- * already-shipped line. The frozen union here KEEPS the grok available arm
- * (grok rate limits long predate those tags). The v4.0 line carries the live
- * schema, with a v4->v3 downgrade bridge that fails closed
- * (`DOWNGRADE_UNSUPPORTED`). Do NOT widen this schema - extend the latest
- * schema and use the v4 bridge instead.
+ * Keep the Grok available arm shipped in v1.1.9.
+ * Extend only the latest schema. The v4 → v3 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentGetProviderProfileRateLimitsResponseSchemaV3 = lazySchema(
   () =>
@@ -1069,13 +1037,8 @@ export const agentGetProviderProfileRateLimitsV30 = defineRpcContract({
  * `available: false` arm carries `providerIdSchemaV70`) so an already-shipped
  * v4.0 caller's strict decode never sees `reasonix`.
  *
- * This line IS released - the v1.2.0 tags (2026-08-24) shipped it. Its comment
- * used to read "`4` is the newest major and no released peer has ever
- * negotiated it", which is exactly the sentence that stops being true the
- * moment a tag ships, and exactly how `omp` first tried to ride v2.0. The v5.0
- * line now carries the live schema, with a v5->v4 downgrade bridge that fails
- * closed (`DOWNGRADE_UNSUPPORTED`). Do NOT widen this schema - extend the
- * latest schema and use the v5 bridge instead.
+ * Extend only the latest schema. The v5 → v4 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentGetProviderProfileRateLimitsResponseSchemaV4 = lazySchema(
   () =>
@@ -1096,11 +1059,7 @@ export const agentGetProviderProfileRateLimitsV40 = defineRpcContract({
 });
 
 // Frozen `@5.0`: the `1.3.0` tags shipped this line, so it ranges over
-// `providerRateLimitsSchemaV80` rather than the live union. Its comment used to
-// read "`5` is the newest major and no released peer has ever negotiated it" -
-// the sentence the v4.0 block above already records as the exact thing that
-// stops being true the moment a tag ships. It happened again here, and
-// Antigravity is the id that reached the released wire through it.
+// the pre-Antigravity union `providerRateLimitsSchemaV80`.
 export const agentGetProviderProfileRateLimitsResponseSchemaV5 = lazySchema(
   () =>
     z.object({
@@ -2160,12 +2119,9 @@ export type AgentConfigureResponse = z.infer<
  * Frozen `agent.configure@1.0` settings/response, pinned to the pre-Hermes
  * harness id set (`guiHarnessIdSchemaV40`) so an already-shipped v1.0
  * caller's strict decode never sees a post-v4.0 `harnessId` (`hermes`,
- * `omp`). The v2.0 line (below) carries them via the live, still-growing
- * `agentConfigureSettingsSchema` / `agentConfigureResponseSchema` above;
- * `agentConfigureDowngradeV20ToV10`'s response bridge fails closed
- * (`DOWNGRADE_UNSUPPORTED`) instead of silently mis-decoding such an agent for
- * a v1.0 caller. Do NOT widen this schema - extend the latest schema and use
- * the existing v2 bridge instead.
+ * `omp`).
+ * Extend only the latest schema. The v2 → v1 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  */
 export const agentConfigureSettingsSchemaV1 = lazySchema(() =>
   z.object({
@@ -2204,12 +2160,8 @@ export const agentConfigureV10 = defineRpcContract({
  * harness id set (`guiHarnessIdSchemaV50`) so an already-shipped v2.0 caller's
  * strict decode never sees `harnessId: "omp"`.
  *
- * This line IS released - the v1.1.8 tags (2026-07-25) shipped it. The v3.0
- * line (below) carries the live `agentConfigureSettingsSchema` /
- * `agentConfigureResponseSchema`; `agentConfigureDowngradeV30ToV20`'s response
- * bridge fails closed (`DOWNGRADE_UNSUPPORTED`) instead of silently
- * mis-decoding an omp-configured agent for a v2.0 caller. Do NOT widen this
- * schema - extend the latest schema and use the v3 bridge instead.
+ * Extend only the latest schema. The v3 → v2 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  *
  * Only the RESPONSE is frozen. `agentConfigureRequestSchemaV20` keeps the live
  * harness enum because the request is a client→host slot: a released client
@@ -2253,12 +2205,8 @@ export const agentConfigureV20 = defineRpcContract({
  * already-shipped v3.0 caller's strict decode never sees
  * `harnessId: "huggingface"`.
  *
- * This line IS released - the v1.1.9 tags (2026-07-29) shipped it. The v4.0
- * line (below) carries the live `agentConfigureSettingsSchema` /
- * `agentConfigureResponseSchema`; `agentConfigureDowngradeV40ToV30`'s response
- * bridge fails closed (`DOWNGRADE_UNSUPPORTED`) instead of silently
- * mis-decoding a Hugging-Face-configured agent for a v3.0 caller. Do NOT widen
- * this schema - extend the latest schema and use the v4 bridge instead.
+ * Extend only the latest schema. The v4 → v3 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  *
  * Only the RESPONSE is frozen. `agentConfigureRequestSchemaV20` keeps the live
  * harness enum because the request is a client→host slot: a released client
@@ -2302,13 +2250,8 @@ export const agentConfigureV30 = defineRpcContract({
  * harness id set (`guiHarnessIdSchemaV70`) so an already-shipped v4.0 caller's
  * strict decode never sees `harnessId: "reasonix"`.
  *
- * This line IS released - the v1.2.0 tags (2026-08-24) shipped it. Until then
- * it pointed at the live `agentConfigureSettingsSchema` /
- * `agentConfigureResponseSchema`. The v5.0 line (below) carries the live
- * schemas; `agentConfigureDowngradeV50ToV40`'s response bridge fails closed
- * (`DOWNGRADE_UNSUPPORTED`) instead of silently mis-decoding a
- * Reasonix-configured agent for a v4.0 caller. Do NOT widen this schema -
- * extend the latest schema and use the v5 bridge instead.
+ * Extend only the latest schema. The v5 → v4 response bridge returns
+ * `DOWNGRADE_UNSUPPORTED` for ids outside this frozen set.
  *
  * Only the RESPONSE is frozen. `agentConfigureRequestSchemaV20` keeps the live
  * harness enum because the request is a client→host slot: a released client
@@ -2360,9 +2303,7 @@ export const agentConfigureV40 = defineRpcContract({
  * Frozen `agent.configure@5.0` settings/response, pinned to the
  * pre-Antigravity harness id set (`guiHarnessIdSchemaV80`).
  *
- * This line IS released - `cli-v1.3.0` / `host-v1.3.0` shipped it, cut from a
- * branch that predates Antigravity. Until then it pointed at the live
- * schemas, which is how the id reached it. v6.0 carries the live schemas.
+ * cli-v1.3.0 and host-v1.3.0 shipped this line before Antigravity.
  *
  * Only the RESPONSE is frozen; the request keeps the live enum for the reason
  * the v4.0 freeze gives - it is a client→host slot.
@@ -2407,9 +2348,6 @@ export const agentConfigureV50 = defineRpcContract({
 /**
  * Frozen `agent.configure@6.0` settings/response, pinned to the harness id set
  * the 1.5.0 tags shipped (`guiHarnessIdSchemaV90`, through `antigravity`).
- *
- * This line IS released. Until the first harness id after 1.5.0 it pointed at
- * the live schemas. v7.0 carries the live schemas.
  *
  * Hand-listed, not derived from the live settings object: a field added to the
  * live object later must not reach this released line. `permissionMode` is the
@@ -2797,26 +2735,13 @@ export const agentConfigureDowngradeV60ToV30 = defineDowngradePath<
  *
  * ## Why this exists, and why it is a pre-flight rather than a projection
  *
- * A caller below the live major sends no permission mode at all; the upgrade
- * paths supply `permissionMode: null`, which means PRESERVE. The host is
- * therefore free to apply the mutation - the request is representable - and
- * only the RESPONSE discovers the problem: it echoes the whole settings tuple,
- * the frozen response schema's `permissionMode` is `permissionModeSchemaPreAuto`
- * on every line below the live one, and an agent already in `auto` fails the
- * reparse. The bridge then answers `DOWNGRADE_UNSUPPORTED` AFTER the agent has
- * changed, so the caller reads a failed configure over a successful mutation
- * and has no way to learn what the agent now is.
+ * v1 requests omit permissionMode and upgrade to null (preserve). A valid
+ * request can leave an agent in `auto`, which responses on majors 1–5
+ * cannot represent. Check before mutating so `DOWNGRADE_UNSUPPORTED` cannot
+ * report failure after the change took effect.
  *
- * The other remedy - projecting `auto` down to `auto_accept_edits` so the
- * response parses - is deliberately NOT taken, for the reason
- * `chat-frame-compat.ts` gives for refusing rather than projecting on
- * `chat.subscribe`, and it is stronger here: this response is the WHOLE
- * settings tuple, so a caller that echoes it back on its next configure would
- * silently end auto mode on an agent someone set to it. Reporting a mode the
- * agent is not in is a lie about a permission-relevant field.
- *
- * So the host calls this BEFORE mutating and refuses the configure, leaving the
- * agent untouched and the caller correct about it.
+ * Refuse the change if the response cannot represent it. Mapping `auto`
+ * to `auto_accept_edits` would misstate the agent's permissions.
  *
  * ## Derived, not restated
  *

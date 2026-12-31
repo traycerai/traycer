@@ -86,9 +86,7 @@ describe("WorkspaceFolderHoverList", () => {
         ]}
       />,
     );
-    // Local → the source folder path.
     expect(screen.getByText("/Users/me/Work/traycer")).toBeTruthy();
-    // Worktree (adopted) → the worktree path, NOT the source folder.
     expect(
       screen.getByText("/Users/me/.traycer/worktrees/infra/feat-login"),
     ).toBeTruthy();

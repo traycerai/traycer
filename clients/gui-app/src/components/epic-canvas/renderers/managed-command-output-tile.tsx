@@ -198,8 +198,8 @@ export interface ManagedCommandOutputTileProps {
 export function ManagedCommandOutputTile(props: ManagedCommandOutputTileProps) {
   const { epicId, node } = props;
   const reachability = useHostReachability(node.hostId);
-  // Same bounded, worded wait the terminal tiles get: a bare
-  // spinner said nothing about which host it was waiting on and had no end.
+  // Compute the terminal-style deadline, though the availability notice
+  // below handles both pending states first.
   const hostLoad = useBoundedHostLoad({
     hostId: node.hostId,
     hostLabel: resolvedHostLabel(reachability),
@@ -225,10 +225,7 @@ export function ManagedCommandOutputTile(props: ManagedCommandOutputTileProps) {
       />
     );
   }
-  // Below the availability gate, not instead of it: the gate answers for
-  // the HOST (unreachable / starting, in the shared shell vocabulary); this
-  // bounds the remaining load window so a reachable host's slow read can
-  // never hold the tile on a bare skeleton.
+  // The shared availability notice takes precedence over the load deadline.
   if (hostLoad.kind !== "ready") {
     return (
       <TileHostLoadState
@@ -604,11 +601,9 @@ function ManagedCommandOutputBody(props: {
   if (newOutputAvailable) jumpLiveLabel = "New output available";
   if (resyncPending) jumpLiveLabel = "Loading live output…";
 
-  // A terminal state, or a host that cannot serve the stream: the panel is the
-  // sentence, and nothing of the log survives under it. Whatever this window
-  // had read is not the history any more - the host destroyed or withdrew
-  // that - and a ghost of it contradicted every other surface's account of a
-  // deleted shell.
+  // Replace the log for panel states like a withdrawn shell, where cached
+  // lines would suggest its history was still available. Stream errors
+  // and stale data can keep the log visible.
   if (isShellOutputPanelReplacement(availability)) {
     return (
       <ShellOutputAvailabilityNotice
@@ -762,15 +757,8 @@ function ManagedOutputTimeline(props: {
           fontFamily: terminalFont.fontFamily,
           fontSize: `${terminalFont.fontSize}px`,
         }}
-        // The log keeps the full width of the pane. The cluster used to buy
-        // its clearance with a reserved right lane, which cost every line a
-        // share of the width for a collision that only ever happens in the
-        // top row - and cost most on a split pane, where the log is already
-        // narrow. Clearance is bought vertically instead: the log starts
-        // below the cluster, so nothing is under it at rest, and a line
-        // scrolled up dissolves into the scrim rather than colliding with
-        // the label. Only the flow of the log moves; the cluster is still
-        // lifted out of it.
+        // Clear the floating controls vertically to keep the log full width
+        // even in a split pane. Scrolling lines fade behind the controls.
         className={cn(
           "h-full w-full overflow-y-auto px-3 leading-relaxed focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none",
           command === null ? "py-2" : "pt-9.5 pb-2",
@@ -857,24 +845,10 @@ function ManagedOutputTimeline(props: {
 }
 
 /**
- * The window's whole chrome, floating over the log's top-right corner instead
- * of sitting in a bar above it.
- *
- * The bar this replaces spent a permanent row of every shell window restating
- * what the TAB beside it already said - the same glyph, the same
- * "Monitor · deploy watcher" - so the log, which is the only thing here a
- * person came to read, started one line lower for nothing. Identity lives in
- * the tab; what stays is the pair of facts the tab cannot carry: what the shell
- * is doing right now, and the two verbs that change it.
- *
- * Bare text and icons - no card, no border, no fill. A box here read as chrome
- * pasted onto the log; without one the pair of facts sits in the window's air.
- * What makes that legible is not this component: the log's own top fade
- * (rendered beside it, one layer below) is what the label is read against, and
- * the log starting below this row is what keeps a line from ever resting under
- * it. Neither can be removed without giving the box back. The buttons keep
- * their ghost hover fill, which is now the only affordance saying they are
- * pressable.
+ * The tab identifies the shell. Float status and actions over the log to
+ * save a row. Without a backing panel the label needs both top clearance
+ * at rest and the fade behind it during scroll. Keep the buttons' ghost
+ * hover fill to signal they are pressable.
  */
 function ManagedCommandOutputControls(props: {
   readonly command: ManagedCommand;
@@ -917,19 +891,9 @@ function ManagedCommandOutputControls(props: {
 }
 
 /**
- * Everything about this shell that is not its output, one click away.
- *
- * The window used to answer "what exactly is this running, and where?" with
- * nothing at all - you went to the agent's transcript and found the tool call.
- * That is the surface refusing to say what it plainly knows, and it is the
- * question a person reading a log at 3am actually has.
- *
- * Every field here is CURRENT, not historical, and says so. The retained log
- * spans every run of this shell, and a restart can re-spec both the command and
- * its directory - so these describe the shell as it stands now rather than
- * whatever produced the lines being read. The transcript's start card is the
- * other half of that pair: it holds the command the creating call asked for,
- * frozen.
+ * Details show the shell's current settings, even when stopped. The log
+ * can span restarts with different commands and directories. The start
+ * card in the transcript preserves the original request.
  */
 function ManagedCommandOutputDetails(props: {
   readonly command: ManagedCommand;
@@ -1163,14 +1127,9 @@ function managedCommandOutputFindAvailability(
 }
 
 /**
- * Wall-clock time of day, seconds included: a human reading a shell at 3am is
- * matching lines against something else that happened, and the date is already
- * carried by the window they are in. `null` is a line the host could not read a
- * timestamp from - a partial record left by a crash.
- *
- * 24-hour regardless of locale, like every other log this one is read beside:
- * a fixed-width column of eight characters instead of a locale's eleven, in a
- * gutter that repeats on every line of the pane.
+ * Include seconds to correlate logs. A 24-hour clock avoids AM/PM labels
+ * to target an eight-character gutter. A partial record after a crash
+ * can leave the host without a timestamp.
  */
 function formatLineTime(atMs: number | null): string {
   if (atMs === null) return "--:--:--";

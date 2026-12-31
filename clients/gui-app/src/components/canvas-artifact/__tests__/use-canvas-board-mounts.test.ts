@@ -132,8 +132,6 @@ describe("useCanvasBoardMounts", () => {
     });
     const onBoardStatusBeforeDrop = result.current.onBoardStatus;
 
-    // A frees C's loading slot, then A itself leaves the desired set before
-    // its own status settles.
     desired = new Set([B, C]);
     rerender({ desired });
     expect(result.current.liveBoards).toEqual(new Set([B, C]));

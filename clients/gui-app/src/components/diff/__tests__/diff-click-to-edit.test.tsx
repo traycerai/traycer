@@ -623,12 +623,9 @@ describe("click-to-edit adapter", () => {
   });
 
   it("does not leave opportunistic preload rejections unhandled", () => {
-    // Regression: `preloadIfEnabled` (hover) and `onPointerDownCapture`
-    // (pointerdown) both fire-and-forget `preloadDiffEditProvider()`, which
-    // rethrows a failed dynamic import. Without a `.catch`, a failed
-    // opportunistic preload leaks an unhandled rejection - unlike the
-    // activation path, which awaits the same promise through `editorReady`
-    // and reports failures via `onActivationError`. Spying on `.catch` of
+    // Hover and pointerdown must catch preload failures. Activation awaits
+    // editorReady and reports failures via onActivationError while the
+    // request is current. Spying on .catch of
     // the returned promise proves a handler is actually attached, rather
     // than relying on the timing of process-level rejection tracking.
     const rejection = Promise.reject(new Error("preload chunk failed"));

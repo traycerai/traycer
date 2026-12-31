@@ -32,7 +32,6 @@ describe("image extension allowlist", () => {
     expect(isSvgAssetPath("icons/mark")).toBe(false);
   });
 
-  // Documents are NOT images - each format routes to its OWN renderer.
   it("routes documents separately from images", () => {
     expect(isImageAssetPath("docs/report.pdf")).toBe(false);
     expect(isImageAssetPath("docs/brief.docx")).toBe(false);

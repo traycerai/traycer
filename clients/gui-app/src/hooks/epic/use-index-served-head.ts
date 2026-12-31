@@ -105,7 +105,6 @@ export function rowOf(
     : null;
 }
 
-/** The head a shown answer carries. */
 export function shownHeadOf(
   content: IndexArtifactContent | null,
 ): ShownHead | null {
@@ -230,10 +229,6 @@ export function outsideLookupFor(
   return answered ? "live" : "paused";
 }
 
-/**
- * Where a saved page with `files` mounts on `row`
- * ({@link indexArtifactMountFor}), where the sandbox can mount it.
- */
 export function mountedPage(
   row: EpicIndexPinnedRow,
   files: Readonly<Record<string, unknown>>,

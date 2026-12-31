@@ -19,14 +19,6 @@ import { unaryResponsePayloadSchema } from "@traycer/protocol/host-transport/mux
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { environmentChangedBySchema as hostEnvironmentChangedBySchema } from "@traycer/protocol/host/environment-schemas";
 
-/**
- * Fixture coverage for the `ENVIRONMENT_WRITE_STALE` error code and its typed
- * `staleWrite` detail: the schema, the lenient wire field, both envelope
- * schemas (WS `response` and mux unary response), and `HostRpcError`'s
- * code-gated `staleWrite`. Modelled on the `holders` / `holdersRevision`
- * coverage in `ws-protocol.test.ts`.
- */
-
 const dashboardStale: EnvironmentStaleWrite = {
   changedBy: { kind: "dashboard" },
   currentRevision: 7,

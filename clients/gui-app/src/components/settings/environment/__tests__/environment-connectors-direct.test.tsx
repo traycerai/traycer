@@ -550,7 +550,6 @@ describe("Slack return refreshes", () => {
       ),
     );
     // The attempt is gone: a further return reads nothing and refreshes nothing.
-    // No owner is left to read: a return to the window has nothing to send.
     expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
     const reads = statusReads();
     returnToWindow();

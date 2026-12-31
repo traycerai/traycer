@@ -28,35 +28,8 @@ import {
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useReactiveOwnerIdentityKey } from "@/hooks/host/use-reactive-owner-identity-key";
 
-/**
- * THE P4.2 HANDOFF INSTRUMENT (redesign P4.1), now discharged.
- *
- * P4.2 deletes `HostClient.bind()` and the active slot. The only thing that
- * told a React consumer pinned by host id to look again when its row landed
- * was that slot's change event, so the deletion was safe only if a
- * replacement signal already carried it. This file is where that claim was
- * measured rather than asserted, and the measurement came out: the registry
- * carries it.
- *
- * IT USED TO HOLD A SECOND CASE, and its deletion is part of the same commit
- * that removed the arm it measured. `slot event only` reproduced the PRE-P4.1
- * world - no registry source installed, so the registry arm was inert by
- * construction and the landed row could only reach the consumer through
- * `bind()`. That case's entire subject was the slot event. Once
- * `useReactiveHostReadiness` stopped subscribing to `client.onChange` there
- * was no honest version of it left: kept as-is it fails, and any rewrite that
- * makes it pass is asserting something else while wearing its name. Deleted
- * rather than kept green, because a test whose subject no longer exists is
- * the vacuity class this epic keeps paying for.
- *
- * What remains is the assertion the deletion was allowed on - the row lands,
- * the directory emits, `bind()` is never called, and the consumer re-reads
- * off the registry alone - plus the render-suppression pin that keeps the
- * coarse arm's unconditional wake from churning the tree. The pair that made
- * the original flip readable is now history: it lives in the execution log
- * and in the redesign's K15 result, not in a case that can no longer fail for the
- * reason it was written for.
- */
+// When a pinned row arrives, the registry alone must wake React consumers
+// without bind(). An unchanged row must leave snapshots stable.
 
 const pingV10 = defineRpcContract({
   method: "host.ping",
@@ -110,10 +83,7 @@ const BOOTING_LATE_HOST: HostDirectoryEntry = {
   websocketUrl: null,
 };
 
-/**
- * A fully-formed REMOTE row, because the additive case below turns on a field
- * only a remote entry carries. Its public key is what R-1 rotates.
- */
+// Use a remote row because the rotation test needs its public key.
 const ROTATING_HOST_ID = "rotating-host";
 const rotatingHost = (publicKey: string): RemoteHostDirectoryEntry => ({
   ...keylessDirectoryPq,
@@ -185,16 +155,11 @@ class LateArrivingDirectory {
     this.emit();
   }
 
-  /**
-   * A directory emit that changes NOTHING about any row - the benign churn
-   * production produces constantly (a respawn-in-place whose only delta is a
-   * pid the entry does not carry).
-   */
+  // Simulate an unrelated change, such as a PID the row omits.
   emitUnchanged(): void {
     this.emit();
   }
 
-  /** Seeds/rotates the remote row R-1 is about, then says so. */
   publishRotatingHost(publicKey: string): void {
     this.entries = [rotatingHost(publicKey)];
     this.emit();
@@ -232,9 +197,7 @@ function buildPinnedRequester(directory: LateArrivingDirectory): {
     findHostById: (hostId) => directory.findById(hostId),
   });
   client.setRequestContext(provider.current());
-  // What a window pointed at a host that has not resolved yet holds: the id
-  // is named, the row is not there, so the requester answers `null` exactly
-  // as an unbound client always did.
+  // Pin the ID before its row exists so the requester starts unresolved.
   return { client, pinned: client.createRequesterForHostId(LATE_HOST_ID) };
 }
 
@@ -266,8 +229,6 @@ describe("the registry's row-changed signal (P4.2 handoff)", () => {
       directory.publishLateHost();
     });
 
-    // No `bind()` anywhere in this case. This is the assertion P4.2 is
-    // allowed to delete the slot on.
     expect(result.current.hostId).toBe(LATE_HOST_ID);
     expect(result.current.isReady).toBe(true);
     expect(result.current.hasRpcEndpoint).toBe(true);
@@ -393,33 +354,17 @@ describe("the registry's row-changed signal (P4.2 handoff)", () => {
     expect(result.current.hostId).toBe(LATE_HOST_ID);
     const rendersAfterMount = renders;
 
-    // The coarse arm deliberately WAKES on every source emit (a consumer that
-    // cannot name its host must be woken by rows it has never seen). What
-    // stops that from churning the tree is the value-compared snapshot, and
-    // this is where that is pinned: `findById` hands back a fresh object
-    // every read, so a reference-compared snapshot would re-render here.
+    // The coarse subscription wakes on every emit to discover new rows.
+    // findById returns fresh objects, so compare snapshot fields by value
+    // to avoid rendering unchanged rows.
     act(() => {
       directory.emitUnchanged();
     });
     expect(renders).toBe(rendersAfterMount);
   });
 
-  /**
-   * THE SECOND PROJECTION, and the reason this case is additive rather than a
-   * duplicate: the two cases above drive `useReactiveHostReadiness`. All three
-   * projections that lost their `client.onChange` arm in P4.2 ride the SAME
-   * coarse subscription (`subscribeAnyHostRowChanged`), so what distinguishes
-   * this case is not the arm - it is the projection reading off it and the
-   * stimulus that moves it. One projection being carried is not evidence that
-   * another is: they compose different snapshots from different fields.
-   *
-   * The stimulus is R-1: a same-`hostId` public-key rotation
-   * (re-enrollment / corruption recovery). It is worth pinning HERE
-   * specifically because P4.2 deleted the only case that covered it - the
-   * client-layer test asserted `bind()` re-binding a rotated entry, and that
-   * mechanism is gone. A rotation is now an ordinary row change and this is
-   * the arm that has to carry it; nothing else asserts that it does.
-   */
+  // Readiness and owner identity use different fields. The coarse signal
+  // must also carry key rotation without a host ID change.
   it("re-projects the owner identity on an R-1 public-key rotation, through the COARSE arm", () => {
     const directory = new LateArrivingDirectory();
     const { client } = buildPinnedRequester(directory);
@@ -437,7 +382,6 @@ describe("the registry's row-changed signal (P4.2 handoff)", () => {
       useReactiveOwnerIdentityKey(pinnedToRotating),
     );
     const before = result.current;
-    expect(before).not.toBeNull();
     expect(before).toContain("pubkey-a");
 
     // ONLY the key moves: same id, same relay URL, same version, same status.

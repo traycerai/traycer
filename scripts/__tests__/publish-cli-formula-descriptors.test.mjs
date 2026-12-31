@@ -1,6 +1,3 @@
-// The step of publish-cli-package-managers.yml that downloads the CLI
-// descriptors for the Homebrew formula, run as written with a fake `gh`.
-
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -32,8 +29,6 @@ const MACOS = [descriptor("darwin-arm64"), descriptor("darwin-x64")];
 const LINUX = [descriptor("linux-arm64"), descriptor("linux-x64")];
 const listed = (assets) => ({ exit: 0, stdout: `${assets.join("\n")}\n` });
 
-// A listing prints the answer. A download writes the asset it names, and fails
-// for one the release does not have.
 const FAKE_GH = `if (args[1] === "view") {
   process.stdout.write(answer.stdout ?? "");
   process.stderr.write(answer.stderr ?? "");
@@ -111,7 +106,6 @@ describe.skipIf(process.platform === "win32")(
 
       expect(result.status).not.toBe(0);
       expect(result.commands).toEqual(["view"]);
-      // Not later, at the check for the macOS descriptors.
       expect(result.output).not.toContain("Required macOS descriptor");
     });
   },

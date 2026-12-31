@@ -110,10 +110,8 @@ vi.mock("../../installer", () => ({
   },
 }));
 
-// The contender-aware facade (`host/update-mutation.ts`, unmocked) imports
-// the commit edge from this concrete module - same boundary
-// `host-install-lock.test.ts` fakes to keep valid staged bytes from ever
-// reaching the real installer.
+// The contender facade imports the concrete commit function. Mock it
+// here so staged bytes cannot reach the real installer.
 vi.mock("../../installer/install", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../installer/install")>();
@@ -375,10 +373,7 @@ describe("host install - foreground-run guard", () => {
   });
 
   it("(control) lifecycleOrigin 'desktop' with NO foreground run present still proceeds to commit", async () => {
-    // No supervisor.json / supervisor-run.json written at all - positively
-    // confirmed clean (the `beforeEach` sweep above removed any leftover
-    // records from an earlier test in this same per-file temp HOME) before
-    // trusting this control's premise.
+    // Verify the shared temporary home has no leftover supervisor record.
     expect(await readLiveSupervisorRun("production")).toBeNull();
 
     const { buildHostInstallCommand } = await import("../host-install");

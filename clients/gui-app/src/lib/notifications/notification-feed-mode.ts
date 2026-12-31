@@ -60,20 +60,9 @@ const NO_HOST_IDS: readonly string[] = [];
  * land on the process that is actually there when it is written. A number
  * inlined twice is how those two answers diverge.
  *
- * `list` was once excluded here on the grounds that
- * `hostNotificationsListDowngradeV22ToV10` REFUSES a request carrying `home`,
- * so an older peer would fail loudly. That reading was wrong, and the way it
- * was wrong generalises: a downgrade path bridges MAJORS. A SAME-major minor
- * rollback never reaches one. `ws-rpc-client.ts` projects the params straight
- * through the older MINOR's own schema
- * (`olderEntry.contract.requestSchema.safeParse`), and every list line below
- * `@2.2` is a plain `z.object`, so the parse SUCCEEDS with `home` stripped and
- * the peer answers 200 over the whole origin. Only a `.strict()` line (which
- * is why `host.usage.summary` needed a major) makes that parse fail.
- *
- * So the test for membership is "does the older MINOR's schema strip it",
- * never "is there a refusing downgrade". The cross-major refusal is a control
- * that proves the loud path exists; it is not an exclusion.
+ * Gate `list` at 2.2. Major downgrade refuses `home`, but same-major
+ * rollback parses through the older minor's non-strict schema, silently
+ * stripping the selector and returning the whole origin.
  */
 export const NOTIFICATIONS_PARTITIONED_LIST_MAJOR = 2;
 export const NOTIFICATIONS_PARTITIONED_LIST_MINOR = 2;
@@ -247,22 +236,12 @@ export function useHeldNotificationFeedMode(
  * decides whether to OFFER mixed mode, that one decides whether this
  * particular selector-bearing frame may LAND.
  *
- * `clearAll@1.1` is the least recoverable of the four and shipped a minor
- * after its siblings, which is precisely how it was missed: a mixed-mode
- * renderer was already sending `home: "local"` on the other three, so the feed
- * it was LOOKING AT was the local partition, while its clear silently took
- * everything. Like `indicatorState`, its selector is an optional field rather
- * than a refusing downgrade, so an `@1.0` peer drops it and answers 200.
- *
- * `indicatorState` is the quietest of the three and the reason this floor is
- * checked HERE rather than left to the wire. `list@2.2` refuses its own
- * downgrade (`hostNotificationsListDowngradeV22ToV10`), so a peer below it
- * fails loudly; `home` is merely an OPTIONAL field on the `@1.1` indicator
- * request, so an `@1.0` peer drops it and answers plausibly. Mixed mode then
- * ORs those whole-origin flags into the cloud projection as though they were an
+ * Require `clearAll` and `indicatorState` at 1.1. Version 1.0 silently
+ * strips `home`, clearing the whole origin or reporting whole-origin
+ * flags. Mixed mode would combine them with cloud flags as if they were an
  * exact local partition - and per-flag OR is licensed ONLY by the two
- * partitions being disjoint (see `useNotificationIndicators`). Stale cloud-home
- * read/action state keeps tabs and sidebar rows lit, with nothing to catch it.
+ * partitions being disjoint. See `useNotificationIndicators`.
+ * Otherwise stale cloud flags can keep tabs and sidebar rows lit.
  *
  * `hostId` names the host whose unary manifest to read and must be the SAME
  * host `client` is bound to - passing the app-wide host here would gate a
@@ -342,8 +321,7 @@ export function useNotificationFeedModeFor(
   }
   /**
    * `>= 2`, NOT `>= 1`: the cloud feed's `partitionSnapshot` arm lives on
-   * `@1.2`. It was authored as `@1.1` and re-minted when mainline shipped its
-   * own `@1.1` (the widened `entry` union), so `@1.1` is a whole-origin feed.
+   * `@1.2`. Version 1.1 still serves the whole origin.
    *
    * The floor cannot be relaxed to "parses successfully", because a `@1.1`
    * peer's whole-origin `snapshot` DOES parse against the `@1.2` frame union -

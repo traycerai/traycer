@@ -45,10 +45,7 @@ import {
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 
 // The flow's answer to a provider that accepted the browser consent and then
-// refused the account (`providers.awaitLogin@2.2` `refusal`). The sibling
-// `-cancel` suite never lets `awaitLogin` settle; this one drives the REAL hook
-// against real `useMutation` instances whose `awaitLogin` answers with exactly
-// what a host would.
+// refused the account (`providers.awaitLogin@2.2` `refusal`).
 
 type StartLoginRequest = RequestOfMethod<
   HostRpcRegistry,

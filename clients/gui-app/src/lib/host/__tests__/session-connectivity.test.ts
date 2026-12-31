@@ -14,14 +14,6 @@ import {
   __setBrowserDocumentHiddenForTests,
 } from "@/lib/dom/document-visibility";
 
-/**
- * Only these tests exercise `createSessionConnectivityStore` and
- * `isAnnouncedInterruption` directly - the `isReady`, `now` and `pollMs`
- * arguments exist precisely so the store can be driven without a real
- * transport or a real clock. The React hooks built on top of it
- * (`useHostSessionConnectivity`, `useHostSessionWake`) are out of scope here.
- */
-
 function fakeStreamSession(): IStreamSession {
   return {
     sendClientFrame: () => undefined,
@@ -40,24 +32,15 @@ interface FakeHostStreamClient extends IHostStreamClient<HostStreamRpcRegistry> 
    * as a reconnect. The store ignores the kind.
    */
   fireAvailabilityRecovered(): void;
-  /** Fires every listener registered through `onClosed`. */
   fireClosed(): void;
   readonly recoveredListenerCount: number;
   readonly closedListenerCount: number;
 }
 
 /**
- * A minimal stand-in for the real transport client. Only
- * `subscribeAvailabilityRecovered` and `onClosed` are wired to a live listener
- * set - the store's `subscribe` calls exactly those two - and the rest of the
- * interface is stubbed with real no-op implementations so the fake type-checks
- * against `IHostStreamClient<HostStreamRpcRegistry>` unchanged.
- *
- * `isReady` is fed from the SAME source as the store's injected readiness
- * thunk. The store reads the injected one, but the two answering differently
- * would be a fake that cannot occur in production, and a later reader wiring
- * the store to `client.isReady()` would then get silently inconsistent tests.
- * `reconnectAll` belongs to `useHostSessionWake` and is never called here.
+ * Only recovery and close events need live listeners. Share the store’s
+ * readiness thunk so switching to client.isReady() cannot change the answer.
+ * The wake hook owns reconnectAll.
  */
 function createFakeHostStreamClient(
   isReady: () => boolean,
@@ -113,7 +96,6 @@ function createFakeHostStreamClient(
   return client;
 }
 
-/** A controllable readiness double: the same thunk shape the store takes. */
 function createReadyControl(initial: boolean): {
   readonly isReady: () => boolean;
   readonly setReady: (value: boolean) => void;
@@ -128,11 +110,8 @@ function createReadyControl(initial: boolean): {
 }
 
 /**
- * A controllable `now` double paired with the fake timer clock. `advance`
- * moves both together: the fake timer is what fires a poll tick or an episode
- * deadline, and the injected clock is what the resulting `refresh()` reads to
- * decide the outcome - moving only one of them would either never fire the
- * timer or fire it against a clock that has not actually moved.
+ * Advance now before firing fake timers so poll and deadline callbacks read
+ * the new time in refresh().
  */
 function createControllableClock(): {
   readonly now: () => number;
@@ -155,7 +134,6 @@ function createControllableClock(): {
  */
 const POLL_MS = 1_000;
 
-/** A resume source that never fires - the shell never suspended. */
 const NEVER_RESUMES = (): (() => void) => () => undefined;
 
 /**
@@ -263,9 +241,7 @@ describe("createSessionConnectivityStore", () => {
   });
 
   it('holds "settling" until the announce deadline, then reports "interrupted"', () => {
-    // The settling window is a real state with a real reason - a drop that has
-    // not yet outlived the transport's own first-redial recovery - so it gets
-    // its own assertion rather than being skipped over.
+    // Settling gives the transport time for its first redial.
     const ready = createReadyControl(true);
     const clock = createControllableClock();
     const store = createSessionConnectivityStore({
@@ -294,10 +270,8 @@ describe("createSessionConnectivityStore", () => {
   });
 
   it("announces on the episode deadline rather than on the next poll tick", () => {
-    // The poll decides when a drop is NOTICED; the one-shot armed at that
-    // moment decides when it is announced. With a poll far coarser than the
-    // announce window, a poll-quantized implementation would still read
-    // "settling" here.
+    // The close event starts the episode. The deadline must announce the
+    // interruption before the next poll.
     const ready = createReadyControl(true);
     const clock = createControllableClock();
     const client = createFakeHostStreamClient(ready.isReady);
@@ -352,9 +326,8 @@ describe("createSessionConnectivityStore", () => {
   });
 
   it('stays "interrupted-prolonged" through a recovery emission whose session is still not ready', () => {
-    // The stickiness this proves: a redial that gets far enough to fire the
-    // recovery signal and then fails again, before the session is actually
-    // ready, must not walk the verdict back down to reassuring wording.
+    // A failed redial can signal recovery before readiness. Keep the stronger
+    // wording until ready.
     const ready = createReadyControl(true);
     const clock = createControllableClock();
     const client = createFakeHostStreamClient(ready.isReady);
@@ -384,9 +357,7 @@ describe("createSessionConnectivityStore", () => {
   });
 
   it('starts a fresh episode at "settling" after reaching ready again', () => {
-    // A new outage is not the old one: reaching ready clears the episode, or a
-    // session that recovers and drops again would skip straight back to the
-    // strongest wording for a brand new drop.
+    // Reset on ready so a new drop cannot inherit the strongest wording.
     const ready = createReadyControl(true);
     const clock = createControllableClock();
     const store = createSessionConnectivityStore({
@@ -450,11 +421,8 @@ describe("createSessionConnectivityStore", () => {
   });
 
   it("keeps the surviving subscriber's signals when an overlapping subscription is disposed", () => {
-    // React can hold an old and a new subscription at once across a re-render.
-    // Every signal is registered ONCE for the store, so a per-subscription
-    // teardown would cancel the deadlines and delete the client registrations
-    // that the surviving subscriber is still relying on - leaving it attached
-    // to a store that has quietly stopped listening to anything.
+    // React subscriptions can overlap on re-render. Shared deadlines and
+    // client listeners must survive until the last subscriber leaves.
     const ready = createReadyControl(true);
     const clock = createControllableClock();
     const client = createFakeHostStreamClient(ready.isReady);
@@ -472,7 +440,6 @@ describe("createSessionConnectivityStore", () => {
     const listenerB = vi.fn();
     const disposeA = store.subscribe(listenerA);
     const disposeB = store.subscribe(listenerB);
-    // Registered once for the store, not once per subscriber.
     expect(client.recoveredListenerCount).toBe(1);
     expect(client.closedListenerCount).toBe(1);
 
@@ -491,7 +458,6 @@ describe("createSessionConnectivityStore", () => {
     expect(store.getSnapshot()).toBe("interrupted");
     expect(listenerB.mock.calls.length).toBeGreaterThan(callsBeforeDeadline);
 
-    // And the client's own recovery signal still reaches it.
     ready.setReady(true);
     client.fireAvailabilityRecovered();
     expect(store.getSnapshot()).toBe("ready");
@@ -665,7 +631,6 @@ describe("createSessionConnectivityStore across a system resume", () => {
     expect(store.getSnapshot()).toBe("interrupted-prolonged");
 
     resume.emit();
-    // Back to the start of an episode: inside the announce window.
     expect(store.getSnapshot()).toBe("settling");
     clock.advance(SESSION_CONNECTIVITY_ANNOUNCE_AFTER_MS);
     expect(store.getSnapshot()).toBe("interrupted");

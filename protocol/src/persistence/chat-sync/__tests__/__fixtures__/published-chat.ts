@@ -321,13 +321,12 @@ export type PublishedChat = {
    * NEXT head carries as its `parentHeadSha256` - one value for all three. A
    * fixture that exposed the payload digest here would teach every consumer to
    * chain on bytes nobody stores, so the next sync would fail to find the
-   * ancestor it named and report a fork that never happened. This fixture did
-   * exactly that once; hence the emphasis.
+   * ancestor it named and report a fork that never happened.
    */
   readonly headSha256: string;
   /** Every part's bytes, keyed by the address the head names it with. */
   readonly bytesByPart: ReadonlyMap<string, string>;
-  /** Serves `bytesByPart`; `delays` lets a test reorder completion. */
+  /** Serves `bytesByPart`. */
   readonly fetch: ChatPartFetcher;
 };
 
@@ -407,10 +406,8 @@ export function publishChat(options: {
     parentHeadSha256: options.parentHeadSha256,
     throughRecordSeq: 42,
     capturedAt: 1_700_000_000_000,
-    // What a correct publisher on this line stamps. The floor is for a change
-    // an older reader cannot safely INTERPRET, and neither minor is one: a 1.0
-    // reader takes the part entries as addresses and re-derives its own cut,
-    // and 1.2's `chat.imported` rides the unknown-variant passthrough.
+    // This fixture needs no reader floor. Older readers can derive their
+    // own shard boundaries and pass through its unknown event variant.
     minReaderVersion: null,
     cdc: { ...FIXTURE_CDC },
     core: {

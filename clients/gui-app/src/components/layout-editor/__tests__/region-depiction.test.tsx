@@ -58,8 +58,7 @@ describe("the host context a depiction is drawn in", () => {
         usageHost: "header",
       }),
     ).toBe("top-bar");
-    // The monitor's own pick, which is the branch L-156 added: its picture is
-    // framed as the top bar without the usage cluster having moved anywhere.
+    // The monitor can move independently of the usage cluster.
     expect(
       drawnHostOf("resourceMonitor", {
         ...DEFAULT_ARRANGEMENT,
@@ -320,10 +319,7 @@ describe("what a depiction draws", () => {
       oneHidden.container.querySelectorAll("[data-provider-id]"),
     ).toHaveLength(1);
 
-    // The catalog, not a sample of it. A picture never lies, and on
-    // Settings ▸ Layout this band is the only feedback the providers list's
-    // Shown/Hidden control has: a picture that stopped after three said
-    // nothing when the fifth was hidden.
+    // Show the full catalog so hiding even a late provider changes the preview.
     const allShown = render(
       depictRegion(
         "usageLimits",
@@ -350,10 +346,7 @@ describe("what a depiction draws", () => {
   });
 
   it("gives neighbouring providers readings of their own", () => {
-    // The finding this replaces: every segment was drawn from ONE fixed
-    // window, so the strip printed the same reading behind every icon and
-    // read as filler rather than as a picture of a status bar (LV2-19). A calm
-    // profile is a bar alone now, so the reading is how far its bar is filled.
+    // In the calm profile, bar fill alone distinguishes readings.
     const { container } = render(
       depictRegion(
         "usageLimits",

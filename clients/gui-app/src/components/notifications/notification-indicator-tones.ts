@@ -38,10 +38,7 @@ export interface IndicatorTone {
 }
 
 /**
- * Source of truth for agent-work status presentation. Chat rows, canvas tabs,
- * descendant rollups, and notification-center rows all resolve through this
- * registry, so adding a future surface cannot silently invent another glyph
- * or color for the same state.
+ * Use the same glyph and color for each status across surfaces.
  */
 export const NOTIFICATION_STATUS_TONES: Readonly<
   Record<NotificationStatusKind, IndicatorTone>

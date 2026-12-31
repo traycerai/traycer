@@ -60,9 +60,7 @@ type ErrorInstallState = Extract<
   { status: "error" }
 >;
 
-// Typed on the protocol reason union, not `string`. With the assertion a
-// misspelled reason still compiled, and the test then exercised the
-// default-deny arm while claiming to cover the named one.
+// The reason union keeps typos from silently testing the default-deny case.
 function errorState(reason: ErrorInstallState["reason"]): ErrorInstallState {
   return {
     status: "error",
@@ -74,8 +72,7 @@ function errorState(reason: ErrorInstallState["reason"]): ErrorInstallState {
 
 describe("versionUseEligibility", () => {
   it("allows Use for an installed version below the recommended baseline (D1 as revised 2026-08-12)", () => {
-    // The below-baseline disable and the offline fail-closed arm are gone:
-    // the host refuses `below-security-floor` / `host-ineligible` server-side,
+    // The host refuses `below-security-floor` / `host-ineligible` server-side,
     // and those arrive as certification on the row, not as a baseline math
     // problem for the client.
     const row = version({
@@ -107,7 +104,6 @@ describe("versionUseEligibility", () => {
   });
 
   it("allows Use for an installed yanked copy when not current (D8)", () => {
-    // Yanked certification does not block Use in the model once installed.
     const row = version({
       version: "1.3.0",
       certification: "yanked",
@@ -391,9 +387,9 @@ describe("copy and label rules with no coverage before this", () => {
     ).toBe("Pinned as current for this pack");
   });
 
-  // Retry is a promise that trying again can work. It may only appear for the
-  // reasons on the retryable allow-list; every other error state still offers
-  // Download, and `versionDownloadEligibility` is what disables it.
+  // Retry implies another attempt can work. Reserve it for allow-listed
+  // reasons. versionShowsInstallFetchAction also checks download eligibility
+  // and install state before offering the action.
   it("labels the fetch action Retry only for a retryable error", () => {
     expect(
       versionInstallFetchLabel(
@@ -482,9 +478,7 @@ describe("labels and helpers", () => {
 
   it("speaks a broken row's trouble from the typed reason, never the wire message", () => {
     // `message` is documented as the UNDERLYING operator-facing detail and can
-    // carry raw filesystem or network text. This assertion used to live on
-    // `composeVersionRowMeta`, which the hover card's removal deleted; the
-    // invariant outlived the function, so it moves here.
+    // carry raw filesystem or network text.
     const raw = "ENOSPC: no space left on device, write '/var/tmp/pack.part'";
     const line = versionTroubleLine(
       version({
@@ -578,8 +572,6 @@ describe("labels and helpers", () => {
   it("orders the SemVer §11 canonical precedence chain (finding 4 harden)", () => {
     // Spec-published chain: catches numeric-vs-alphanumeric identifier
     // ordering and beta.2 < beta.11 (naive string compare gets both wrong).
-    // Anchored on the list's own comparator since the baseline predicate
-    // left with the 2026-08-12 D1 revision.
     const chain = [
       "1.0.0-alpha",
       "1.0.0-alpha.1",
@@ -723,9 +715,7 @@ describe("labels and helpers", () => {
     // The signal this chip carries is "deleting this is permanent", because an
     // unpublished version cannot be fetched again. A version can be BOTH
     // unpublished and recommended, and of the two only one of them changes
-    // what pressing delete costs - so the warning has to win. This ordering
-    // is the whole reason the chip exists; before it, the state lived only in
-    // a hover card, and deleting the card would have taken it with it.
+    // what pressing delete costs, so the warning takes priority.
     const chip = versionRowChip(
       version({
         version: "1.0.0",
@@ -754,10 +744,7 @@ describe("labels and helpers", () => {
 
   it("shows a Delete control for anything with bytes on disk, and only that", () => {
     // `versionShowsDeleteAction` is what lets a BLOCKED delete still render as
-    // a disabled button carrying its reason. The quarantine case is the one
-    // that regressed before: the panel hardcoded a `current`-only disabled arm,
-    // so a quarantined row rendered no control and never showed the sentence
-    // `versionDeleteEligibility` computes for it.
+    // a disabled button carrying its reason, including for quarantined rows.
     const onDisk = [
       version({ version: "1.0.0", installState: { status: "installed" } }),
       version({

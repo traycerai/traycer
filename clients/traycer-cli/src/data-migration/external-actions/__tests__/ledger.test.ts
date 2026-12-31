@@ -137,7 +137,6 @@ describe("externalActionId", () => {
     expect(id).toMatch(/^[a-z0-9][a-z0-9.-]{0,79}$/u);
     expect(id).toMatch(/^file\.[0-9a-f]{24}$/u);
     expect(externalActionId("file", "prepare", "C:\\x\\y z\\ü.vbs")).toBe(id);
-    // The protocol schema accepts it as an id.
     expect(externalActionSchema.shape.id.safeParse(id).success).toBe(true);
   });
 
@@ -190,7 +189,6 @@ describe("compareAndSetFileImage", () => {
       proveMutationPath,
     );
     expect((await readFile(path)).equals(Buffer.from([9, 0, 9]))).toBe(true);
-    // No temp file is left behind.
     expect(await readdir(dir)).toEqual(["f.bin"]);
   });
 

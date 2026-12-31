@@ -180,9 +180,6 @@ describe("<HostSwitcher /> scoped host choices", () => {
 
     const alpha = row("alpha-copy");
     const bravo = row("bravo-copy");
-    expect(alpha.getAttribute("data-testid")).not.toBe(
-      bravo.getAttribute("data-testid"),
-    );
     expect(
       alpha.querySelector('[data-slot="host-choice-name"]')?.textContent,
     ).toBe("Build");

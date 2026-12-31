@@ -125,14 +125,12 @@ describe("a row's own dependency (Breakdown rows needs Pin breakdown)", () => {
     const reason = screen.getByText("Turn on Pin breakdown to use this.");
     expect(reason.getAttribute("data-row-availability")).toBe("disabled");
     expect(group.getAttribute("aria-describedby")).toBe(reason.id);
-    // Drawn under the switch it depends on, one level in.
     expect(
       screen
         .getByText("Breakdown rows")
         .closest("[data-layout-form-row]")
         ?.getAttribute("data-row-depth"),
     ).toBe("1");
-    // Pin breakdown itself is never gated by it.
     expect(controlGroup("Pin breakdown").disabled).toBe(false);
   });
 
@@ -153,10 +151,8 @@ describe("a row's own dependency (Breakdown rows needs Pin breakdown)", () => {
 /**
  * Breakdown rows is a sortable check list (C2): a check writes the SET
  * (`pinnedFields`), a drag writes the ORDER (`pinnedContextFieldOrder`, every
- * field, checked or not). Driven through the list's own gestures - the
- * keyboard grab, and the pointer press that arms the drag engine (replaced by
- * a spy above: where a drop lands is `drag-engine.test.ts`'s business, that
- * the drop writes the order is this one's).
+ * field, checked or not). The pointer test calls the drop handler captured
+ * by the drag spy to check the resulting order independently of hit testing.
  */
 describe("Breakdown rows' order (C2)", () => {
   const SHIPPED = DEFAULT_ARRANGEMENT.pinnedContextFieldOrder;
@@ -202,7 +198,6 @@ describe("Breakdown rows' order (C2)", () => {
     fireEvent.keyDown(grabbed, { key: " " });
     fireEvent.keyDown(grabbed, { key: "ArrowDown" });
     fireEvent.keyDown(grabbed, { key: "ArrowDown" });
-    // Nothing is written until the drop.
     expect(order()).toEqual(SHIPPED);
     fireEvent.keyDown(grabbed, { key: " " });
 

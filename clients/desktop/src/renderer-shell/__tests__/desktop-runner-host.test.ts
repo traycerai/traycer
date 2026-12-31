@@ -88,13 +88,6 @@ vi.mock("../secure-local-storage", () => {
   };
 });
 
-/**
- * Builds a fake preload bridge with the minimal behavior the
- * `DesktopRunnerHost` needs to exercise replay semantics. The fake
- * intentionally does NOT cache the current local-host snapshot, so the
- * renderer-side cache owned by `DesktopRunnerHost` is the sole path that
- * satisfies the "emit current value on subscribe" contract.
- */
 interface FakeBridgeHandle {
   readonly bridge: DesktopPreloadBridge;
   readonly ownershipClaims: ReadonlyArray<{
@@ -907,9 +900,6 @@ function buildFakeBridge(
       cancelAnnotation: async () => undefined,
       setAnnotationTargetChatLabel: async () => undefined,
       clearSite: async () => undefined,
-      // H10: the jar/CDP plane moved into main's own `browser-sessions`
-      // owner. This shell test has no live stream to open - the three
-      // methods below are called and simply no-op.
       openSessionsStream: async () => undefined,
       closeSessionsStream: async () => undefined,
       sendSessionsFrame: async () => undefined,
@@ -1775,7 +1765,6 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       b.push(snapshot);
     });
 
-    // Both subscribers saw the initial null replay.
     expect(a).toEqual([null]);
     expect(b).toEqual([null]);
 

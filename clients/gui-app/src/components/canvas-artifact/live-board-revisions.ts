@@ -11,11 +11,9 @@ interface LiveRevisions {
 }
 
 /**
- * The revisions each board's LIVE document adopted in place (a stamped comment
- * id, a retyped text): its frame keeps the mounted document when the head moves through them.
- * A record is kept for the bridge that adopted it, so a replaced document
- * never inherits an old certificate - a reverted-then-redone head must reload
- * normally.
+ * Keep the board mounted through revisions adopted by its live document.
+ * A replacement document cannot use the old one's record to skip a reload
+ * after a revert and redo.
  */
 export class LiveBoardRevisions {
   private readonly byPath = new Map<string, LiveRevisions>();
@@ -76,7 +74,6 @@ export class LiveBoardRevisions {
     });
   }
 
-  /** Whether the live document already holds what `next` adds to `previous`. */
   hasAdopted(path: string, previous: string, next: string): boolean {
     const hashes = this.live(path)?.hashes ?? [];
     const from = hashes.indexOf(previous);
@@ -106,7 +103,6 @@ export class LiveBoardRevisions {
     this.registry.reload(path);
   }
 
-  /** The board's live document is gone. */
   forget(path: string): void {
     this.unshownByPath.delete(path);
     const record = this.live(path);

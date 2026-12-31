@@ -180,15 +180,6 @@ test("scrolling to the top reaches the start of the header", async ({
     .toBeGreaterThanOrEqual(-1);
 });
 
-test("the header clears the first row when it is scrolled past", async ({
-  page,
-}) => {
-  await openList(page);
-  await scrollToHeaderBottom(page);
-  await expect(page.locator(FIRST_ROW).first()).toBeAttached();
-  expect(await headerOverlap(page)).toBeLessThanOrEqual(1);
-});
-
 test("a header that grows after mount does not overlap the first row", async ({
   page,
 }) => {

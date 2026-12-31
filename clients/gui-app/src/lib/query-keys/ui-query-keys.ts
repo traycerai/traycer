@@ -8,14 +8,8 @@ export const uiQueryKeys = {
   /**
    * One host's update observation — HOST-KEYED, one cache entry per machine.
    *
-   * This replaced a single `fleet-update-sweep` key over the joined host list.
-   * The fleet-shaped key looked like the cheaper option and was the more
-   * expensive one, because a cache entry is also a scheduling unit: one key
-   * means one `refetchInterval` for the whole list, so the fastest cadence any
-   * host earned was applied to every host. With twenty machines and one
-   * ten-minute download, the nineteen quiet hosts were each read about three
-   * hundred times instead of about ten — one host's attempt changing every
-   * other host's transport cost, on machines whose owners did nothing.
+   * A shared key would apply the fastest refetch interval across the fleet,
+   * polling idle machines as often as one with an active update.
    *
    * Per-host keys make cadence per-host, which is what the rule ("two seconds
    * only while the host itself reports an active operation") always said. The

@@ -1,4 +1,3 @@
-/** Linear's trigger form as the server describes it, and its list of statuses. */
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import {

@@ -1,13 +1,6 @@
-// Tests for scripts/pre_commit_workspace_checks.sh, the OSS local pre-commit
-// hook. Modeled on the internal monorepo's harness for its own hook test
-// (scripts/__tests__/pre-commit-workspace-checks-cache.test.mjs): stub `bun`
-// and `git` as shell functions inside the SAME bash process that sources the
-// hook, and log every `bun`/`bun x` invocation's argv, NUL-delimited so an
-// empty argument can't be lost, to a file the test reads back afterward.
-//
-// The hook iterates candidate base refs `origin/main main HEAD~1` (in that
-// order) via `git rev-parse --verify`; the stub here verifies only
-// `origin/main`, matching a normal clone with a remote.
+// Source the hook in the same shell as the bun and git stubs.
+// NUL delimiters preserve empty arguments. Of the candidate base refs
+// (origin/main, main, HEAD~1), only origin/main verifies here.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -31,20 +24,13 @@ import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "pre_commit_workspace_checks.sh");
 
-// Logs every `bun`/`bun x` call's argv. `git` is stubbed separately below so
-// only `origin/main` verifies as a base ref, and everything else about git
-// (rev-parse --show-toplevel) returns the fixture root.
-//
-// Unlike the internal hook, the OSS local lane also invokes bun DIRECTLY on
-// a script path (`bun scripts/lint-changed-files.mjs <base>`), not only as
-// `bun run ...` / `bun x ...`, so the stub accepts that shape too.
+// The local lint step invokes bun directly on lint-changed-files.mjs.
 const BASH_PRELUDE = [
   "set -euo pipefail",
   "bun() {",
   '  case "${1-}" in run|x|*.mjs) ;; *) return 97 ;; esac',
   '  printf "%s\\0" "$#" >> "$WORKSPACE_CHECK_CALLS"',
   '  for argument do printf "%s\\0" "$argument" >> "$WORKSPACE_CHECK_CALLS"; done',
-  // `nx show projects --affected` answers from WORKSPACE_CHECK_AFFECTED.
   '  if [ "${2-}" = "nx" ] && [ "${3-}" = "show" ]; then printf "%s" "${WORKSPACE_CHECK_AFFECTED:-[]}"; fi',
   "}",
   "git() {",
@@ -213,14 +199,12 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
 
     expect(result.status, result.stderr).toBe(0);
 
-    // `bun scripts/lint-changed-files.mjs origin/main`
     expect(
       hasArgs(calls, "scripts/lint-changed-files.mjs", "origin/main"),
     ).toBe(true);
     // `bun run format`: a run by hand checks everything, whatever is staged.
     expect(hasArgs(calls, "run", "format")).toBe(true);
     expect(anyArgvContains(calls, "oxfmt")).toBe(false);
-    // `bun x nx affected --target=compile --base=origin/main ...`
     const compileCall = calls.find(
       (args) =>
         args[0] === "x" &&
@@ -231,8 +215,6 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     );
     expect(compileCall).toBeDefined();
 
-    // The affected set was asked for protocol only, and with protocol not
-    // in it nothing builds.
     expect(
       hasArgs(
         calls,
@@ -247,7 +229,6 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     expect(anyArgvContains(calls, "--targets=compile,build")).toBe(false);
     expect(hasArgs(calls, "run", "build")).toBe(false);
 
-    // The machine-wide slot was actually acquired: its lock file exists.
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
   });
 
@@ -367,7 +348,6 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     );
     expect(compileBuildCall).toBeDefined();
 
-    // `bun run format:check`, never `bun run format`
     expect(hasArgs(calls, "run", "format:check")).toBe(true);
 
     // CI never sources machine-slot.sh, so no lock file is created.

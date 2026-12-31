@@ -1548,7 +1548,6 @@ describe("<TabStrip />", () => {
       onSplit: undefined,
     });
 
-    // Double-clicking the strip-end container itself (not a tab) opens a blank.
     fireEvent.doubleClick(screen.getByTestId("tab-strip-end"));
 
     expect(onOpenBlankTab).toHaveBeenCalledWith("group-1");
@@ -1716,10 +1715,7 @@ describe("<TabStrip />", () => {
 });
 
 /**
- * A shell's tab used to draw lucide `Activity` - a glyph no other shell surface
- * uses - so the strip was the one place a watcher did not look like a watcher.
- * It reads the same live record the tab TITLE already resolves, so the icon and
- * the name in one tab can never disagree.
+ * Read the shell glyph and title from the same live record so they agree.
  */
 describe("<TabStrip /> shell output tabs", () => {
   const EPIC_ID = "epic-1";

@@ -34,15 +34,10 @@ export interface NotificationCenterArrivalsResult {
  *   positional comparison to find - it must be detected per-`feedId`, not by
  *   key membership. A retitle (same `feedId`, unchanged `occurrenceKey`)
  *   never reaches this branch, since the keys are equal.
- * - A brand-new `feedId` (absent from `previousEntries` entirely) counts only
- *   if it sorts ahead of wherever the previous front `feedId` of ITS OWN PLANE
- *   now sits: a genuine live arrival is always the newest thing in its lane's
- *   chronological order, while an appended older page (Load more attention /
- *   Load older activity) can only ever land after everything already loaded.
- *   The reference point is the previous front's `feedId` (not its occurrence
- *   key), since a recurring front row keeps its `feedId` even as its own key
- *   changes - this keeps the positional split well-defined even when the
- *   front row itself recurred in the same update.
+ * - A new `feedId` counts only before the first surviving prior row in
+ *   its plane. Older pages append after that boundary. A recurrence can
+ *   change an occurrence key but preserves the `feedId`. With no survivors,
+ *   treat the new rows as a baseline.
  *
  * ## Why the positional rule is PER PLANE
  *

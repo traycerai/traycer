@@ -24,8 +24,6 @@ beforeEach(() => {
 
 describe("applyEnvOverrides - POSIX key matching (case-sensitive, unchanged)", () => {
   it("treats `PATH` and `Path` as distinct keys (no case-folding)", () => {
-    // On POSIX a `PATH` override does NOT touch an existing `Path`; both keys
-    // coexist. This locks the current behavior against the win32 change below.
     expect(applyEnvOverrides({ Path: "orig" }, { PATH: "new" })).toEqual({
       Path: "orig",
       PATH: "new",
@@ -55,9 +53,6 @@ describe("applyEnvOverrides - win32 key matching (case-insensitive)", () => {
   });
 
   it("replaces an existing `Path` value in place when overriding `PATH`", () => {
-    // The real key on Windows is `Path`; a Settings->Shell override keyed
-    // `PATH` must update THAT value, not add a second colliding key. The
-    // original key's casing is preserved (replace in place).
     const result = applyEnvOverrides({ Path: "orig" }, { PATH: "new" });
     expect(pathKeys(result)).toEqual(["Path"]);
     expect(result).toEqual({ Path: "new" });
@@ -84,8 +79,6 @@ describe("applyEnvOverrides - win32 key matching (case-insensitive)", () => {
   });
 
   it("keeps a single PATH-like key when several overrides target it", () => {
-    // Two overrides both naming PATH in different casings must still collapse
-    // onto the one existing key - never leave `Path`, `PATH` and `path` all set.
     const result = applyEnvOverrides(
       { Path: "orig" },
       { PATH: "first", path: "second" },
@@ -95,8 +88,6 @@ describe("applyEnvOverrides - win32 key matching (case-insensitive)", () => {
   });
 
   it("matches non-PATH vars case-insensitively too (Windows env semantics)", () => {
-    // The win32 rule is general to the env object, not special-cased to PATH:
-    // an inherited `Temp` is replaced by a `TEMP` override in place.
     const result = applyEnvOverrides({ Temp: "old" }, { TEMP: "new" });
     expect(Object.keys(result)).toEqual(["Temp"]);
     expect(result.Temp).toBe("new");

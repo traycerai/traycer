@@ -24,9 +24,8 @@ export const SYSTEM_LABEL_NAME_REFUSAL =
 
 /**
  * Whether `name` gives a label a system label's name it did not have. A label
- * that already has one keeps it through a recolour: Factory was free until
- * the menu listed it as a system label. `currentName` is `null` for a new
- * label.
+ * that already has one keeps it through a recolour. For a new label,
+ * pass `null` as `currentName`.
  */
 export function refusesSystemLabelName(
   name: string,

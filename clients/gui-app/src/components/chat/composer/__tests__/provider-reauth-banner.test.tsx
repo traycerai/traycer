@@ -942,13 +942,6 @@ const ANTIGRAVITY_ACP_AUTH_CAP: ProviderLoginCapability = {
   selfOpensBrowser: null,
 };
 
-// The unreachable case this used to model: an old host's payload cannot
-// decode with `terminalLogin` genuinely absent - the v6 -> v7 upgrade bridge
-// (`registry.ts`) fills it to `null` on that exact hop. What DOES leave
-// `providerSupportsTerminalLogin` reading "not a terminal-login provider" for
-// a real reason is the provider's whole `loginCapability` being `null`
-// (Cursor, Traycer) - the case below.
-
 function copilotState(
   loginCapability: ProviderLoginCapability | null,
 ): ProviderCliState {
@@ -1497,14 +1490,6 @@ describe("<ProviderReauthBanner />", () => {
     expect(screen.queryByText(/sign-in code/)).toBeNull();
   });
 
-  // Row 2: a provider whose whole `loginCapability` is `null` (Cursor,
-  // Traycer, or any CLI with no OAuth session to reconnect) makes the
-  // helper's optional chain yield `undefined` for `terminalLogin` -
-  // `providerSupportsTerminalLogin` must read that as "not a terminal-login
-  // provider" the same as an explicit `null`. copilotState's own capability
-  // has real `oauthArgs`, so a null capability here also exercises the "no
-  // reconnect method at all" branch rather than the headless button; assert
-  // on the absence of the terminal button, which is Row 2's actual claim.
   it("shows the pack's preparing state instead of the terminal button while the provider cannot spawn", () => {
     render(
       <ProviderReauthBanner
@@ -1540,6 +1525,9 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeNull();
   });
 
+  // A null capability rules out both terminal and headless login.
+  // The v6 to v7 bridge fills a missing terminalLogin with null, so
+  // pass null for the whole capability to exercise the optional chain.
   it("does not offer 'Sign in from a terminal' when loginCapability is null", () => {
     render(
       <ProviderReauthBanner

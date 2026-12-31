@@ -221,7 +221,6 @@ function useTripServers(
   return { query, arrived };
 }
 
-/** Discord's part of the Connectors list. */
 export function useDiscordListing(
   page: ConnectorListPage,
   services: ConnectorServicesResult,
@@ -381,7 +380,6 @@ type DiscordWorkShown = Pick<
   "adding" | "cancelFailed" | "failed" | "trip"
 >;
 
-/** What is under way or did not go through, on the server's row or a new one. */
 function openWork(args: WorkFacts): DiscordWorkShown {
   const { connect, again } = args;
   const { attempt, work } = connect;

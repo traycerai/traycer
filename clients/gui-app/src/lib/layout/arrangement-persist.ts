@@ -38,15 +38,8 @@ import type { ToolbarRegionId } from "@/lib/layout/region-id";
 import { mergeOrder } from "@/lib/order-merge";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 
-/**
- * Both sides of the arrangement's durability boundary: the invariants any
- * arrangement is held to, and the field-by-field read of one some build of the
- * app wrote.
- *
- * One module rather than two, because the write path runs the same
- * normalisation the rehydrate ends in - a drag that lands impossibly is
- * repaired where a persisted blob would be, rather than only on the next start.
- */
+// Writes and rehydration share normalization so an invalid drop is repaired
+// immediately, before a restart.
 
 /**
  * An arrangement held to every invariant its type states: each toolbar region
@@ -91,7 +84,6 @@ export function normalizeArrangement(
   return sameArrangement(arrangement, next) ? arrangement : next;
 }
 
-/** The stored list when normalising did not move anything, so its identity survives. */
 function keptOrder<Id extends string>(
   stored: ReadonlyArray<Id>,
   normalized: ReadonlyArray<Id>,
@@ -114,7 +106,6 @@ function withoutAutomaticLimits(
   return kept.length === entries.length ? limits : Object.fromEntries(kept);
 }
 
-/** {@link keptOrder} for the rail, which is entries rather than ids. */
 function keptEntries(
   stored: ReadonlyArray<RailEntry>,
   normalized: ReadonlyArray<RailEntry>,
@@ -197,17 +188,10 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
     providerLimits: persistedProviderLimits(stored.providerLimits),
     shownProfiles: persistedShownProfiles(stored.shownProfiles),
     usageHost,
-    // The two fields a pre-L-156 record cannot have written, read against what
-    // that record MEANT rather than against today's defaults (L-161).
-    //
-    // That build had one `usageHost` for both readings and drew the header
-    // pair at the right end ("Top bar - right, before the icons"), so
-    // `usageHost: "header"` said: both readings up, no strip, gauge on the
-    // right. Resolving the absent fields to the shipped defaults would give
-    // that user a status bar back with the readout in it and move their gauge
-    // across the window. This is the only place that can tell a record
-    // predates the split - an absent field - so the carry lives here and
-    // nothing downstream has to know about it.
+    // Without resourceHost, a stored header choice placed both readings
+    // on the right of the header. Preserve that placement here while the
+    // missing field is detectable. Defaults would restore the strip and
+    // move the usage gauge to the left.
     usageSide: persistedSide(
       stored.usageSide,
       legacyHeaderPair ? "right" : DEFAULT_ARRANGEMENT.usageSide,
@@ -360,9 +344,8 @@ function persistedIds<Id extends string>(
  * no re-insertion - a region missing from BOTH clusters is put back by
  * `normalizeArrangement`, which is the only place that can see both.
  *
- * "Known" is `TOOLBAR_REGION_IDS`, so an id this build retired - `agent`,
- * deleted by L-136 - is dropped here rather than migrated away, and the
- * remaining members keep their stored order.
+ * Filter against TOOLBAR_REGION_IDS so retired ids such as `agent` fall
+ * out without migrating or reordering the other members.
  */
 function persistedCluster(
   value: unknown,
@@ -388,7 +371,7 @@ function persistedProviderIds(
   });
 }
 
-/** The stored actions this build knows, once each and in the menu's order. */
+/** Keep known selected actions once each in menu order. */
 function persistedTaskTitleActions(
   value: unknown,
 ): ReadonlyArray<TaskTitleActionId> {
@@ -406,11 +389,8 @@ function persistedWindowKeys(value: unknown): ReadonlyArray<string> {
 }
 
 /**
- * One provider's picks: the key list and nothing else, since an empty list IS
- * Automatic. A record written before the field was dropped carries an
- * `automatic` boolean; it is ignored rather than rejected, because the only
- * thing it ever said was whether the list was empty, which the list says. The
- * store is unreleased, so there is no migration to write.
+ * An empty key list means Automatic. Ignore the redundant `automatic`
+ * boolean in older records without rejecting the selection.
  */
 function persistedLimitSelection(
   value: unknown,
@@ -477,12 +457,7 @@ function persistedSide(value: unknown, fallback: EdgeSide): EdgeSide {
   return value === "left" || value === "right" ? value : fallback;
 }
 
-/**
- * The stored tab strip placement, kept verbatim when it names one of the
- * three values this build knows (L-133); no legacy carry, because no record
- * has ever written another meaning for this key - it names nothing else, on
- * any build, before or after this one.
- */
+/** This key has no legacy meaning that requires translation. */
 function persistedTabStripPlacement(
   value: unknown,
   fallback: TabStripPlacement,
@@ -527,7 +502,6 @@ function persistedWideReadingWidthPx(value: unknown, fallback: number): number {
   );
 }
 
-/** The remembered set, holding only ids this build has a reading for (L-160). */
 function persistedBarRegionIds(value: unknown): ReadonlyArray<BarRegionId> {
   if (!Array.isArray(value)) return DEFAULT_ARRANGEMENT.statusBarParked;
   const parked = BAR_REGION_IDS.filter((region) =>
@@ -536,7 +510,6 @@ function persistedBarRegionIds(value: unknown): ReadonlyArray<BarRegionId> {
   return parked.length === 0 ? DEFAULT_ARRANGEMENT.statusBarParked : parked;
 }
 
-/** Which bar a stored reading names, or the one it ships in (L-156). */
 function persistedBarHost(value: unknown, fallback: BarHost): BarHost {
   return value === "status-bar" || value === "header" ? value : fallback;
 }
@@ -568,8 +541,7 @@ export function readRailEntries(
     if (entry.kind === "divider") {
       return [{ kind: "divider", id: entry.id }];
     }
-    // A stack's id names its members; `normalizeRail` keeps the ones that
-    // still stand side by side (L-166, L-181).
+    // The stack id names its members. normalizeRail checks their adjacency.
     if (entry.kind === "stack") {
       return [{ kind: "stack", id: entry.id }];
     }

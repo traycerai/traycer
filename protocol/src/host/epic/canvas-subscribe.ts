@@ -2,9 +2,9 @@
  * `canvas.subscribe@1.0` - per-canvas layout and live presence stream on records.
  *
  * Replaces Yjs `artifact.subscribe` for canvas artifacts when the host runs
- * with the records + push hub switch enabled. The host owns the
- * `RecordsHostClient` read/write state, per-session undo/redo history, and
- * passing task presence (live cursors and live drag positions).
+ * with the records + push hub switch enabled. The host owns Records reads,
+ * writes and live presence. The host manages undo and redo history at
+ * @1.0 and the client manages it at @1.1.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";

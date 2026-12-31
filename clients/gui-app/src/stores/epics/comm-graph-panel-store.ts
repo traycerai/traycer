@@ -1,11 +1,9 @@
 /**
  * Persisted width of the communication-graph detail panel.
  *
- * One px width shared by every comm-graph tile, the same bargain the epic
- * sidebar strikes (`left-panel-store`): the panel is one surface wherever it
- * appears, so its width is a user layout preference, not per-tile view
- * chrome. The resize handle additionally caps the live drag at half the tile
- * so the canvas always keeps space; the render-time `max-w-[50%]` mirrors it.
+ * All tiles share width and directory visibility. In a side-by-side layout,
+ * the resize handle follows the CSS cap of half the tile or 640 px,
+ * whichever is smaller, so the canvas keeps at least half the tile.
  */
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
@@ -37,11 +35,6 @@ interface CommGraphPanelStore {
   readonly panelWidthPx: number;
   readonly setPanelWidthPx: (widthPx: number) => void;
   /**
-   * Whether the office's directory panel is showing. One flag for every tile,
-   * the same bargain the width above strikes: the directory is one surface
-   * wherever it appears, so having it open is a layout preference rather than
-   * per-tile view chrome.
-   *
    * Open by default - a scaled office is unreadable without the list of who is
    * in it, and a person who does not want it closes it once.
    */
@@ -87,9 +80,7 @@ export const useCommGraphPanelStore = create<CommGraphPanelStore>()(
             typeof widthPx === "number"
               ? clampCommGraphPanelWidthPx(widthPx)
               : current.panelWidthPx,
-          // A non-boolean cannot be believed either way round, and "the
-          // directory is missing and I cannot get it back" is the worse of the
-          // two failures - so anything unreadable opens it.
+          // Invalid persisted values preserve the current visibility.
           directoryOpen:
             typeof directoryOpen === "boolean"
               ? directoryOpen

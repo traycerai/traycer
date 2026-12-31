@@ -151,9 +151,6 @@ describe("retryClosedChatSessions", () => {
       "wake-resume",
     );
 
-    // Both were attempted; the broken one is back in "closed" (NOT stranded in
-    // "connecting") with its fatal close preserved, so a later pulse can try
-    // again; the healthy one re-dialed despite the earlier throw.
     expect(attempted).toEqual([broken.handle, healthy.handle]);
     expect(broken.handle.store.getState().connectionStatus).toBe("closed");
     expect(broken.handle.store.getState().fatalClose?.code).toBe(

@@ -182,10 +182,7 @@ vi.mock("@tanstack/react-router", () => ({
     options: { parseSearch: testState.parseSearch },
     // A GETTER, because the real router's `state.location` is live: reading it
     // twice across a navigation must not hand back the first value. Capturing
-    // the object once let a test mutate `testState.routerLocation` and still be
-    // served the stale location - a shape production cannot produce, and one
-    // that hid whether the marker below was really being read off the current
-    // location.
+    // the object once would hide changes to the current location marker.
     get state() {
       return {
         location: testState.routerLocation,
@@ -492,11 +489,8 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
   it("lets an escape-hatch navigation made before hydration outrank the desktop restored route", () => {
     // The Settings tab is the phone's Settings; a wider window shows the modal.
     setWindowWidth(PHONE_WIDTH);
-    // THE REGRESSION, in the arm where this bridge DOES see the commit: the
-    // press landed after it mounted but before Windows hydration. The restored
-    // route must stand down for a navigation that declares itself. (The arm
-    // where the press happens on the first boot surface - before this bridge
-    // exists at all - is the case below it, which never observes anything.)
+    // Here the mounted bridge observes the commit before hydration. The
+    // current-location tests also cover commits missed by the subscription.
     testState.hydrated = false;
     seedRestoredRoute("/epics/epic-1/tab-1?focusPaneId=p1");
     // `rerender`, never a second `render`: a second mount is a second bridge
@@ -599,14 +593,9 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     // A cold launch REPLACES to `/` with no user input at all: every protected
     // route runs `requireSignedIn` (`src/lib/router-auth.ts`), which redirects
     // while the auth store is still `signed-out` and stored tokens validate.
-    // An earlier attempt latched on ANY pre-hydration commit, which vetoed the
-    // restore and stranded the window on the landing page instead of the tab it
-    // had at shutdown. `persistent-history.ts` refuses to persist that same
-    // transient `/` for exactly this reason.
-    //
-    // It is pinned here even though this bridge mounts too late to see that
-    // redirect today, because "mount it earlier" is a standing temptation on
-    // this file - and it is the change that makes this reachable.
+    // Mounting the bridge earlier could expose this redirect. Treating it as
+    // user navigation would veto restore and strand the window on the landing
+    // page. `persistent-history.ts` also skips this transient `/`.
     testState.hydrated = false;
     seedRestoredRoute("/epics/epic-1/tab-1?focusPaneId=p1");
 
@@ -1021,8 +1010,6 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     expect(testState.replaceCalls).toEqual([]);
   });
 
-  // The same "read off the current location, never observed" case, with both
-  // boot-escape markers on the location.
   it("honours a desktop-menu escape-hatch marker (both markers) on the current location even if the commit was never observed", () => {
     testState.hydrated = false;
     seedRestoredRoute("/epics/epic-1/tab-1");

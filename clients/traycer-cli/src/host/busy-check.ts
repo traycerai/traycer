@@ -23,9 +23,8 @@ type RestartVerdict = "no-host" | "idle" | "busy" | "unverifiable";
  * Throws `E_HOST_BUSY` when a LIVE host has work in progress, or when a
  * host's idle/busy state can't be determined (fail-safe): a `pid.json` that
  * is there but cannot be read or parsed, or one that names an endpoint the
- * probe may not dial. Returns (so the caller proceeds) only when there is
- * provably no live host to protect: no pid.json, or a pid.json whose process
- * has exited. Callers skip this under `--force`.
+ * probe may not dial. An absent or idle host permits the restart.
+ * Callers skip this check under `--force`.
  *
  * Liveness is judged from pid.json + the process being alive, NOT the OS
  * service-controller status. This is deliberate: in the macOS host-owned

@@ -78,11 +78,8 @@ import {
  * alike, because the palette and epic/tab navigation have handlers wherever
  * the reader is.
  *
- * The BROWSER-SCOPED rows are literal tokens, because they are not app
- * bindings at all: they are what a browser does with those keys, and the
- * rebinding UI warns (through `browserScopedChordLabel`) that a focused tile
- * swallows them. The APP-FORWARDED rows are derived from the reader's LIVE
- * bindings instead - see {@link reservedBrowserChordsFor}.
+ * Browser shortcuts are fixed. The rebinding UI uses browserScopedChordLabel
+ * to warn that a focused tile claims them even after an app rebind.
  */
 const BROWSER_SCOPED_CHORDS: readonly BrowserViewReservedChord[] = [
   { token: "mod+w", command: "closeTab" },
@@ -90,17 +87,8 @@ const BROWSER_SCOPED_CHORDS: readonly BrowserViewReservedChord[] = [
   { token: "mod+l", command: "focusAddressBar" },
 ];
 
-/**
- * The app actions main replays into the host renderer, by ACTION rather than by
- * chord.
- *
- * A token here would be the action's DEFAULT chord, and a reader who rebinds or
- * unbinds one of these gets the worst of both: the renderer's live registry is
- * out of the input path while a guest has focus, so their configured
- * replacement reaches the page while the stale default still fires the action.
- * Naming the action and resolving it at registration is what keeps the reserved
- * set and the bindings the same fact.
- */
+// Resolve live bindings by action. With a native guest focused, the renderer
+// cannot correct stale defaults or recover rebound chords sent to the page.
 const APP_FORWARDED_ACTIONS: readonly ActionId[] = [
   "app.palette.open",
   "tab.reopen",
@@ -125,24 +113,10 @@ export function isNativeOnlyBrowserAction(action: ActionId): boolean {
 }
 
 /**
- * The Start Page panel's own, forwarded for the surface that created the
- * problem: a panel browser tab is a native guest, so `terminalPolicy: "app"` -
- * which is about an xterm swallowing a chord - does nothing here and the app
- * renderer never sees the key. Without these, a reader inside a focused panel
- * browser cannot open a tab of either kind, collapse or maximize the panel,
- * close its tabs or reach one by number, while the browser-scoped rows all
- * still work.
- *
- * COMPLETENESS is the property, not the list. This must name every action the
- * panel registers a handler for under the same surface gate
- * (`landing-terminal-panel.tsx`), minus the ones a browser-scoped row already
- * claims - `tab.new` (⌘T) and `tab.close` (⌘W), which belong to the tile - and
- * minus the ones {@link APP_FORWARDED_ACTIONS} already covers surface-
- * independently (`tab.next` / `tab.prev`). Three of them were added and
- * the omission of the other three was invisible for exactly the reason a
- * mechanism-shaped rule always is: nothing compares this list against the
- * panel's registrations. `forwards every chord the panel registers under the
- * same surface gate` in this module's suite is that comparison.
+ * Native guests intercept keys before the renderer, so terminalPolicy
+ * cannot help. Cover all gated panel actions except browser shortcuts
+ * (new and close tab) and shared app actions (next and previous tab).
+ * The registration test scans `landing-terminal-panel.tsx` for omissions.
  *
  * Forwarded only WHILE the Start Page surface is active, which is the same gate
  * the panel registers their handlers under (`useLandingTerminalSurfaceActive`).
@@ -150,11 +124,7 @@ export function isNativeOnlyBrowserAction(action: ActionId): boolean {
  * replayed key would reach a renderer with no handler for it, so the chord
  * would be taken from the page - a canvas guest's ⌘J, say - for nothing.
  *
- * That was a claim about this file's INPUT before it was true of the storage.
- * Main kept one array for the whole app, so the last window to register set
- * the policy for every window: the sentence above read as a description of the
- * system and was really a requirement on it. Main now keys the table by the
- * sender window (`browser-view-chords.ts`), which is what makes it true.
+ * Main keys the table by sender window so each window keeps its own policy.
  */
 const LANDING_FORWARDED_ACTIONS: readonly ActionId[] = [
   "app.browser.new",
@@ -171,22 +141,9 @@ const LANDING_FORWARDED_ACTIONS: readonly ActionId[] = [
  */
 const LEADER_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
-/**
- * The tokens ONE forwarded action reserves, given the reader's live binding.
- *
- * A leader action's binding is not a chord - it is a modifier MASK (`"mod"`),
- * matched against the digit the reader actually pressed
- * (`matchDigitAction`). Reserving it verbatim would put a modifier-only token
- * in main's table, which matches no keystroke, and in the streamed half's
- * token set, which is compared against `resolveMatchingChord(event)` - a full
- * chord like `mod+1`. Either way ⌘1-⌘9 stay the page's.
- *
- * So a leader expands to its nine real chords, and it expands HERE rather than
- * at either call site. Shared rows expand identically for native and streamed
- * guests. The kind comes from the action's declaration (`ACTION_META`), so it
- * is not restated per action. Native-only rows use this expansion too, but are
- * excluded from the streamed policy.
- */
+// A digit leader binds a modifier mask that cannot match a full keystroke.
+// Expand it here to the nine chords used by native and streamed guests.
+// Native-only actions use the same expansion but stay out of streamed policy.
 function forwardedTokensFor(
   action: ActionId,
   chord: ChordString,

@@ -52,10 +52,8 @@ export function providerRailStatusLabel(status: ProviderRailStatus): string {
 }
 
 /**
- * Matches on the name the rail actually RENDERS plus the wire id, so both
- * "Traycer Inference" and "traycer" find the same row - `providerDisplayName`
- * overrides the protocol's display name for that one provider, and matching the
- * protocol string instead would leave the visible words unsearchable.
+ * Search both the wire ID and providerDisplayName so the alternate
+ * label "Traycer Inference" and "traycer" find the same provider.
  *
  * Descriptions are deliberately not searched: the rail never shows them, and a
  * row surfacing for text you cannot see reads as a bug rather than a match.

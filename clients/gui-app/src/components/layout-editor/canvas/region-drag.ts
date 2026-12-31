@@ -26,10 +26,8 @@ import { getLayoutSnapshot } from "@/stores/layout/layout-store";
  */
 
 /**
- * The markers live in `canvas-attributes.ts`, a leaf with no imports, because
- * the surfaces that stamp them are app surfaces and must not pull this module's
- * graph in to read a string. Re-exported here so the editor's own
- * callers keep one import.
+ * Keep marker strings in canvas-attributes.ts so app surfaces need no
+ * editor dependencies. Re-export them here for editor callers.
  */
 export { LAYOUT_CLUSTER_ATTRIBUTE, LAYOUT_MEMBER_ATTRIBUTE };
 
@@ -79,31 +77,14 @@ export function armCanvasDrag(input: {
 /**
  * The siblings a press can reorder against, and the box they are laid out in.
  *
- * The scope is the PRESSED member's own container - the element the surface
- * marked `data-layout-cluster` - and never an ancestor found by counting
- * members upwards. One group is drawn in two containers whenever a
- * dock region is sized to Chip: that region stands in the composer's compact
- * strip while its full-size siblings stay in the dock, with the whole
- * transcript between them. A scope resolved by walking up would then be the
- * tile root, where the axis is inferred across that gap, the clamp is the
- * whole tile and the drawn order is not the stored order.
+ * Use the pressed member’s data-layout-cluster for siblings and clamping.
+ * A display: contents wrapper has no box, and a group may span the dock
+ * and compact strip. Measuring across the transcript would distort the
+ * axis, bounds and order. Reorder only group members inside this cluster
+ * and drop by id. A single member cannot reorder.
  *
- * So a gesture reorders what is drawn beside it and nothing else: the members
- * in the other container are simply not part of it, and the drop still places
- * by id, so the region the user had hold of is the one that moves. A container
- * holding a single member yields one item, which `armLayoutDrag` refuses -
- * there is nothing there to reorder against.
- *
- * The container is also the clamp, for every group and not only for the model
- * chip the plan singles out: no member can change which cluster it is in -
- * `normalizeArrangement` puts one back that tries - so pulling any of them
- * out has to give a quarter of the way and spring back rather than promising
- * a drop that would be undone (L-29).
- *
- * Marked rather than computed, because the DOM alone cannot tell a layout
- * container from a wrapper: the composer's toolbars put each item inside a
- * `display: contents` span, so a member's parent is not the box it is laid out
- * in, and only the surface drawing the row knows which element that is.
+ * Normalization prevents a change of cluster, so allow only quarter travel
+ * past the edge and spring back.
  */
 function resolveGroup(
   node: HTMLElement,

@@ -180,8 +180,7 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => testState.navigateNested,
 }));
 
-// The artifact panel now hosts a search box; keep its host query inert so these
-// tree-focused tests need no QueryClient. An empty query renders no results.
+// Keep search idle so tree tests need no QueryClient.
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   useEpicSearchArtifacts: () => ({
     computerNeeded: false,
@@ -495,10 +494,7 @@ function prepareCloseTestCanvasTabs(
 
 // Deliberately omits raw `openTileInTab`: a regression back to calling it
 // directly instead of the `prepare*FocusTarget` boundary throws (`... is not
-// a function`) instead of silently passing. `closeCanvasTab` IS present here
-// (the bulk-delete boundary batches through it deliberately - see file
-// header), backed by the real `closeTab` reducer against `canvasByTabId` so
-// `getCurrentNestedFocusTarget` in production code computes a real result.
+// a function`) instead of silently passing.
 vi.mock("@/stores/epics/canvas/store", () => ({
   trackOpenedCanvasTile: testState.trackOpenedCanvasTile,
   findOpenArtifactInTab: (tabId: string, nodeId: string) => {

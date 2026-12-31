@@ -15,18 +15,8 @@ export const USAGE_SUMMARY_LOCAL_ONLY_MAJOR = 2;
 /**
  * Whether this host can be asked for the local usage reader directly.
  *
- * The consequence of getting this wrong is unusually sharp, and it is why the
- * predicate exists rather than the call site testing a version inline. Every
- * other selector in this program rides a lenient schema, so sending it to an
- * old host is harmless - the key is dropped and the released behaviour runs.
- * Here the old host's request schema is `.strict()`, so the whole request is
- * REJECTED: send `plane` to a `@1.0` peer and the usage panel fails outright
- * rather than degrading. The negotiated-version gate is the mechanism, not a
- * second belt on one.
- *
- * FAILS CLOSED on both non-version answers - `false` (handshook, method
- * absent) and `null` (unknown). Refusing strands nothing: the manifest
- * arriving re-renders the reader and the panel resolves.
+ * Fail closed when the method is absent (false) or the manifest is unknown
+ * (`null`). The reader reevaluates when the manifest arrives.
  */
 export function negotiatedUsageServesLocalOnly(
   version: SchemaVersion | null | false,

@@ -54,14 +54,9 @@ const openedSessions: ArtifactIndexSession[] = [];
 
 interface Rig {
   readonly session: ArtifactIndexSession;
-  readonly lane: FakeEpicIndexLane;
   load(key: EpicIndexLevelKey, start: number, end: number): void;
-  /** Runs what the session scheduled: reads of what the lane changed. */
-  settle(): void;
   /** Pins the artifact's row and settles everything the session scheduled. */
   pin(artifactId: string): EpicIndexPinnedRow;
-  /** The answer of a pin held already, with no level read again. */
-  pinnedNow(artifactId: string): EpicIndexPinnedRow;
   layout(
     writes: IndexWrites,
     ...expanded: readonly string[]
@@ -86,8 +81,6 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
   };
   return {
     session,
-    lane,
-    settle: flush,
     load: (key, start, end) => {
       session.holdLevel(key).setWindow({ start, end });
       flush();
@@ -95,12 +88,6 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
     pin: (artifactId) => {
       session.acquirePin(artifactId, "row");
       flush();
-      const view = readArtifactPin(session, artifactId, "row");
-      if (view.state !== "live")
-        throw new Error(`${artifactId} has no live pin`);
-      return view.row;
-    },
-    pinnedNow: (artifactId) => {
       const view = readArtifactPin(session, artifactId, "row");
       if (view.state !== "live")
         throw new Error(`${artifactId} has no live pin`);

@@ -15,10 +15,8 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-// support/__tests__ -> shared -> clients -> traycer root
 const ISSUE_TEMPLATE_DIR = join(THIS_DIR, "../../../../.github/ISSUE_TEMPLATE");
 
-/** Field ids that issue-reporter.ts currently prefills on bug_report.yml. */
 const BUG_REPORT_CLIENT_FIELD_IDS = [
   "component",
   "version",
@@ -37,7 +35,6 @@ const FEATURE_REQUEST_CLIENT_FIELD_IDS = [
 /** Field ids `buildPublicDraftFields` prefills on general.yml (ticket 07's "other" route). */
 const GENERAL_CLIENT_FIELD_IDS = ["details"] as const;
 
-/** Literal hardcoded in issue-reporter.ts as the component prefill value. */
 const DESKTOP_APP_COMPONENT = "Desktop app";
 
 interface IssueFormField {

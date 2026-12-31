@@ -74,12 +74,10 @@ export function TableHeads(props: {
   );
 }
 
-/** The box over the boxes of a table's rows. */
 interface TickAll {
   /** How many rows can be ticked. */
   readonly of: number;
   readonly ticked: number;
-  /** "Select all skills shown". */
   readonly words: string;
   readonly disabled: boolean;
   /** Ticks them all, or none while any is ticked. */
@@ -266,7 +264,6 @@ export function TableSpan(props: {
   );
 }
 
-/** Folds a heading's rows away. */
 interface TableFold {
   readonly folded: boolean;
   readonly onToggle: () => void;
@@ -318,7 +315,6 @@ export function TableGroupHeading(props: {
   );
 }
 
-/** What a table does with a press on one of its rows. */
 export type OpenRow = (press: MouseEvent<HTMLElement>) => void;
 
 /**

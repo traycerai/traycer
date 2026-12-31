@@ -315,17 +315,9 @@ function useWholeListExport(source: "host" | "recovery") {
               if (firstArtifact === undefined) {
                 throw new Error("Select at least one artifact to export.");
               }
-              // Artifact-room docs are only materialized while leased, and export is
-              // the one fragment reader with no editor mounted behind it. Take a lease
-              // per artifact for the duration of the read - without one, exporting a
-              // body nobody has opened in this session reads as "still loading".
-              //
-              // ONE lease at a time, and the body is serialized before the next is
-              // materialized. Holding them all was the byte spike the accountant
-              // exists to prevent: a lease is what keeps a room resident, so retaining
-              // every hold until the build made the whole selection hot at once, with
-              // no bound on how much a user may select. Sequential MATERIALIZATION was
-              // never the property that mattered - sequential RETENTION is.
+              // Export leases Markdown bodies without mounting an editor.
+              // Release each lease after serialization so the selection does
+              // not keep all the rooms resident at once.
               const current = epicHandle.store.getState();
               if (
                 input.includeNested &&
@@ -381,12 +373,8 @@ function useWholeListExport(source: "host" | "recovery") {
                 const hold = await holdArtifactBody(
                   epicHandle,
                   artifact.id,
-                  // NO LINGER. The release below was already ordered before the next
-                  // materialize, but the lease bridge answers a last release by arming
-                  // the 60s cooldown - a bet that the user is coming back to this
-                  // body. An export reads each body once and moves on, so that bet is
-                  // known wrong here, and taking it left every already-serialized body
-                  // hot behind the one this loop thought was the only resident.
+                  // Export reads each body once. Skip the 60s cooldown so
+                  // finished bodies need not stay resident during later reads.
                   "immediate",
                   null,
                 ).catch((cause: unknown) => {
@@ -413,11 +401,7 @@ function useWholeListExport(source: "host" | "recovery") {
                     markdown: serializeArtifactMarkdown(hold.fragment),
                   });
                 } finally {
-                  // Before the next materialize, so at most one body is resident -
-                  // including on the throw path, where the loop is abandoned. The
-                  // `"immediate"` retention above is the other half of that claim:
-                  // ordering the release early bounds nothing on its own if the
-                  // release only arms a cooldown.
+                  // Release before the next read, even on serialization errors.
                   hold.release();
                 }
               }
@@ -433,11 +417,7 @@ function useWholeListExport(source: "host" | "recovery") {
                 archiveTitle: input.archiveTitle ?? firstArtifact.title,
               });
               checkAuthority();
-              // No leases are held here any more - each was released as its body was
-              // serialized - so `saveBlobToDisk` can block on native OS UI (a save
-              // dialog, a share sheet) the user leaves open for minutes without
-              // pinning a single room. That wait is why holding leases across the
-              // build was worth removing rather than merely bounding.
+              // A native save dialog may block for minutes. Hold no leases.
               return {
                 saved: await saveBlobToDiskWithAdmission(
                   output.blob,

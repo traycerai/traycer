@@ -400,11 +400,9 @@ describe("sandbox setup version card", () => {
     expect(
       screen.getAllByRole("listitem").map((item) => item.textContent),
     ).toEqual(packages);
-    expect(
-      screen.getByText(
-        "This sandbox already has them: they were installed here while the proposal was checked, and Discard does not remove them.",
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      "This sandbox already has them: they were installed here while the proposal was checked, and Discard does not remove them.",
+    );
   });
 
   it.each([
@@ -519,11 +517,9 @@ describe("sandbox setup version card", () => {
     expect(open("Checks").textContent).toBe(
       "Checks3 passed (1 after a fix) · 2 run by the bot, 1 by the host",
     );
-    expect(
-      screen.getByText(
-        'The bot ran these and reported the results. The host ran the ones tagged "host".',
-      ),
-    ).toBeTruthy();
+    screen.getByText(
+      'The bot ran these and reported the results. The host ran the ones tagged "host".',
+    );
     expect(
       screen.getAllByRole("listitem").map((item) => item.textContent),
     ).toEqual([

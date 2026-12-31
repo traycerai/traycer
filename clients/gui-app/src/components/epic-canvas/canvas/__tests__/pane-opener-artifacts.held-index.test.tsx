@@ -206,7 +206,6 @@ async function clickEveryRow(): Promise<void> {
   expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
 }
 
-/** The computer revokes this person's access to the task. */
 function loseAccess(): void {
   rig.task().statusCallbacks().onTransition(
     {
@@ -445,7 +444,6 @@ describe("the pane opener's Artifacts page while the index is held", () => {
   });
 });
 
-/** Gives the task one artifact of its own, as its whole list would. */
 function holdOwnArtifact(epicId: string): void {
   const handle = __getOpenEpicRegistryForTests().peek(epicId);
   if (handle === null) throw new Error("the task has not opened");
@@ -515,7 +513,6 @@ describe("the pane opener's Artifacts page under an index never confirmed", () =
 
     expect(optionNames()).toEqual(["Loading artifacts…"]);
     await clickEveryRow();
-    // Typed text does not filter the waiting row out.
     await typeQuery("alpha");
     expect(optionNames()).toEqual(["Loading artifacts…"]);
     expect(screen.queryByText(/No matches/)).toBeNull();

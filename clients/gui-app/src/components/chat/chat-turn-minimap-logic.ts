@@ -17,12 +17,8 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 /**
  * Whether the turn minimap mounts at all.
  *
- * A hidden minimap unmounts on a desktop viewport, exactly as before the phone
- * tile bar existed - the rail is the only consumer there, so nothing is left
- * to publish an outline for. On a phone viewport it stays mounted and
- * suppresses only its own rail, because the tile bar's button reads the
- * outline it registers and that button deliberately ignores the region's
- * `shown` value.
+ * A hidden desktop rail can unmount. On phones the tile bar still reads
+ * the outline regardless of `shown`, so keep publishing it.
  *
  * A bot's channel and its threads mount it under the same rule, and list the
  * same rows an agent chat does (`isViewerTypedRow`).
@@ -703,14 +699,8 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  *
  * ## Why this is not `useMemo(..., [rows])`
  *
- * `rows` is rebuilt on every streaming token - `transcriptListRows` is memoized
- * on `[transcriptWindow, messages]` and `messages` moves per token - so keying
- * on it ran a whole-transcript scan, a per-turn object allocation and a
- * per-turn preview compaction dozens of times a second. On a 20k-row chat that
- * is O(history) work on the hottest path in the app, inside the structure
- * introduced to make long chats cheap. It was harmless while the rail listed
- * only hydrated messages, because that set was bounded; teaching it to list
- * COLD turns is exactly what widened the scan to the whole history.
+ * Streaming can replace `rows` frequently. Rescanning cold history on
+ * each update would make streaming cost grow with the whole transcript.
  *
  * ## What the answer actually depends on
  *

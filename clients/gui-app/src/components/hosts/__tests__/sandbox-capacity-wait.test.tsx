@@ -1,11 +1,9 @@
 /**
- * Cancel when the press cannot tell from the cached list whether it worked:
- * the list has not read past a new sandbox yet (Details draws the create
- * answer), or the cancel is answered with a 409 conflict. The press reads
- * this account's list afresh. It passes only when the wait it pressed is
- * cancelled or has ended, and otherwise fails on the button.
+ * Details can show a create response before the list catches up. Cancel needs
+ * a fresh account list when the wait is missing or cancellation returns 409.
+ * Fail on the button unless the pressed wait was cancelled or has ended.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -92,9 +90,6 @@ function pressCancel(input: {
   return { binding, client };
 }
 
-beforeEach(() => {
-  mocks.binding = null;
-});
 afterEach(() => {
   cleanup();
   act(() => {

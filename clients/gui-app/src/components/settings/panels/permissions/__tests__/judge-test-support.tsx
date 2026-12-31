@@ -1,11 +1,7 @@
 /**
- * Shared harness for the Judge tab suites: fixtures, the catalog / providers
- * state the mocked hooks read, and the mock factories that let the REAL
- * `HarnessModelPicker` render inside the judge's second tile.
- *
- * `vi.mock` calls stay in each suite (they are hoisted per file); their
- * factories delegate here through a dynamic import, which resolves to the same
- * module instance the suite imports, so both share one state.
+ * Keep hoisted vi.mock calls in each suite. Their factories dynamically import
+ * this same module so the tests and the real HarnessModelPicker share fixture
+ * state.
  */
 import { useSyncExternalStore } from "react";
 import { vi } from "vitest";
@@ -139,7 +135,6 @@ const PENDING_MODELS: ModelsState = { kind: "pending" };
 
 interface CatalogState {
   harnesses: ReadonlyArray<GuiHarnessOption>;
-  /** What the harness catalog query answers: data, a failure, or pending. */
   harnessesStatus: "answered" | "failed" | "pending";
   /** `undefined` models `providers.list` still loading. */
   providers: ReadonlyArray<ProviderCliState> | undefined;
@@ -225,12 +220,9 @@ const modelsResultCache = new Map<
 >();
 
 /**
- * One result per (harness, `enabled`, state): the same object until the state
- * moves. `enabled` is part of the key because one render reads the same
- * harness through several hooks with different gates (the judge store's
- * catalog, the picker's selected and browsed entries), and a single slot per
- * harness would rebuild the result, and its `models` array, on every
- * alternation.
+ * Include enabled in the harness and profile key. Concurrent judge and picker
+ * hooks can use different gates and must retain stable results and arrays until
+ * their state changes.
  */
 function modelsResult(
   harnessId: string,
@@ -405,7 +397,6 @@ export async function guiHarnessCatalogModuleMock(): Promise<
   };
 }
 
-/** `@/hooks/providers/use-providers-list-query`, answering `judgeCatalog`. */
 export async function providersListModuleMock(): Promise<
   Record<string, unknown>
 > {
@@ -448,7 +439,6 @@ interface StandInClient {
   getActiveHost(): { readonly websocketUrl: string | null } | null;
 }
 
-/** The small set of host hooks the picker resolves its target through. */
 export const pickerHostMocks = {
   clientForHostId: (): {
     useHostClientForHostId: (hostId: string | null) => StandInClient;

@@ -423,9 +423,7 @@ function unavailableProviderState(
   // Every other reason has returned above, so `reason` is now
   // `"missing-credential"` or `null`, and `null` means an OLD HOST that sends
   // no reason at all. Its fallback is the pre-reason behaviour: the key CTA for
-  // any provider that takes a key. This used to spell that as
-  // `reason === null && provider.requiresApiKey`, which narrowing makes
-  // redundant - the comment is where that intent lives now.
+  // any provider that takes a key.
   if (reason === "missing-credential" || provider.requiresApiKey) {
     return (
       <ProviderApiKeyCta

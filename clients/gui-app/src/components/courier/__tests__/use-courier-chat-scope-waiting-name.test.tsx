@@ -16,12 +16,6 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 
-/**
- * Whom a waiting message of the person's waits for, in a thread: the bot's
- * own title where the task has loaded the bot, and "the bot" while it has
- * not - never the thread's own title.
- */
-
 const EPIC_ID = "epic-waiting-name";
 const HOST = "host-waiting-name";
 const BOT = "bot-1";

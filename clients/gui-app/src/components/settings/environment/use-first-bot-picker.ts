@@ -12,7 +12,6 @@ import {
 
 /** The picker shared by a row and its settings link. */
 export interface FirstBotPicker {
-  /** The service whose picker is open. */
   readonly openFor: string | null;
   readonly onOpenFor: (catalogueId: string | null) => void;
 }

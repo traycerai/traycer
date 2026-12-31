@@ -16,7 +16,6 @@ export interface HostPageConnectionTarget {
   readonly port: number;
 }
 
-/** The view a connection belongs to. */
 export interface HostPageViewHandle {
   /**
    * Asks the device to close this view if it is still the open one, and says
@@ -52,7 +51,6 @@ export type HostPageCloseReason =
   | "failed"
   | "ended";
 
-/** What this device's view can open. */
 export interface HostPageViewSupport {
   /** Whether a page on a `*.localhost` name loads. */
   readonly localhostSubdomains: boolean;

@@ -1208,8 +1208,7 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     });
     await waitFor(() => expect(fixture.mutateRequestCount()).toBe(2));
 
-    // Generation stamps were intentionally removed: completion order is
-    // last-write-wins until a successful full read reconciles the catalog.
+    // Last completion wins until a successful full read reconciles the list.
     await act(async () => {
       resolveSecond?.(
         mutateResponse([

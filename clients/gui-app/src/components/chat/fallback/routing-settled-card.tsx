@@ -45,10 +45,8 @@ export interface RoutingSettledNotice {
  * user continues from here rather than hunting for the original error further
  * up.
  *
- * The raw error and the notice's hop rows are not drawn at all (clutter cuts,
- * 2026-09-27): they travel inside the Report issue payload the debug icon
- * sends (`routingSettledReportRows`), so the icon is the one bug-report
- * affordance on the card.
+ * The card shows receipt steps. The debug icon passes the raw error
+ * and routing details to Report issue.
  *
  * Warning-toned, never the red error treatment: nothing is broken, an account
  * or a provider said no and routing ran out of places to go.

@@ -10,10 +10,9 @@ interface A2AOpenStoreProviderProps {
   readonly children: ReactNode;
   /** `null` uses a fresh per-mount store (test isolation - see
    *  `ChatExpansionTestProviders`); production passes the registry-backed
-   *  store keyed by tile instance id so it survives a remount of
-   *  that SAME instance - retention-cap or top-level eviction, or a hosted-
-   *  eligibility flip; no longer an inner tab switch, and never a close (which
-   *  evicts it) or a reopen (fresh instance id). See `retained-pane-chats.ts`. */
+   *  store keyed by tile instance id across retention-cap and top-level
+   *  evictions or hosted eligibility changes. Closing evicts the store and
+   *  reopening gets a fresh id. See `retained-pane-chats.ts`. */
   readonly store: StoreApi<A2AOpenState> | null;
 }
 

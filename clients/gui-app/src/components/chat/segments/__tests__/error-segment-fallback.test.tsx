@@ -34,17 +34,9 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 
-// The mocks below are the same shape `fallback-manual-rungs.test.tsx` uses to
-// exercise `ManualRungActions` directly - lifted here because this file is
-// where its HOST, `FallbackManualRungActions`, is actually mounted (via
-// `ErrorSegment`) and where the traversal-is-live gate this suite is about
-// (`fallback-manual-rungs.tsx`'s `if (traversalIsLive) return null;`) can be
-// driven end to end. Every mock below stands in for a real host RPC or query
-// hook this component tree reaches - `useHostClientForHostId` (null client is
-// fine: nothing here presses a button that dispatches), the manual-rung
-// mutation, the fallback-target catalogue list, and the providers catalogue -
-// none of which this suite's earlier cases needed because they never mount a
-// transcript context for `FallbackManualRungActions` to find.
+// Mount FallbackManualRungActions through ErrorSegment to exercise its live
+// traversal guard. The mocked mutations need no host RPC, so a null client
+// suffices.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -172,10 +164,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   },
 }));
 
-// `useFallbackModelLabels` alone, same as `fallback-manual-rungs.test.tsx`'s
-// own copy of this double: the real hook mounts a TanStack query
-// (`useGuiHarnessesQueryForClient`) this suite has no `QueryClientProvider`
-// for, and no case below asserts on a rendered model label.
+// Stub useFallbackModelLabels because its query needs a QueryClientProvider
+// and these cases do not check model labels.
 vi.mock(
   "@/components/chat/fallback/fallback-identity",
   async (importOriginal) => {
@@ -297,9 +287,7 @@ describe("ErrorSegment failed-turn card", () => {
     cleanup();
   });
 
-  // The "Model routing" text link was retired from the card (no text-link
-  // actions): the settings entry is the routing card's gear. The signed-out row
-  // used to be the one place it appeared, and must not have moved to another.
+  // Routing settings belong on the routing card's gear.
   it("renders no Model routing link for any failure, the signed-out one included", () => {
     for (const failure of [
       { reason: "auth" },
@@ -340,13 +328,8 @@ describe("ErrorSegment failed-turn card", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  // The two-tone split: a provider refusal (`rate_limit`) reads as
-  // "interrupted" - a warning-toned row with the reason's own sentence-case
-  // headline and no uppercase ERROR overline or raw code chip - while a turn
-  // that genuinely died (`request_rejected`) and a legacy row with no typed
-  // reason (`failure === null`) both keep the old destructive rendering. See
-  // `agent-failure-presentation.ts` for the classification these three cases
-  // pin.
+  // See agent-failure-presentation.ts. Rate limits interrupt the turn,
+  // while request_rejected and unrecognized legacy codes use the error tone.
   it("renders the interrupted (warning) tone for a provider refusal, with the reason as its headline and no ERROR overline or code chip", () => {
     render(
       <TooltipProvider>
@@ -373,8 +356,6 @@ describe("ErrorSegment failed-turn card", () => {
     expect(root?.getAttribute("data-failure-presentation")).toBe("interrupted");
     expect(root?.className).toContain("border-warning/30");
     expect(root?.className).toContain("bg-warning/10");
-    // Falsification: delete the `agentFailureHeadline` call at the row's
-    // heading - this literal goes red and only the generic overline remains.
     expect(screen.getByText("Rate limit reached")).toBeDefined();
     expect(screen.queryByText("Error")).toBeNull();
     // The raw code chip is banned on an interrupted row - see
@@ -438,9 +419,8 @@ describe("ErrorSegment failed-turn card", () => {
     const root = screen
       .getByText("Something went wrong.")
       .closest("[data-failure-presentation]");
-    // Falsification: change `agentFailurePresentation`'s `reason === null`
-    // branch from "error" to "interrupted" - a row from before the failure
-    // payload existed is nothing anyone can vouch for, and this must stay red.
+    // With no known cause, keep this legacy row an error. There is no
+    // evidence of an interruption.
     expect(root?.getAttribute("data-failure-presentation")).toBe("error");
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("LEGACY")).toBeDefined();
@@ -717,10 +697,6 @@ function seedRetryableAttempt(): void {
   });
 }
 
-/**
- * The failed-turn card end to end through the transcript row: what a reader
- * sees for each standing, and how a refusal is answered.
- */
 describe("ErrorSegment failed-turn card, through the transcript row", () => {
   afterEach(() => {
     fallbackSessionHarness.reset();
@@ -885,7 +861,6 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
       .closest("[data-failure-presentation]");
     expect(root?.getAttribute("data-failure-presentation")).toBe("interrupted");
     expect(screen.getByText("Session ended")).toBeDefined();
-    // Not the red row: no ERROR overline and no raw code chip.
     expect(screen.queryByText("Error")).toBeNull();
     expect(screen.queryByText("CLAUDE_RUNTIME_DISPOSED")).toBeNull();
     expect(root?.className).toContain("border-warning/30");
@@ -915,10 +890,8 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
     expect(screen.queryByText("Session ended")).toBeNull();
   });
 
-  // Clutter cuts, 2026-09-27: the settled card's receipt says "Waited until
-  // ... for Surya 2" and the standing "The provider hasn't said when this limit
-  // resets" line used to sit right under it, contradicting it. That sentence
-  // answers a pressed Wait only, so the settled card never carries it.
+  // Show the unknown reset time only in response to a Wait press. On a
+  // settled card it would contradict the receipt's “Waited until” step.
   it("keeps the no-verified-reset sentence off a settled card whose receipt has a wait step", () => {
     fallbackSessionHarness.store.setState({
       lastFailedAttempt: lastFailedAttempt({
@@ -979,9 +952,7 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
     );
 
     const card = screen.getByTestId("routing-settled-card");
-    // The receipt's wait step is on the card...
     expect(card.textContent).toMatch(/Waited until .* for Surya 2/);
-    // ...and the sentence that used to contradict it is not.
     expect(card.textContent).not.toContain(
       "The provider hasn't said when this limit resets",
     );

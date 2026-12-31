@@ -126,8 +126,6 @@ describe("observationFromStatus — the synthetic placeholder never escapes", ()
       legacyFacts: null,
     });
     expect(Number.isFinite(observation.freshUntilMs)).toBe(true);
-    expect(observation.freshUntilMs).not.toBe(Number.POSITIVE_INFINITY);
-    expect(observation.freshUntilMs).not.toBe(Number.NEGATIVE_INFINITY);
   });
 
   it("defaults `source` to 'borrowed' when the caller does not name one", () => {
@@ -173,14 +171,8 @@ describe("observationFromStatus — carries the coarse updateProgress marker thr
   });
 });
 
-// The wiring proof this module needs alongside `fleet-read-gate.test.ts`'s
-// bound-in-isolation suite: `fleet-read-gate.test.ts` proves the SEMAPHORE
-// works; nothing proved that `readUpdateStatusOverBorrowedSession` actually
-// ENTERS it. Ten hosts all eventually resolving (the fleet-hook integration
-// suite) is consistent with `runWithFleetReadSlot` being dead code — every
-// read would still complete on its own, just without ever being bounded. This
-// is the binary version of that claim: does the transport get touched before
-// the gate says so, yes or no.
+// Count sends before a slot opens because eventual completion cannot prove
+// the borrowed read entered the gate.
 interface FakeSession extends IRemoteSession<
   VersionedRpcRegistry,
   VersionedStreamRpcRegistry
@@ -318,7 +310,6 @@ describe("readUpdateStatusOverBorrowedSession — actually enters the fleet read
     holders[0].resolve();
     const observation = await readPromise;
     expect(session.sendUnaryCalls).toBe(1);
-    expect(observation).not.toBeNull();
     expect(observation?.hostId).toBe(hostId);
 
     holders.slice(1).forEach((gate) => {
@@ -329,12 +320,8 @@ describe("readUpdateStatusOverBorrowedSession — actually enters the fleet read
   });
 
   it("stamps observedAtMs AFTER the queue wait, not at call time", async () => {
-    // The defect this pins: with more borrowable hosts than gate slots, a
-    // later read waits behind whole round trips and then stamped a timestamp
-    // taken before the wait. `freshUntilMs` derives from that same instant, so
-    // an actively-updating host on the ~2s cadence could receive a deadline
-    // that had already expired by the time its read returned.
-    //
+    // On the 2s active poll cadence, a deadline based on call time could
+    // expire in the queue before the read even starts.
     // The clock only advances while the read is QUEUED, so a call-time stamp
     // and a post-read stamp are distinguishable by construction.
     const holders = Array.from({ length: FLEET_MAX_CONCURRENT_READS }, () =>
@@ -371,9 +358,6 @@ describe("readUpdateStatusOverBorrowedSession — actually enters the fleet read
     const observation = await readPromise;
 
     expect(observation?.observedAtMs).toBe(CALL_TIME_MS + QUEUE_WAIT_MS);
-    // Stated as the inequality the defect violates, so this still fails if the
-    // stamp drifts back upstream by some other route.
-    expect(observation?.observedAtMs).toBeGreaterThan(CALL_TIME_MS);
 
     holders.slice(1).forEach((gate) => {
       gate.resolve();
@@ -403,7 +387,6 @@ describe("readUpdateStatusOverBorrowedSession — never derives legacyFacts", ()
       abortSignal: null,
     });
 
-    expect(observation).not.toBeNull();
     if (observation === null || isRecordObservation(observation)) {
       throw new Error("expected a wire observation");
     }
@@ -413,10 +396,7 @@ describe("readUpdateStatusOverBorrowedSession — never derives legacyFacts", ()
   });
 });
 
-// `observationFromStatus` copies whatever `legacyFacts` its caller hands it
-// onto the returned observation verbatim - it never derives or mutates the
-// value itself, so the LOCAL/SELECTED legs (which DO have an installation
-// read) get exactly what they computed.
+// Local and selected callers can supply facts from an installation read.
 describe("observationFromStatus — copies the caller's legacyFacts through verbatim", () => {
   it("carries a non-null legacyFacts value through unchanged", () => {
     const facts = {

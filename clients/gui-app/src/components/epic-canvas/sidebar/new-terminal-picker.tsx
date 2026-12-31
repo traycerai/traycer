@@ -79,9 +79,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      // `PopoverContent` mounts `NewTerminalPickerBody` only while open, so
-      // the explicit-row reset and double-launch latch that used to be reset
-      // here now start fresh with the body itself.
+      // The body mounts per open, resetting row selection and the launch latch.
       if (!open) dismissNewTerminalSandboxStage(surfaceKey);
       setIsOpen(open && !opening && !readDisabled());
     },

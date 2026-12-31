@@ -20,11 +20,7 @@ import {
 } from "./side-strip-tokens";
 import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
 
-/**
- * The line over the task list: "Tabs" and how many rows it lists, then at its
- * end the view options and the plus. The plus starts a new task as every other
- * New Task control does.
- */
+/** The plus starts a task like the other New Task controls. */
 export function TaskListHeader(props: {
   /** The rows the list holds, the draft not counted. */
   readonly count: number;

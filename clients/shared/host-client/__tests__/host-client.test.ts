@@ -124,12 +124,8 @@ async function flushAvailabilityCoalescing(): Promise<void> {
 }
 
 /**
- * The spine addresses NO host (redesign D17 / P4.2), so anything that actually
- * sends must go through a requester. `findHostById` is supplied because
- * `captureAuthority` re-resolves a requester's entry against the live
- * directory and refuses one it cannot find - a client without it produces
- * requesters whose every request fails as a stale binding, which looks exactly
- * like a routing bug and is really a missing fixture.
+ * Send through a requester. captureAuthority checks its entry against the
+ * live directory, so omitting findHostById makes every binding look stale.
  */
 function buildHostClientWithMock(): {
   client: HostClient<typeof registry>;
@@ -236,41 +232,11 @@ function readRequestFrame(socket: StubWebSocket): ClientRequestFrame {
 }
 
 describe("HostClient", () => {
-  // SIX CASES WERE DELETED HERE, and they were tests OF `bind` rather than
-  // tests that used it (redesign D17 / P4.2 deleted the active slot):
-  //
-  //   - "announces bind/unbind without sweeping any host's query scope"
-  //   - "does not re-invalidate when binding to the same host id"
-  //   - "emits and refetches when a same-id host entry changes transport state"
-  //   - "treats a coarse flip the directory cannot vouch for as the same
-  //      transport - no cancel, no sweep, no event"
-  //   - "still emits when a same-id host is positively refused, with every
-  //      other field held stable"
-  //   - "emits host-updated on a same-id remote host's public-key rotation,
-  //      isolated from every other field (R-1)"
-  //
-  // Every one asserted on `getActiveHost()` and/or a `host-bound` /
-  // `host-updated` / `host-unbound` reason. The slot is gone, the reason union
-  // is down to two, and nothing re-binds - so the same-id re-bind comparison
-  // those five existed to exercise has no code path left to run against.
-  //
-  // TWO CONCERNS OUTLIVED THEIR TESTS and are recorded rather than quietly
-  // dropped. Both moved DOWN a layer, because "the directory row changed" is
-  // now the directory's event to raise, not this client's:
-  //   - R-1 (a remote host's public key rotating must reach that host's
-  //     consumers). Nothing re-binds, so a rotation is an ordinary row change
-  //     and the registry's row signal is what carries it. That half IS
-  //     covered, in two places, both proven live by neutering the arm:
-  //     `stream-runtime.test.tsx` rebuilds the client and closes the stale
-  //     session on a rotation, and `registry-row-changed-signal.test.tsx`
-  //     re-projects the owner identity key off the same signal.
-  //     What did NOT survive is the query-scope sweep: `bind()` invalidated
-  //     the rotated host's scope with `refetchActive`, the registry never
-  //     invalidates, and so that sweep is GONE rather than untested.
-  //   - "a coarse move that is not evidence of a refusal must not churn the
-  //     transport". Vacuous at this layer now (no re-bind, no churn to
-  //     suppress). Its live half - the shell's `busy` projecting to `dialable`
-  //     rather than flapping - is still pinned in `host-directory-service.test.ts`.
+  // Directory row signals carry key rotation to consumers. See
+  // stream-runtime.test.tsx for stale session closure and
+  // registry-row-changed-signal.test.tsx for owner identity updates.
+  // host-directory-service.test.ts covers busy remaining dialable.
+  // The rotation sweep itself is tested below.
   it("invalidates every host's scope on a RequestContext identity change", () => {
     const { client, invalidator, events } = buildHostClientWithMock();
 
@@ -279,16 +245,12 @@ describe("HostClient", () => {
     client.setRequestContext(ctx); // no-op, same reference
     client.setRequestContext(null);
 
-    // SCOPE-FREE, and it used to be scoped to the bound host. Credentials are
-    // not per-host: an identity transition invalidates cached responses for
-    // EVERY host this window addresses, which `null` means here. Scoping it to
-    // one host was only ever defensible while exactly one host was reachable.
+    // Credentials span hosts, so null invalidates every host's scope.
     expect(invalidator.calls).toEqual([null, null]);
     expect(events.map((e) => e.reason)).toEqual([
       "auth-changed",
       "auth-changed",
     ]);
-    // The event no longer carries a host, because the client no longer has one.
     expect(events.map((e) => e.currentHostId)).toEqual([null, null]);
   });
 
@@ -304,32 +266,18 @@ describe("HostClient", () => {
     );
   });
 
-  // DELETED: "invalidates on availability recovery only when a host is bound".
-  // It was a test OF the bound-gate - the no-arg `notifyAvailabilityRecovered()`
-  // it drove was the active slot's entry point, and its first half asserted
-  // that an UNBOUND client stays silent. There is no bound state to gate on
-  // now: every report names its host, and every named host is invalidated. The
-  // surviving half (a recovery invalidates and announces) is what the case
-  // below pins, for both hosts rather than only the privileged one.
-
   it("announces an availability recovery for whichever host recovered", async () => {
     const { client, invalidator, events } = buildHostClientWithMock();
 
-    // A tab-bound durable stream heartbeats its own host; its queries are keyed
-    // by THAT id. Pre-P4.2 this host was "not the active one" and was
-    // deliberately invalidated WITHOUT an event, because an event meant "the
-    // active host changed" and this was not it.
+    // A durable tab's heartbeat and queries share its own host id.
     client.notifyHostAvailabilityRecovered("other-host", "reconnect");
     await flushAvailabilityCoalescing();
     expect(invalidator.calls).toEqual(["other-host"]);
     expect(invalidator.options).toEqual([
       { refetchActive: true, recovery: "reconnect" },
     ]);
-    // NOW IT ANNOUNCES, and the event names the host it is about. That is the
-    // whole substitution: the active-host gate is replaced by a field
-    // consumers filter on, so a reason-agnostic subscriber must be ready to
-    // hear about a host it does not care about (which is why
-    // `buildRuntimeChangeScopeHandler` exists in gui-app).
+    // Subscribers hear about other hosts and must filter by currentHostId
+    // (see buildRuntimeChangeScopeHandler in gui-app).
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       currentHostId: "other-host",
@@ -350,15 +298,8 @@ describe("HostClient", () => {
   it("un-strands a host's scope without announcing a change", async () => {
     const { client, invalidator, events } = buildHostClientWithMock();
 
-    // Two callers reach this, and neither is reporting an availability
-    // recovery - which is why the method is named for what it does rather
-    // than for either of their reasons. One is a remote binding that owes a
-    // ready boundary for a host whose first dial was still in flight: it must
-    // still deliver (the stream runtime replays nothing to a session that is
-    // already ready, so a dropped boundary strands those queries for good) but
-    // it must NOT announce, or the runtime answers the change by resetting the
-    // very binding reporting the recovery. The other is the R-1 key-rotation
-    // sweep in gui-app, where announcing would be a plainly false reason.
+    // Retry queries stranded during dial without emitting a change event.
+    // An already-ready session will not replay readiness.
     client.invalidateHostScopeUnannounced("mock-local");
     await flushAvailabilityCoalescing();
 
@@ -418,11 +359,8 @@ describe("HostClient", () => {
   it("coalesces same-tick availability reports per host into one invalidation and at most one change event", async () => {
     const { client, invalidator, events } = buildHostClientWithMock();
 
-    // One shared session's ready boundary fans out to every consumer wiring
-    // in the same tick: the app-wide stream and a durable tab both notify,
-    // the runtime messenger delivers its change-event-free variant, and an
-    // unrelated host's tab reports too. Per host: ONE invalidation; the
-    // change event survives because at least one caller asked for it.
+    // One session can notify the app stream, a tab and the messenger in
+    // one tick. Any request to announce must survive the merge.
     client.notifyHostAvailabilityRecovered("mock-local", "reconnect");
     client.notifyHostAvailabilityRecovered("mock-local", "reconnect");
     client.invalidateHostScopeUnannounced("mock-local");
@@ -430,11 +368,7 @@ describe("HostClient", () => {
     await flushAvailabilityCoalescing();
 
     expect(invalidator.calls.sort()).toEqual(["mock-local", "other-host"]);
-    // PER HOST, and that is the claim. `mock-local` was reported three times
-    // in one tick and announces ONCE; `other-host` announces on its own,
-    // where pre-P4.2 it would have stayed silent for not being the active
-    // host. Coalescing merges reports for the same host - it never merges
-    // across hosts, because the event names one.
+    // An event names one host, so reports cannot merge across hosts.
     expect(events.map((e) => e.currentHostId).sort()).toEqual([
       "mock-local",
       "other-host",
@@ -443,11 +377,7 @@ describe("HostClient", () => {
       true,
     );
 
-    // The unannounced sweep ALONE must NOT gain a change event from the merge
-    // machinery when nothing in its tick asked for one. (The converse - a
-    // rotation sweep merging with a genuine availability report and therefore
-    // announcing - is the case above, and is correct: the availability caller
-    // asked, and its announcement is true.)
+    // The next tick must not inherit a request to announce.
     invalidator.calls.length = 0;
     events.length = 0;
     client.invalidateHostScopeUnannounced("mock-local");
@@ -512,9 +442,8 @@ describe("HostClient", () => {
     }
   });
 
-  // G4: a sweep's kind decides what it re-asks, so every merge has to keep
-  // the widest one. Each merge case is paired with one made only of stalls,
-  // which must stay a stall, so "always sweep as a reconnect" fails too.
+  // Merges must preserve the widest refetch. Stall-only controls catch
+  // unconditional promotion to reconnect.
   it("sweeps each host as the kind it was reported with", async () => {
     const { client, invalidator } = buildHostClientWithMock();
 
@@ -752,10 +681,7 @@ describe("HostClient", () => {
             ? mockRemoteHostEntry
             : null,
     });
-    // Two hosts, addressed by two requesters rather than by re-binding one
-    // slot - which is the whole substitution P4.2 makes. The endpoint the
-    // transport dials still comes from the routed entry, so this case pins the
-    // same provider plumbing it always did.
+    // Each requester supplies the dial endpoint through its routed entry.
     const ctx1 = makeContext("user-1", "tok-1");
     client.setRequestContext(ctx1);
     await client.createRequester(mockLocalHostEntry).request("host.ping", {});
@@ -824,9 +750,8 @@ describe("HostClient", () => {
   });
 
   describe("request authority without AbortSignal.any", () => {
-    // `AbortSignal.any` landed in Chromium 116. An Android WebView 114 lacks
-    // it, and the unconditional call in `captureAuthority` threw a TypeError
-    // before the request coordinator ran, failing every host RPC (#2308).
+    // Android WebView 114 lacks AbortSignal.any (Chromium 116). An
+    // unconditional call in captureAuthority would break every host RPC.
     const nativeAny = Object.getOwnPropertyDescriptor(AbortSignal, "any");
 
     beforeEach(() => {
@@ -1134,8 +1059,6 @@ describe("HostClient", () => {
   describe("requestWithOptions", () => {
     const timedSchedulingPolicy: RpcSchedulingPolicy<typeof registry> = {
       modeFor: () => "latest",
-      // A real number for `host.ping`, unlike the module-level `schedulingPolicy`
-      // above whose `joinResponseTimeoutMs` always answers `null`.
       joinResponseTimeoutMs: (method) =>
         method === "host.ping" ? 5_000 : null,
     };
@@ -1168,14 +1091,6 @@ describe("HostClient", () => {
       };
     }
 
-    /**
-     * `MockHostMessenger.requestWithResponseTimeout` `void`s the budget and
-     * delegates to `request`, so the budget NEVER appears in `messenger.calls`
-     * and the resolved `{ pong: true }` is byte-identical whether it survived
-     * the dispatch or was dropped on the floor. The spy's argument list is the
-     * only place this seam makes the budget observable - which is why the
-     * cases below assert on the spy and not on the returned value.
-     */
     it("does not join a guarded request to an unguarded request on an old host", async () => {
       const messenger = new MockHostMessenger<typeof registry>({
         registry,
@@ -1245,6 +1160,8 @@ describe("HostClient", () => {
       client.dispose();
     });
 
+    // Spy on requestWithResponseTimeout to observe the budget. The mock
+    // drops it before recording the call and returning the same pong.
     it("routes the policy-declared timeout to requestWithResponseTimeout with the budget intact", async () => {
       const { requester, messenger } = buildTimedClient();
       const timeoutSpy = vi.spyOn(messenger, "requestWithResponseTimeout");
@@ -1305,8 +1222,6 @@ describe("HostClient", () => {
           replayMustBeKeyed: false,
         }),
       );
-      // And the same three survive all the way onto the recorded call, which is
-      // the messenger's own view rather than the spy's.
       expect(messenger.calls).toHaveLength(1);
       expect(messenger.calls[0]).toMatchObject({
         method: "host.ping",
@@ -1358,17 +1273,12 @@ describe("HostClient", () => {
         ),
       ).rejects.toThrow("does not permit response timeout 4999");
 
-      // The refusal is pre-send, not a failed round trip: nothing reaches the
-      // messenger on either path.
       expect(requestSpy).not.toHaveBeenCalled();
       expect(timeoutSpy).not.toHaveBeenCalled();
       expect(messenger.calls).toHaveLength(0);
     });
 
     it("rejects when the policy declares null for the method, scheduling nothing", async () => {
-      // The module-level `schedulingPolicy` (used by `buildHostClientWithMock`)
-      // never declares a timeout for any method - `joinResponseTimeoutMs`
-      // always answers `null`.
       const { requester, messenger } = buildHostClientWithMock();
       requester.setRequestContext(makeContext("user-1", "tok-1"));
       const requestSpy = vi.spyOn(messenger, "request");
@@ -1423,10 +1333,8 @@ describe("HostClient", () => {
         signal: undefined,
       } as const;
 
-      // The Proxy arm: without it, `requestWithOptions` would fall through to
-      // the generic bind and reach the TARGET's own method, which addresses no
-      // host and rejects at the preflight - exactly the failure asserted below
-      // for the unrouted spine itself.
+      // Without explicit proxy routing, the generic bind targets the
+      // hostless client and fails preflight.
       await expect(
         pinned.requestWithOptions("host.ping", {}, options),
       ).resolves.toEqual({ pong: true });

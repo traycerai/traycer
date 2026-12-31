@@ -51,7 +51,6 @@ const state = vi.hoisted(() => {
   const identity = { hostId: "host-1", userId: "user-1" };
   const hostView: { current: OrganizationView | null } = { current: null };
   const sessions: Session[] = [];
-  const refreshParams: Params[] = [];
   const held: Held[] = [];
   const holdOrder = { current: false };
   const holdHistory = { current: false };
@@ -91,7 +90,6 @@ const state = vi.hoisted(() => {
       if (method !== "organization.refresh" || hostView.current === null)
         return Promise.reject(new Error(`unexpected request ${method}`));
       const copied = structuredClone(params);
-      refreshParams.push(copied);
       const shouldHold =
         "botOrderTaskIds" in copied ? holdOrder.current : holdHistory.current;
       if (shouldHold) {
@@ -107,7 +105,6 @@ const state = vi.hoisted(() => {
     identity,
     hostView,
     sessions,
-    refreshParams,
     held,
     holdOrder,
     holdHistory,
@@ -373,7 +370,6 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   queryClient.clear();
   state.sessions.length = 0;
-  state.refreshParams.length = 0;
   state.held.length = 0;
   state.holdOrder.current = false;
   state.holdHistory.current = false;
