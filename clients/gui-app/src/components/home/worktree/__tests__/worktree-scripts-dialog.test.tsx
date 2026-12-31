@@ -740,14 +740,14 @@ describe("<WorktreeScriptsDialog />", () => {
     });
   });
 
-  it("keeps Branch naming available after a failed first listing and opens the scripts on recovery", () => {
+  it("keeps Branch naming available after a failed first listing and opens the scripts on recovery", async () => {
     mocks.listAllForHost.mockReturnValue({
       data: undefined,
       isSuccess: false,
       error: new Error("offline"),
     });
     const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-    expect(screen.getByRole("alert").textContent).toContain(
+    expect((await screen.findByRole("alert")).textContent).toContain(
       "Couldn't load this worktree's scripts.",
     );
     expect(screen.queryByRole("status")).toBeNull();
@@ -1102,7 +1102,7 @@ describe("<WorktreeScriptsDialog />", () => {
       expect(setupDefaultField().value).toBe("");
     });
 
-    it("does not widen an unlisted binding or a failed inventory read into a lookup", () => {
+    it("does not widen an unlisted binding or a failed inventory read into a lookup", async () => {
       useWorktreeIntentStagingStore.setState({ intentByKey: {} });
       const { rerender } = renderDialog(IN_EPIC_CONTEXT, pickedSummary(path));
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -1113,6 +1113,7 @@ describe("<WorktreeScriptsDialog />", () => {
       });
       act(() => pickWorktree(path));
       rerender();
+      await screen.findByRole("alert");
       expect(mocks.picked).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     });

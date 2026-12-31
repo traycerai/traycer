@@ -27,9 +27,16 @@ import {
   type WorktreeHostListing,
 } from "@/hooks/worktree/use-worktree-host-listing";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
+import {
+  SCRIPTS_CHANGED,
+  useWorktreeSetRepoScriptsFor,
+} from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
-import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
+import {
+  hasCommands,
+  type RepoScriptsSeed,
+} from "@/components/workspaces/repo-scripts-form";
+import { toast } from "sonner";
 import { RepoBranchPrefixSection } from "@/components/home/worktree/repo-branch-prefix-section";
 import { Button } from "@/components/ui/button";
 import {
@@ -248,7 +255,10 @@ function WorktreeScriptsDialogBody(props: {
   });
   const descriptor = describeTarget({ resolved, workspacePath });
 
-  const handleSave = async (scripts: WorktreeEntryScripts): Promise<void> => {
+  const handleSave = async (
+    scripts: WorktreeEntryScripts,
+    openedWith: RepoScriptsSeed | null,
+  ): Promise<void> => {
     if (
       resolved.kind === "new-branch-worktree" ||
       resolved.kind === "checkout-branch-worktree"
@@ -267,6 +277,9 @@ function WorktreeScriptsDialogBody(props: {
             refuseOlderHost: !listing.managed,
           }
         : { workspacePath, refuseOlderHost: false };
+    if (context.hostClient !== null && !hasCommands(openedWith)) {
+      await checkStillWithoutCommands(context.hostClient, target.workspacePath);
+    }
     const result = await saveMutation.mutateAsync({
       epicId: context.epicId,
       setup: scripts.setup,
@@ -651,10 +664,33 @@ function rowAtPath<Row extends { readonly worktreePath: string }>(
 }
 
 /**
+ * A form that opened without commands must not save over some: the file can have
+ * been unreadable or not written yet. Asks the host once more, says why it can't
+ * be saved, and throws.
+ */
+async function checkStillWithoutCommands(
+  client: HostClient<HostRpcRegistry>,
+  path: string,
+): Promise<void> {
+  const answer = await client
+    .request("worktree.listByWorkspacePaths", {
+      ...worktreeListByWorkspacePathsParams([path]),
+      forceRefresh: true,
+    })
+    .catch(() => null);
+  const now = answer?.workspaces[0];
+  const known = now !== undefined && now.resolvedAt !== null;
+  if (known && !hasCommands(now.scripts)) return;
+  const refusal = known ? SCRIPTS_CHANGED : "Couldn't save the scripts.";
+  toast.error(refusal);
+  throw new Error(refusal);
+}
+
+/**
  * Both lists can be older than a scripts file: nobody tells the app about one
  * that another program wrote. Asks again once the window opens. An untouched
- * form follows the answer, so only a row whose old answer had no scripts has to
- * wait for it.
+ * form follows the answer, so only a row that is missing or had no commands in
+ * the old answer has to wait for it.
  */
 function useAskAgain<Row extends { readonly scripts: RepoScriptsSeed | null }>(
   client: WorktreeScriptsContext["hostClient"],
@@ -676,9 +712,9 @@ function useAskAgain<Row extends { readonly scripts: RepoScriptsSeed | null }>(
       });
     }
   }, [hostId, kind, queryClient, refetch]);
-  return row?.scripts === null && dataUpdatedAt < openedAt
-    ? { row: undefined, asking: !asked || isFetching }
-    : { row, asking: false };
+  return hasCommands(row?.scripts ?? null) || dataUpdatedAt >= openedAt
+    ? { row, asking: false }
+    : { row: undefined, asking: !asked || isFetching };
 }
 
 function useExistingScripts(

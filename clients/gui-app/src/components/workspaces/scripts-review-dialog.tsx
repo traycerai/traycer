@@ -22,6 +22,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { RepoScriptsFields } from "@/components/workspaces/repo-scripts-fields";
 import {
+  hasCommands,
   repoScriptsRequestPayload,
   repoScriptsValueFromScripts,
   type RepoScriptsSeed,
@@ -80,8 +81,12 @@ export function ScriptsReviewDialog(props: {
   readonly saveLabel: string;
   // Returns a promise that resolves when the save actually succeeded and rejects
   // when it failed, so the dialog only shows "Saved"/closes on real success
-  // (a synchronous caller returns an already-resolved promise).
-  readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
+  // (a synchronous caller returns an already-resolved promise). `openedWith` is
+  // what the person's form started from.
+  readonly onSave: (
+    scripts: WorktreeEntryScripts,
+    openedWith: RepoScriptsSeed | null,
+  ) => Promise<unknown>;
   // Radix's `DialogContent` calls this on Escape BEFORE it dismisses the
   // dialog; call `event.preventDefault()` to keep the dialog open (e.g. a
   // nested editor inside `repositoryDefaultsSlot` wants to consume Escape as
@@ -91,7 +96,7 @@ export function ScriptsReviewDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const seedFailed = props.seedPending && props.errorNote !== null;
-  const { waiting, scripts, setScripts, typed } = useScriptsForm(
+  const { waiting, openedWith, scripts, setScripts, typed } = useScriptsForm(
     props.scriptSeed,
     props.seedPending,
   );
@@ -100,7 +105,7 @@ export function ScriptsReviewDialog(props: {
       scripts,
       typed,
       seedPending: props.seedPending,
-      onSave: props.onSave,
+      onSave: (payload) => props.onSave(payload, openedWith),
       onOpenChange: props.onOpenChange,
     });
 
@@ -225,13 +230,14 @@ function useScriptsForm(
   // Loading the scripts must not remount Branch naming.
   if (
     !seedPending &&
-    (waiting || (!typed && scriptSeed !== null && scriptSeed !== openedWith))
+    (waiting ||
+      (!typed && hasCommands(scriptSeed) && scriptSeed !== openedWith))
   ) {
     setOpenedWith(scriptSeed);
     setScripts(repoScriptsValueFromScripts(scriptSeed));
     setWaiting(false);
   }
-  return { waiting, scripts, setScripts, typed };
+  return { waiting, openedWith, scripts, setScripts, typed };
 }
 
 /** Holds the edit lock until all writes settle, then closes after confirmation. */

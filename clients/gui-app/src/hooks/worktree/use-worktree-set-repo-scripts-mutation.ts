@@ -26,6 +26,9 @@ export type SetRepoScriptsVariables = RequestOfMethod<
   readonly refuseOlderHost: boolean;
 };
 
+export const SCRIPTS_CHANGED =
+  "The scripts changed since you opened this window. Copy your text, then close and open it again.";
+
 /** The first host version that checks `requireWorktreeRoot`. */
 const WORKTREE_ROOT_CHECK: RequiredHostMethodVersion = {
   method: "worktree.setRepoScripts",

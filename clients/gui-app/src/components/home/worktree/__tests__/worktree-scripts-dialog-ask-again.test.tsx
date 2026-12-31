@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useState } from "react";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
@@ -28,12 +29,14 @@ import {
   useWorktreeHostListingForClient,
   WORKTREE_HOST_LISTING_PARAMS,
 } from "@/hooks/worktree/use-worktree-host-listing";
+import { SCRIPTS_CHANGED } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import {
   computerWorktreeEntryAt16,
   computerWorktreePageAt17,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
+import { createAppQueryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 
@@ -122,13 +125,33 @@ function mountWithOldAnswer(kind: string, old: Scripts) {
   const local = kind === "Local";
   const answer = vi.fn<() => Promise<Scripts>>();
   const saved = vi.fn<(request: { readonly workspacePath: string }) => void>();
+  // What the folder has when Save is pressed.
+  const answerAtSave = vi.fn<() => Promise<Scripts>>();
+  const atSave: { rows: "resolved" | "unresolved" | "none" } = {
+    rows: "resolved",
+  };
   const { client } = buildEnvironmentClient({
     hostId: HOST,
     handlers: {
       "worktree.listAllForHost": async () =>
         listOf(local ? null : await answer()),
-      "worktree.listByWorkspacePaths": async () =>
-        summariesOf(local ? await answer() : null),
+      "worktree.listByWorkspacePaths": async ({
+        forceRefresh,
+        workspacePaths,
+      }) => {
+        if (!forceRefresh) return summariesOf(local ? await answer() : null);
+        expect(workspacePaths).toEqual([local ? WORKSPACE : WORKTREE]);
+        const answered = summariesOf(await answerAtSave());
+        const rows = {
+          resolved: answered.workspaces,
+          unresolved: answered.workspaces.map((row) => ({
+            ...row,
+            resolvedAt: null,
+          })),
+          none: [],
+        };
+        return { ...answered, workspaces: rows[atSave.rows] };
+      },
       "worktree.setRepoScripts": (request) => {
         saved(request);
         return { updated: true };
@@ -146,8 +169,11 @@ function mountWithOldAnswer(kind: string, old: Scripts) {
   useWorktreeIntentStagingStore
     .getState()
     .setIntent(STAGING_KEY, { entries: [entry] });
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  const queryClient = createAppQueryClient();
+  const { queries, mutations } = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({
+    queries: { ...queries, retry: false, staleTime: Infinity },
+    mutations,
   });
   const listKey = hostQueryKeys.method<
     HostRpcRegistry,
@@ -171,6 +197,12 @@ function mountWithOldAnswer(kind: string, old: Scripts) {
   return {
     answer,
     saved,
+    answerAtSave,
+    atSave,
+    forget: () =>
+      act(() => {
+        queryClient.setQueryData(listKey, computerWorktreePageAt17([]));
+      }),
     askNow: () =>
       queryClient.refetchQueries({
         queryKey: local ? summaryKey : listKey,
@@ -273,7 +305,11 @@ describe("a worktree that had no scripts in the older answer", () => {
   it.each([1, 0])(
     "opens blank and saves on a host that speaks 1.%i once the new answer has none either",
     async (minor) => {
-      const { answer, settled, saved } = mountWithOldAnswer("a worktree", null);
+      const { answer, answerAtSave, settled, saved } = mountWithOldAnswer(
+        "a worktree",
+        null,
+      );
+      answerAtSave.mockResolvedValue(null);
       recordNegotiatedHostManifest(HOST, {
         "worktree.setRepoScripts": { major: 1, minor },
       });
@@ -330,3 +366,127 @@ describe("a worktree that had no scripts in the older answer", () => {
     await waitFor(() => expect(setup().value).toBe("make"));
   });
 });
+
+const empty = { setup: script(""), teardown: script(" "), updatedAt: 1 };
+
+it("waits for the new answer when the older one had only empty commands", async () => {
+  const { answer } = mountWithOldAnswer("a worktree", empty);
+  answer.mockResolvedValue(commands);
+  openWindow();
+  expect(setupField()).toBeNull();
+  await waitFor(() => expect(setup().value).toBe("make"));
+});
+
+it("waits for the new answer when the older one doesn't have the worktree yet", async () => {
+  const { answer, forget } = mountWithOldAnswer("a worktree", null);
+  forget();
+  answer.mockResolvedValue(commands);
+  openWindow();
+  expect(screen.getByRole("status").textContent).toContain("Loading scripts");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(setup().value).toBe("make"));
+});
+
+describe.each(["Local", "a worktree"])(
+  "Save of %s that opened without commands",
+  (kind) => {
+    async function typeOver(opened: Scripts) {
+      const shown = vi.spyOn(toast, "error");
+      const mounted = mountWithOldAnswer(kind, opened);
+      mounted.answer.mockResolvedValue(opened);
+      openWindow();
+      await mounted.settled();
+      fireEvent.change(setup(), { target: { value: "mine" } });
+      const press = () =>
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      return { ...mounted, shown, press };
+    }
+    afterEach(() => {
+      vi.restoreAllMocks();
+      onlineManager.setOnline(true);
+    });
+
+    it.each([
+      ["none", null],
+      ["only empty ones", empty],
+    ])(
+      "is refused, again and again, once the file has commands (opened with %s)",
+      async (_, opened) => {
+        const { answerAtSave, press, saved, shown } = await typeOver(opened);
+        answerAtSave.mockResolvedValue(commands);
+        for (const tries of [1, 2]) {
+          press();
+          await waitFor(() => expect(shown).toHaveBeenCalledTimes(tries));
+          await waitFor(() => expect(saveIsOff()).toBe(false));
+          expect(setup().value).toBe("mine");
+        }
+        expect(shown.mock.calls).toEqual([
+          [SCRIPTS_CHANGED],
+          [SCRIPTS_CHANGED],
+        ]);
+        expect(saved).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["fails", "has no row", "is not resolved"])(
+      "is refused when the answer %s",
+      async (how) => {
+        const { answerAtSave, atSave, press, saved, shown } =
+          await typeOver(null);
+        if (how === "fails") answerAtSave.mockRejectedValue(new Error("gone"));
+        else answerAtSave.mockResolvedValue(null);
+        if (how === "has no row") atSave.rows = "none";
+        if (how === "is not resolved") atSave.rows = "unresolved";
+        press();
+        await waitFor(() => expect(saveIsOff()).toBe(false));
+        expect(shown.mock.calls).toEqual([["Couldn't save the scripts."]]);
+        expect(saved).not.toHaveBeenCalled();
+        expect(setup().value).toBe("mine");
+      },
+    );
+
+    it("is busy until the answer is there, and saves once for two clicks", async () => {
+      const { answerAtSave, press, saved } = await typeOver(null);
+      const reply = Promise.withResolvers<Scripts>();
+      answerAtSave.mockReturnValue(reply.promise);
+      press();
+      press();
+      await waitFor(() => expect(answerAtSave).toHaveBeenCalledTimes(1));
+      expect(
+        screen.getByTestId("worktree-scripts-dialog-save-spinner"),
+      ).toBeTruthy();
+      expect(saveIsOff()).toBe(true);
+      expect(setup().value).toBe("mine");
+      expect(saved).not.toHaveBeenCalled();
+      reply.resolve(null);
+      await screen.findByRole("button", { name: "Saved" });
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(answerAtSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("works while the browser says that it is offline", async () => {
+      onlineManager.setOnline(false);
+      const { answerAtSave, press, saved } = await typeOver(null);
+      answerAtSave.mockResolvedValue(null);
+      press();
+      await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    });
+  },
+);
+
+it.each(["Local", "a worktree"])(
+  "saves %s that opened with commands without asking first",
+  async (kind) => {
+    const { answer, answerAtSave, saved, settled } = mountWithOldAnswer(
+      kind,
+      commands,
+    );
+    answer.mockResolvedValue(commands);
+    openWindow();
+    await settled();
+    fireEvent.change(setup(), { target: { value: "mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(answerAtSave).not.toHaveBeenCalled();
+  },
+);

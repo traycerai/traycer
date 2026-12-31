@@ -23,6 +23,13 @@ export type RepoScriptsSeed = {
   readonly teardown: OsScript;
 };
 
+/** False for no scripts and for scripts whose commands are all empty. */
+export function hasCommands(scripts: RepoScriptsSeed | null): boolean {
+  return [scripts?.setup, scripts?.teardown].some((script) =>
+    Object.values(script ?? {}).some((command) => command?.trim()),
+  );
+}
+
 const EMPTY_OS_FORM: OsForm = {
   default: "",
   macos: "",
