@@ -281,6 +281,7 @@ async function holdContact(
   await nextFrames(page, 2);
   const move = async (dy: number): Promise<void> => {
     const steps = Math.max(1, Math.round(Math.abs(dy) / 20));
+    const start = await readingRow(page, null);
     let shown = 0;
     for (let i = 0; i < steps; i += 1) {
       const before = await readingRow(page, null);
@@ -295,6 +296,12 @@ async function holdContact(
       shown,
       `the content followed the finger: ${JSON.stringify(await geometry(page))}`,
     ).toBeGreaterThanOrEqual(Math.max(1, steps - 1));
+    // Two steps of slack: Chrome's 15px touch slop and one unseen step.
+    const travel = (await readingRow(page, start.id)).top - start.top;
+    expect(
+      Math.abs(travel - dy),
+      `the row moved ${String(travel)}px for a finger that moved ${String(dy)}px`,
+    ).toBeLessThanOrEqual(40);
   };
   try {
     await body(move);
