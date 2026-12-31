@@ -28,6 +28,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
+  useChatDrafts,
   knownUnsentDraft,
   noteDraftRefusal,
   type ChatDraft,
@@ -550,7 +551,10 @@ export async function sendChatDraft(
     // address matches the proposal, that is not a receipt for our message.
     if (result.mismatch) {
       releaseDraftStop(pending);
-      closeSentDraft(pending.id);
+      // A pending transfer still needs the draft box to restore its text
+      // before returnSentText closes the preview.
+      if (useChatDrafts.getState().get(pending.id)?.destination !== null)
+        closeSentDraft(pending.id);
     }
   }
 }

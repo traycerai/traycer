@@ -471,33 +471,47 @@ describe("ChatDraftTile after Send", () => {
     },
   );
 
-  it("gives the chat the whole text once when its create is refused as a mismatch with that chat", async () => {
-    const { draft, tabId, creates } = await pressSend("thread");
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await untilClockless(() => creates.requests.length === 1);
-    type(doc("typed after"));
-    chatArrives(draft.chatId);
+  it.each(["before", "after"] as const)(
+    "gives the chat the whole text once when its row arrives %s the mismatch refusal",
+    async (arrival) => {
+      const { draft, tabId, creates } = await pressSend("thread");
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await untilClockless(() => creates.requests.length === 1);
+      type(doc("typed after"));
+      if (arrival === "before") chatArrives(draft.chatId);
 
-    await act(async () => {
-      creates.answers[0].resolve({
-        chatId: draft.chatId,
-        refusal: {
-          kind: "mismatch",
-          message: "That chat has another message.",
-          remedy: "Send it again.",
-          destination: { epicId: EPIC, chatId: draft.chatId },
-        },
+      await act(async () => {
+        creates.answers[0].resolve({
+          chatId: draft.chatId,
+          refusal: {
+            kind: "mismatch",
+            message: "That chat has another message.",
+            remedy: "Send it again.",
+            destination: { epicId: EPIC, chatId: draft.chatId },
+          },
+        });
+        await untilClockless(() => locks?.heldNames().length === 0);
       });
-      await untilClockless(() => locks?.heldNames().length === 0);
-    });
-    await draftRemoved(draft.id);
-    await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
+      if (arrival === "after") {
+        const editor = screen.getByRole("textbox");
+        expect(editor.textContent).toContain("sent words");
+        expect(editor.textContent).toContain("typed after");
+        expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(
+          0,
+        );
+        chatArrives(draft.chatId);
+      }
+      await draftRemoved(draft.id);
+      await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
 
-    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
-    expect(composerContent(draft.chatId)).toEqual(
-      blocks("sent words", "typed after"),
-    );
-  });
+      expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(
+        0,
+      );
+      expect(composerContent(draft.chatId)).toEqual(
+        blocks("sent words", "typed after"),
+      );
+    },
+  );
 
   it("draws the message as sent at the press and gives text typed after it to the new chat's box", async () => {
     const creates = heldCreates();
