@@ -749,13 +749,15 @@ describe("Update N hosts on the Hosts page", () => {
     ]);
   });
 
-  it("offers a batch only once the available updates have a release", async () => {
+  it("waits for a release and warns only for the personal computer taking the fallback", async () => {
     onTestFinished(installListLayout());
     const options = sweepHostOptions();
     const scope =
       await import("@/components/settings/host-scope/use-host-options");
     const hosts = options.hosts.map((host) => ({
       ...host,
+      // The registry can identify a team computer before its owner is listed.
+      kind: host.hostId === STUDIO_ID ? ("machine" as const) : host.kind,
       updateState: "available" as const,
     }));
     vi.spyOn(scope, "useHostOptions").mockReturnValue({
@@ -773,7 +775,8 @@ describe("Update N hosts on the Hosts page", () => {
     }
     expect(batchButton()).toBeNull();
 
-    server.latestByHost.set(STUDIO_ID, NEXT);
+    const release = "2.0.0";
+    server.latestByHost.set(STUDIO_ID, release);
     await act(() => readHostList(harness.queryClient));
     const dialog = openBatchDialog();
     server.latestByHost.clear();
@@ -781,9 +784,12 @@ describe("Update N hosts on the Hosts page", () => {
     expect(batchButton()).toBeNull();
     expect(
       within(dialog).getByRole("heading", {
-        name: `Update 2 hosts to Traycer ${NEXT}`,
+        name: `Update 2 hosts to Traycer ${release}`,
       }),
     ).toBeTruthy();
+    expect(within(dialog).getByText(/desktop and phone apps/).textContent).toBe(
+      "First update the Traycer desktop and phone apps you use with Laptop. Older apps will no longer connect to it.",
+    );
     const settled = policyMutationSettled(
       harness.queryClient,
       "updateHostVersionPolicyBatch",
@@ -795,8 +801,8 @@ describe("Update N hosts on the Hosts page", () => {
     await act(() => settled);
     expect(server.desired).toEqual(
       new Map([
-        [STUDIO_ID, NEXT],
-        [LAPTOP_ID, NEXT],
+        [STUDIO_ID, release],
+        [LAPTOP_ID, release],
       ]),
     );
   });
@@ -1093,7 +1099,7 @@ describe("Update N hosts on the Hosts page", () => {
   it("installs once and writes the versions shown at open after the offers refresh", async () => {
     const venue = serveComputerFleet();
     const { harness, server } = venue;
-    server.latestByHost.set(AWAKE, LATEST);
+    server.latestByHost.set(AWAKE, "2.0.0");
     await renderSection("host");
     const dialog = openBatchDialog();
     server.latestByHost.clear();
@@ -1103,8 +1109,9 @@ describe("Update N hosts on the Hosts page", () => {
     ).toBeTruthy();
     expect(targetRows(dialog)).toEqual([
       `StudioTraycer ${LATEST} → ${NEXT}`,
-      `awake-boxTraycer ${BEHIND} → ${LATEST} · Awake`,
+      `awake-boxTraycer ${BEHIND} → 2.0.0 · Awake`,
     ]);
+    expect(within(dialog).queryByText(/desktop and phone apps/)).toBeNull();
     const settled = policyMutationSettled(
       harness.queryClient,
       "updateHostVersionPolicyBatch",
@@ -1116,7 +1123,7 @@ describe("Update N hosts on the Hosts page", () => {
 
     expect([...venue.policyWrites].sort()).toEqual([
       `${STUDIO_ID}:${NEXT}`,
-      `${AWAKE}:${LATEST}`,
+      `${AWAKE}:2.0.0`,
     ]);
     expect(venue.installsBeforeWrite.get(STUDIO_ID)).toBe(1);
     expect(harness.paramsOf("host.update.install")).toMatchObject([
@@ -1128,7 +1135,7 @@ describe("Update N hosts on the Hosts page", () => {
     );
   });
 
-  it("writes the concrete latest release to a 1.5.4 personal computer", async () => {
+  it("names only the personal computers losing app support and writes the release shown at open", async () => {
     const venue = serveHosts(
       [
         STUDIO,
@@ -1138,18 +1145,35 @@ describe("Update N hosts on the Hosts page", () => {
           hostName: "Legacy",
           appVersion: "1.5.4",
         },
+        {
+          ...STUDIO,
+          hostId: "current",
+          hostName: "Current",
+          appVersion: "2.0.0",
+        },
+        ...SANDBOXES.filter((host) => host.hostId === AWAKE),
       ],
       "2.0.1",
     );
-    const { harness } = venue;
+    const { harness, server } = venue;
     await renderSection("host");
     const dialog = openBatchDialog();
     expect(targetRows(dialog)).toContain("LegacyTraycer 1.5.4");
     expect(
       within(dialog).getByRole("heading", {
-        name: "Update 2 hosts to Traycer 2.0.1",
+        name: "Update 4 hosts to Traycer 2.0.1",
       }),
     ).toBeTruthy();
+
+    server.latestByHost.set("legacy-computer", "1.5.5");
+    await act(() => readHostList(harness.queryClient));
+    expect(
+      screen.getByRole("dialog", {
+        description:
+          "First update the Traycer desktop and phone apps you use with Studio and Legacy. Older apps will no longer connect to them.",
+      }),
+    ).toBe(dialog);
+    expect(venue.policyWrites).toEqual([]);
 
     const settled = policyMutationSettled(
       harness.queryClient,

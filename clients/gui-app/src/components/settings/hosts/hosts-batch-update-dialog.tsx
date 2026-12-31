@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -23,6 +24,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { hostPolicyWritable } from "@/hooks/auth/use-host-policy-write-route";
 import { useFleetUpdateViews } from "@/hooks/host/use-fleet-update-views";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import { hostAppUpdateWarning } from "@/lib/host/host-repair-version";
 
 export function HostsBatchUpdateStatusSummary(props: {
   readonly receipt: HostBatchUpdateReceipt | null;
@@ -149,6 +151,9 @@ function HostsBatchUpdateDialogInner(props: BatchUpdateDialogProps): ReactNode {
       })),
   }));
   const count = snapshot.targets.length;
+  const appWarning = hostAppUpdateWarning(
+    snapshot.targets.filter((host) => host.isPersonalComputer),
+  );
   const noun = count === 1 ? "host" : "hosts";
   const firstVersion = snapshot.targets[0]?.targetVersion;
   const sharedVersion =
@@ -176,13 +181,18 @@ function HostsBatchUpdateDialogInner(props: BatchUpdateDialogProps): ReactNode {
       <DialogContent
         className="w-full sm:max-w-lg"
         data-testid="hosts-batch-update-dialog"
-        aria-describedby={undefined}
+        {...(appWarning === null ? { "aria-describedby": undefined } : {})}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CircleArrowUp className="size-5 shrink-0 text-primary" />
             <span>{title}</span>
           </DialogTitle>
+          {appWarning === null ? null : (
+            <DialogDescription className="wrap-anywhere">
+              {appWarning}
+            </DialogDescription>
+          )}
         </DialogHeader>
 
         <ul

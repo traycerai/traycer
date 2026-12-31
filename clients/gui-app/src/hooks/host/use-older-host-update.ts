@@ -16,7 +16,11 @@ import {
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { getHostRepairVersion } from "@/lib/host/host-repair-version";
+import {
+  getHostRepairVersion,
+  hostAppUpdateWarning,
+  isPersonalComputer,
+} from "@/lib/host/host-repair-version";
 import { isWebApp } from "@/lib/mobile-app";
 import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
 import type {
@@ -89,23 +93,20 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   // The registry can acknowledge a request for the newest version before
   // the host resolves a target. Its directory row may never say "pending".
   const remoteRequested = !local && remoteWritable && remoteUpdate.isSuccess;
-  const { desiredVersion, confirmAppUpdates, ...remoteStatus } =
-    remoteUpdateDetails(
-      !local && entry !== null && isRemoteHostDirectoryEntry(entry)
-        ? entry
-        : null,
-      remoteRequested ? remoteUpdate.variables.desiredVersion : undefined,
-    );
+  const { desiredVersion, appWarning, ...remoteStatus } = remoteUpdateDetails(
+    !local && entry !== null && isRemoteHostDirectoryEntry(entry)
+      ? entry
+      : null,
+    remoteRequested ? remoteUpdate.variables.desiredVersion : undefined,
+  );
   return {
     update: () => {
       if (local) {
         localUpdate.run(false);
       } else {
         if (
-          confirmAppUpdates &&
-          !window.confirm(
-            "Update this computer now?\n\nFirst update the Traycer desktop and phone apps you use with this computer. Older apps will no longer connect to it.",
-          )
+          appWarning !== null &&
+          !window.confirm(`Update this computer now?\n\n${appWarning}`)
         )
           return;
         remoteUpdate.mutate({
@@ -125,10 +126,6 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   };
 }
 
-function isPersonalComputer(entry: RemoteHostDirectoryEntry): boolean {
-  return entry.sandbox === null && entry.owner?.kind !== "team";
-}
-
 function remoteUpdateDetails(
   entry: RemoteHostDirectoryEntry | null,
   requestedVersion: string | null | undefined,
@@ -143,18 +140,25 @@ function remoteUpdateDetails(
     ? MINIMUM_HOST_VERSION
     : HOST_DESIRED_VERSION_LATEST;
   let repairNotice: OlderHostUpdate["repairNotice"] = null;
-  let confirmAppUpdates = false;
+  let appWarning: string | null = null;
   // Older releases compare "latest" as zero. Only a published number can
   // ask them to cross the compatibility floor.
-  if (isWebApp() && entry !== null && isPersonalComputer(entry) && belowFloor) {
+  if (
+    isWebApp() &&
+    entry !== null &&
+    isPersonalComputer(entry.sandbox !== null, entry.owner?.kind) &&
+    belowFloor
+  ) {
     const version = getHostRepairVersion();
     if (version !== null) {
       desiredVersion = version;
-      // Host 2.0 stops accepting the previous desktop and phone apps. The
-      // registry reports the host version, not the apps that still use it.
-      confirmAppUpdates =
-        entry.remoteStatus.appVersion?.startsWith("1.") === true &&
-        version.startsWith("2.");
+      appWarning = hostAppUpdateWarning([
+        {
+          displayLabel: "this computer",
+          currentVersion: entry.remoteStatus.appVersion,
+          targetVersion: version,
+        },
+      ]);
     }
     if (remotePending || (version !== null && requestedVersion === version)) {
       repairNotice =
@@ -165,7 +169,7 @@ function remoteUpdateDetails(
   }
   return {
     desiredVersion,
-    confirmAppUpdates,
+    appWarning,
     remotePending,
     remoteRequired,
     repairNotice,
