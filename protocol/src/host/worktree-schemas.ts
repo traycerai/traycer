@@ -1804,12 +1804,23 @@ export type WorktreeListBindingsForEpicResponseV12 = z.infer<
   typeof worktreeListBindingsForEpicResponseSchemaV12
 >;
 
-export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsRequestSchemaV10 = lazySchema(() =>
   z.object({
     epicId: z.string(),
     workspacePath: z.string(),
     setup: osScriptSchema,
     teardown: osScriptSchema,
+  }),
+);
+
+export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+  worktreeSetRepoScriptsRequestSchemaV10.extend({
+    /**
+     * `workspacePath` is an existing worktree. The host writes only when that
+     * folder is still the root of its checkout, and otherwise answers
+     * `updated: false`: Git resolves a plain folder to the checkout around it.
+     */
+    requireWorktreeRoot: z.boolean().optional(),
   }),
 );
 export type WorktreeSetRepoScriptsRequest = z.infer<

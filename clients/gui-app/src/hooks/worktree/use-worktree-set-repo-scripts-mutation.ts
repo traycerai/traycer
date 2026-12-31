@@ -1,9 +1,11 @@
 import { toast } from "sonner";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import type {
-  HostRpcError,
-  RequestOfMethod,
-  ResponseOfMethod,
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+  type RequestOfMethod,
+  type RequiredHostMethodVersion,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -15,6 +17,20 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 export interface SetRepoScriptsMutationContext {
   readonly hostId: string | null;
 }
+
+export type SetRepoScriptsVariables = RequestOfMethod<
+  HostRpcRegistry,
+  "worktree.setRepoScripts"
+> & {
+  /** Send nothing to a host that would not check `requireWorktreeRoot`. */
+  readonly refuseOlderHost: boolean;
+};
+
+/** The first host version that checks `requireWorktreeRoot`. */
+const WORKTREE_ROOT_CHECK: RequiredHostMethodVersion = {
+  method: "worktree.setRepoScripts",
+  version: { major: 1, minor: 1 },
+};
 
 // Scripts ride pre-epic workspace summaries and the host worktrees list
 // (`WorktreeHostEntry.scripts`, which the Environment footer prefills an
@@ -41,18 +57,21 @@ export function useWorktreeSetRepoScriptsFor(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "worktree.setRepoScripts">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "worktree.setRepoScripts">,
+  SetRepoScriptsVariables,
   SetRepoScriptsMutationContext
 > {
   const queryClient = useQueryClient();
   return useHostMutation<
     HostRpcRegistry,
     "worktree.setRepoScripts",
-    SetRepoScriptsMutationContext
+    SetRepoScriptsMutationContext,
+    SetRepoScriptsVariables
   >({
     client,
     method: "worktree.setRepoScripts",
-    mapVariables: (variables) => variables,
+    mapVariables: ({ refuseOlderHost: _, ...request }) => request,
+    requiredHostMethodVersion: (variables) =>
+      variables.refuseOlderHost ? WORKTREE_ROOT_CHECK : null,
     options: {
       mutationKey: worktreeMutationKeys.setRepoScripts(),
       onMutate: () => ({
@@ -78,8 +97,15 @@ export function useWorktreeSetRepoScriptsFor(
           });
         }
       },
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't save the scripts."),
+      onError: (error) => {
+        if (error instanceof HostMethodVersionUnsatisfiedError) {
+          toast.error(
+            "Update Traycer on the computer with this worktree to save its scripts.",
+          );
+          return;
+        }
+        toastFromHostError(error, "Couldn't save the scripts.");
+      },
     },
   });
 }

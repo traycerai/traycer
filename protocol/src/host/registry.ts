@@ -1873,6 +1873,7 @@ import {
   worktreeSetEntryModeRequestSchema,
   worktreeSetEntryModeResponseSchema,
   worktreeSetRepoScriptsRequestSchema,
+  worktreeSetRepoScriptsRequestSchemaV10,
   worktreeSetRepoScriptsResponseSchema,
   worktreeSetRepoBranchPrefixRequestSchema,
   worktreeSetRepoBranchPrefixResponseSchema,
@@ -2878,8 +2879,26 @@ export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
   method: "worktree.setRepoScripts",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetRepoScriptsRequestSchemaV10,
+  responseSchema: worktreeSetRepoScriptsResponseSchema,
+});
+
+// `@1.1` adds the optional `requireWorktreeRoot`. A host must not advertise it
+// before it checks the field: the app relies on the minor to protect a save.
+export const worktreeSetRepoScriptsV11 = defineRpcContract({
+  method: "worktree.setRepoScripts",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetRepoScriptsRequestSchema,
   responseSchema: worktreeSetRepoScriptsResponseSchema,
+});
+export const worktreeSetRepoScriptsUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetRepoScriptsV10,
+  typeof worktreeSetRepoScriptsV11
+>({
+  from: worktreeSetRepoScriptsV10.schemaVersion,
+  to: worktreeSetRepoScriptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // `worktree.setRepoBranchPrefix@1.0` - a brand-new method (not a version bump
@@ -13888,11 +13907,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "worktree.setRepoScripts": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeSetRepoScriptsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetRepoScriptsV11,
+          upgradeFromPreviousVersion: worktreeSetRepoScriptsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
