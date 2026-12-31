@@ -309,6 +309,14 @@ describe("analytics", () => {
         callTitle: "CI bot",
       }),
     ).toEqual({ reason: "connection", duration_seconds: 14_400 });
+    for (const notALength of [null, -1, 12.5]) {
+      expect(
+        sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {
+          reason: "ended",
+          duration_seconds: notALength,
+        }),
+      ).toBeNull();
+    }
     // A refusal is not an end, nor an end a refusal.
     expect(
       sanitizeAnalyticsProperties(AnalyticsEvent.CallEnded, {

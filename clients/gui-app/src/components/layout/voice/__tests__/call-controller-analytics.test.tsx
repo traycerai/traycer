@@ -63,6 +63,8 @@ it("reports the press, the connection and the length of a call, once each across
 it("reports the length of a call whose connection is lost for good", async () => {
   await dialLive(CALL);
   await advance(20_000);
+  // Setting the clock does not change the length.
+  vi.setSystemTime(Date.now() + 3_600_000);
   world().mint.mockResolvedValueOnce({ kind: "unavailable" });
   act(() => events().onClosed("connection"));
   await settle();

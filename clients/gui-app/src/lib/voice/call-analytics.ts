@@ -21,6 +21,7 @@ export interface CallAnalytics {
 }
 
 export function createCallAnalytics(): CallAnalytics {
+  // `connectedAt` is a `performance.now()`: the clock can be set during a call.
   let call: { connectedAt: number | null } | null = null;
   const failed = (reason: AnalyticsCallFailure): void => {
     if (call === null) return;
@@ -34,7 +35,7 @@ export function createCallAnalytics(): CallAnalytics {
     },
     live: () => {
       if (call === null || call.connectedAt !== null) return;
-      call.connectedAt = Date.now();
+      call.connectedAt = performance.now();
       Analytics.getInstance().track(AnalyticsEvent.CallConnected, null);
     },
     failed,
@@ -47,11 +48,7 @@ export function createCallAnalytics(): CallAnalytics {
       call = null;
       Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
         reason,
-        // The clock can be set back during a call.
-        duration_seconds: Math.max(
-          0,
-          Math.round((Date.now() - connectedAt) / 1_000),
-        ),
+        duration_seconds: Math.round((performance.now() - connectedAt) / 1_000),
       });
     },
   };

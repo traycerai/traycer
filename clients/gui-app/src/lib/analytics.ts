@@ -2703,7 +2703,6 @@ const COUNT_PROPERTY_KEYS = new Set<string>([
  * runtime cannot report it).
  */
 const MEASURE_PROPERTY_KEYS = new Set<string>([
-  "duration_seconds",
   "heap_slope_mb_per_h",
   "js_heap_limit_mb",
   "js_heap_mb",
@@ -2753,6 +2752,7 @@ function isAnalyticsMeasure(value: unknown): boolean {
 const EVENT_SCOPED_PROPERTY_KEYS = new Set<string>([
   "blocker",
   "disposition_reason",
+  "duration_seconds",
   "first_change_bucket",
   "has_more",
   "result_count_bucket",
@@ -2831,6 +2831,11 @@ const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
       if (value === null) return event === AnalyticsEvent.DraftsFilterChanged;
       return typeof value === "boolean";
     },
+  ],
+  [
+    // Whole seconds. A long call has more than a count may be.
+    "duration_seconds",
+    (_event, value) => Number.isInteger(value) && Number(value) >= 0,
   ],
   ["status", (_event, value) => isAnalyticsStatus(value)],
 ]);
