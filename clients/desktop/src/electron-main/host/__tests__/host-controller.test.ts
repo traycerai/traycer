@@ -19198,6 +19198,135 @@ describe("installVersion busy/force continuation (CLI-owned)", () => {
 // disruptive SMAppService cycles forever. `requires-approval` never
 // auto-retries: only the user can act there.
 // ---------------------------------------------------------------------------
+// A host stopped without a restart note announces a final stop, and every
+// client drops it instead of waiting for it to come back.
+describe("packaged-mac activation: restart note", () => {
+  const notePath = (): string =>
+    hostStopIntentPath(getHostFsLayout("production").rootDir);
+
+  function stageInstalledHost(running: boolean): HostController {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    if (running) {
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        websocketUrl: "ws://127.0.0.1:55555/rpc",
+      });
+    }
+    vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: "1.7.0",
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+    return controller;
+  }
+
+  /** Answers with `result` once the caller has allowed the bootout. */
+  function registerAfterConfirm(result: RegisterHostLoginItemResult): {
+    readonly noteAtBootout: () => unknown;
+  } {
+    let noteAtBootout: unknown = "no bootout";
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (_revalidate, confirmTarget) => {
+        if (confirmTarget !== null && !(await confirmTarget())) {
+          return "deferred-busy";
+        }
+        noteAtBootout = existsSync(notePath())
+          ? JSON.parse(readFileSync(notePath(), "utf8"))
+          : "no restart note";
+        return result;
+      },
+    );
+    return { noteAtBootout: () => noteAtBootout };
+  }
+
+  it.each([true, false])(
+    "is on disk when an activation stops the running host, and stays for the host that comes back (force: %s)",
+    async (force) => {
+      const controller = stageInstalledHost(true);
+      const register = registerAfterConfirm("enabled");
+
+      const outcome = await controller.activateInstalled(force, true);
+
+      expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+      expect(existsSync(notePath())).toBe(true);
+      expect(outcome.kind).toBe("ok");
+    },
+  );
+
+  it("is on disk when registering the service stops the running host", async () => {
+    const controller = stageInstalledHost(true);
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.registerService({ kind: "background" });
+
+    expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+    expect(existsSync(notePath())).toBe(true);
+    expect(outcome).toEqual({ kind: "ok", value: { registered: true } });
+  });
+
+  it.each(["removed-by-user", "requires-approval"] as const)(
+    "is removed when the activation ends %s and no host comes back from it",
+    async (result) => {
+      const controller = stageInstalledHost(true);
+      const register = registerAfterConfirm(result);
+
+      await controller.activateInstalled(true, true);
+
+      expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+      expect(existsSync(notePath())).toBe(false);
+    },
+  );
+
+  it("is not written when no host is running", async () => {
+    const controller = stageInstalledHost(false);
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toBe("no restart note");
+    expect(outcome.kind).toBe("ok");
+  });
+
+  it("leaves a host running that picked up work while it was written", async () => {
+    const controller = stageInstalledHost(true);
+    vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
+      existsSync(notePath()),
+    );
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(false, true);
+
+    expect(register.noteAtBootout()).toBe("no bootout");
+    expect(outcome.kind).toBe("busy");
+    expect(existsSync(notePath())).toBe(false);
+  });
+
+  it("leaves the host running when it cannot be written, and says the update waits", async () => {
+    const controller = stageInstalledHost(true);
+    // A folder in its place: the note's rename fails.
+    mkdirSync(join(notePath(), "occupied"), { recursive: true });
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toBe("no bootout");
+    expect(outcome).toEqual({
+      kind: "deferred",
+      message: "The host isn't ready to restart. The update is still waiting.",
+    });
+    expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+});
+
 describe("packaged-mac activation: bounded auto-retry on readiness timeout", () => {
   const NOT_READY = {
     ready: false,
