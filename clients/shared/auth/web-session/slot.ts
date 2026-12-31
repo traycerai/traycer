@@ -21,6 +21,17 @@ const RELOADED_FOR_KEY = "traycer-web-session-reloaded-for";
  */
 const WRITE_ARRIVES_MS = 50;
 
+/** Give a queued tab time to see the storage change before taking the lock. */
+export async function waitForStorageWrite(
+  locks: LockManager,
+  lockName: string,
+): Promise<void> {
+  const { pending = [] } = await locks.query();
+  if (pending.some(({ name }) => name === lockName)) {
+    await new Promise((settle) => setTimeout(settle, WRITE_ARRIVES_MS));
+  }
+}
+
 const ownWriteListeners = new Set<() => void>();
 
 const PERSON_CHANNEL = "traycer-web-session-person";
@@ -85,12 +96,7 @@ export async function withWebSessionRecord<T>(
           }
         });
       } finally {
-        if (wrote) {
-          const { pending = [] } = await locks.query();
-          if (pending.some(({ name }) => name === WEB_SESSION_LOCK)) {
-            await new Promise((settle) => setTimeout(settle, WRITE_ARRIVES_MS));
-          }
-        }
+        if (wrote) await waitForStorageWrite(locks, WEB_SESSION_LOCK);
       }
     });
   } finally {

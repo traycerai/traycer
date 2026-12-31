@@ -3,6 +3,7 @@ import { isRecord } from "@traycer-clients/shared/auth/refresh-request";
 import {
   readWebSessionRecord,
   subscribeWebSession,
+  waitForStorageWrite,
 } from "@traycer-clients/shared/auth/web-session/slot";
 import {
   projectNotificationFeedDisplay,
@@ -142,7 +143,7 @@ export class WebNotifications implements INotificationHost {
         },
       });
       if (decision === "dropped") return "duplicate";
-      rememberShownKeys(userId, keys);
+      await rememberShownKeys(userId, keys);
       return decision === "undeliverable" ? "undeliverable" : "presented";
     });
   }
@@ -179,7 +180,7 @@ export class WebNotifications implements INotificationHost {
       display: { ...display, foregroundAppLocal: null },
     });
     if (decision === "dropped") return "duplicate";
-    rememberShownKeys(
+    await rememberShownKeys(
       userId,
       fresh.map((occurrence) => occurrence.key),
     );
@@ -474,7 +475,10 @@ function readShownKeys(userId: string): readonly string[] {
   }
 }
 
-function rememberShownKeys(userId: string, keys: readonly string[]): void {
+async function rememberShownKeys(
+  userId: string,
+  keys: readonly string[],
+): Promise<void> {
   if (keys.length === 0) return;
   try {
     localStorage.setItem(
@@ -483,6 +487,8 @@ function rememberShownKeys(userId: string, keys: readonly string[]): void {
         [...readShownKeys(userId), ...keys].slice(-MAX_SHOWN_KEYS),
       ),
     );
+    const locks = webLocks();
+    if (locks !== null) await waitForStorageWrite(locks, DECISION_LOCK);
   } catch {
     // Without storage each tab decides for itself.
   }

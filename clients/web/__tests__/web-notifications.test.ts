@@ -23,6 +23,7 @@ const IN_FRONT_LOCK = "traycer-in-front";
 /** Exclusive requests queue by name; shared ones are only listed as held. */
 function installWebLocks(): { readonly hold: (name: string) => void } {
   const tails = new Map<string, Promise<unknown>>();
+  const pending = new Set<{ name: string }>();
   const held: { name: string }[] = [];
   Object.defineProperty(navigator, "locks", {
     configurable: true,
@@ -36,14 +37,19 @@ function installWebLocks(): { readonly hold: (name: string) => void } {
           held.push({ name });
           return second?.();
         }
-        const next = (tails.get(name) ?? Promise.resolve()).then(first);
+        const request = { name };
+        pending.add(request);
+        const next = (tails.get(name) ?? Promise.resolve()).then(() => {
+          pending.delete(request);
+          return first();
+        });
         tails.set(
           name,
           next.catch(() => undefined),
         );
         return next;
       },
-      query: async () => ({ held }),
+      query: async () => ({ held, pending: [...pending] }),
     },
   });
   return { hold: (name) => void held.push({ name }) };
@@ -163,8 +169,14 @@ afterEach(() => {
 });
 
 describe("WebNotifications", () => {
-  it("shows one alert for one notice across two hidden tabs", async () => {
+  it("shows one alert across hidden tabs even when storage reaches the waiting tab late", async () => {
     const [first, second] = [openTab(), openTab()];
+    const write = localStorage.setItem.bind(localStorage);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith("traycer.web.shown-alerts.")) {
+        setTimeout(() => write(key, value), 0);
+      } else write(key, value);
+    });
 
     await expect(
       Promise.all([show(first.tab, "k1"), show(second.tab, "k1")]),
