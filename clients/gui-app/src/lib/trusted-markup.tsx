@@ -51,12 +51,21 @@ const ATTRIBUTE_NAME_MAP: Readonly<Record<string, string>> = {
 
 export type TrustedMarkupPropValue = string | number | CSSProperties;
 
+// Links go through the web link handler. Image maps and forms can navigate
+// without an anchor, including in the HTML labels of an SVG diagram.
+const MARKUP_RESTRICTIONS = {
+  FORBID_TAGS: ["area", "form"],
+  FORBID_ATTR: ["action", "ismap", "usemap"],
+} satisfies Config;
+
 const HTML_SANITIZE_CONFIG = {
+  ...MARKUP_RESTRICTIONS,
   RETURN_DOM_FRAGMENT: true,
   USE_PROFILES: { html: true },
 } satisfies Config;
 
 const SVG_SANITIZE_CONFIG = {
+  ...MARKUP_RESTRICTIONS,
   RETURN_DOM_FRAGMENT: true,
   USE_PROFILES: {
     html: true,
