@@ -77,6 +77,7 @@ import {
   requestPrimaryFocus,
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
+import { setAsideChats } from "./set-aside-chats";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "../task-rail-context";
@@ -86,7 +87,6 @@ const confirmationFocus = vi.hoisted(() => ({
   completed: null as (() => void) | null,
   presented: 0,
 }));
-import { setAsideChats } from "./set-aside-chats";
 vi.mock(
   "@/components/ui/confirm-destructive-dialog",
   async (importOriginal) => {

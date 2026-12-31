@@ -34,6 +34,7 @@ import {
   worker,
 } from "./task-panel-bots-list-test-fixture";
 import { setAsideChats } from "./set-aside-chats";
+import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
 import { takeComposerMention } from "@/lib/composer/composer-mention-request";
 
 /**
@@ -128,6 +129,7 @@ const MANAGE_METHODS = {
   "epic.renameChat": { major: 1, minor: 1 },
   "epic.previewChatRoleChange": { major: 1, minor: 0 },
   "epic.changeChatRole": { major: 1, minor: 0 },
+  [SET_CLOUD_CHAT_VISIBILITY_METHOD]: { major: 1, minor: 1 },
 };
 
 beforeEach(() => {
@@ -149,6 +151,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanupBotsListAfterEach();
   resetNegotiatedManifests();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 function setShowWorkers(on: boolean): void {
@@ -288,6 +291,17 @@ describe.each<MenuKind>(["more", "context"])(
 );
 
 describe("a worker row's menu", () => {
+  it("offers sharing on a thread's row and none on a worker's", async () => {
+    mountWorkers(SEED);
+    await openMenu("more", "th1");
+    expect(entryLabels()).toContain("Share with task");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await openMenu("more", "w1");
+    expect(entryLabels()).toEqual(RESTING);
+  });
+
   it("offers no Make thread where the worker has no thread place", async () => {
     mountWorkers([
       bot("botA", 900),
