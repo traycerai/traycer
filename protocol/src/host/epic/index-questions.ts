@@ -16,23 +16,22 @@
  * here: its offsets must be comparable with the level revisions that
  * connection reads.
  *
- * ## Answered from the whole index, or not at all
+ * ## Sources and availability
  *
- * The serving computer answers from the index it holds in memory, never from
- * the disk mirror, so the questions work for every role and from Traycer
- * cloud. Every response is a union with `unavailable` when the serving
- * computer cannot answer from the task's whole confirmed index. The questions
- * require an open index lane for the caller, except `canExportSelection`,
- * which can use an already-held publication as specified below. Absence in
- * a partial index proves nothing. The shared reasons describe which recovery
- * can let the caller ask again ({@link epicIndexUnavailableReasonSchema}).
+ * Index questions use a whole, confirmed publication on the caller's index
+ * lane. `canExportSelection` can use an already-held publication as specified
+ * below. For `summarizeSubtrees` with explicit IDs and no positions, a
+ * Records-backed task answers from its confirmed Records view, whether its
+ * app shows a full list or pages. A selection with level positions needs the
+ * publication that defines those positions. Absence in a partial view
+ * proves nothing. The shared reasons describe which recovery can let the
+ * caller ask again ({@link epicIndexUnavailableReasonSchema}).
  * A subtree summary can also refuse an entry that cannot fit in a page.
  *
  * ## Degrade story
  *
- * New methods, off the released floor. A host without them answers
- * `E_HOST_UNSUPPORTED`, and such a host still serves the whole index on
- * `epic.state.subscribe@1`.
+ * A peer without these methods answers `E_HOST_UNSUPPORTED`. Older peers
+ * can serve the whole list on `epic.state.subscribe@1`.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -86,7 +85,9 @@ const epicArtifactKindSchema = getRecordSchema(
  *
  * For `canExportSelection`, these reasons describe the held publication
  * instead of the caller's lane. See
- * {@link epicIndexCanExportSelectionResponseSchema}.
+ * {@link epicIndexCanExportSelectionResponseSchema}. An explicit-ID Records
+ * summary can answer `loading` while its confirmed view is unavailable. The
+ * app can ask again with the same cursor when that view becomes current.
  */
 export const epicIndexUnavailableReasonSchema = lazySchema(() =>
   z.enum(["notOpen", "loading"]),
@@ -591,38 +592,23 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  * changes one, and hands it back as it came. It grants nothing; the delete
  * still checks the caller's right to delete.
  *
- * The contract fixes what a token means; its digest and encoding are the
- * serving computer's own. A peer serving checked delete issues a token
- * naming the task, the selected artifact, the serving backend (a computer,
- * or Traycer cloud) and the HISTORY the view was
- * read at: the canonical task, its source or conversion history, the
- * namespace it was received into and its restore epoch, as of the serving
- * computer's last confirmed read. For the selected artifact and each live
- * descendant it binds:
+ * The writer and the confirmed reader agree on the token encoding. For
+ * explicit IDs, a Records-backed full list or paged list can summarize from
+ * the confirmed Records view. The token binds the canonical task, selected
+ * root, serving backend, receiver namespace and restore epoch.
  *
- * - What the records store that places it: its id, kind, `createdAt` and
- *   `parentId`, the selected artifact's own `parentId` included. A field a
- *   record does not store is bound as absent, distinct from `null` and from
- *   every value, never as a default a reader supplies. A record the index
- *   reads as malformed is not a live row, so it is in no subtree and no token.
- * - Evidence of its current lifetime, which changes whenever its id is
- *   created anew and whenever it is restored after a delete, and stays the
- *   same through everything else, rebuilds of the serving computer's own
- *   index included. Stored fields alone do not prove which lifetime is there.
+ * For each live member it binds the stored id, kind, `createdAt`, parent
+ * link and the sequence of the stored `deletedAt` field. Stored absence is
+ * distinct from a stored null, including for converted rows without a
+ * creation time. A restore writes a fresh sequence. The retained deletion
+ * fence prevents ID reuse within the same Records history. Before a
+ * replacement can reuse sequences, it rotates the restore epoch.
  *
- * A token stops matching exactly when an artifact joins or leaves the subtree,
- * a bound field or a member's lifetime changes, or the history changes; a
- * conversion of the task's records changes its history, and so does a
- * compaction of its source history: the writer holds a compacted history as a
- * new one, so every token minted before it stops matching. Nothing else ends
- * one: a write outside the subtree, a title, status or body edit inside it and
- * a rebuild of the serving computer's own index leave it matching. A token
- * minted by one serving computer is honoured by another only where both hold
- * an identical history and encoding.
- *
- * A peer without checked delete returns a marked fields-only token.
- * Counts still come from the complete confirmed index. The client sends
- * this token with no write, and every checked writer rejects it.
+ * A membership, parent, lifetime or history change invalidates the token.
+ * Ordinary marker expiry, unrelated edits and rebuilding the reader's index
+ * leave it valid. If a live member cannot be validated, the writer withholds
+ * the delete. A peer without checked delete issues only a fields-only token,
+ * which every checked writer rejects.
  *
  * A checked token is evidence for the delete's check, which the writer makes again in
  * the write, and never proof that the history it names is still current: a
@@ -729,9 +715,13 @@ function refineSummaryPage(
  *
  * A page:
  *
- * - is read at one published revision, so its counts and tokens agree. A
- *   serving computer whose view moves while it reads a page reads the page
- *   again, or answers `unavailable` (`loading`), and the app asks again with
+ * - resolves level positions to IDs from the index publication. It reads
+ *   counts and tokens from one confirmed Records view in either mode, using
+ *   the view matching the publication for positions. Outermost membership
+ *   considers the entire selection on every page. If the view moves while
+ *   reading a page,
+ *   the serving computer retries or answers `unavailable` (`loading`).
+ *   The app can ask again with
  *   the same cursor. Nothing holds a revision across pages, so a total over
  *   pages is not one moment's: a row that joins the selection after the
  *   first page may be on no page, whatever its id, and so may a row that
@@ -767,9 +757,10 @@ function refineSummaryPage(
  * longer be resolved. The app starts again from the first page. Only a
  * cursor malformed on the wire is refused with `E_INVALID_ARGUMENT`.
  *
- * A token is minted only from a whole, confirmed view. While the index is
- * first loading, being restored or replaced, or without authority, a page is
- * `unavailable` (`loading`).
+ * A token is minted only from a whole, confirmed view. An explicit-ID
+ * Records summary waits for that view. A positional summary waits for its
+ * matching publication. While the source is loading, being restored or
+ * replaced, the page is `unavailable` (`loading`).
  */
 export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
   withEncodedFrameTarget(

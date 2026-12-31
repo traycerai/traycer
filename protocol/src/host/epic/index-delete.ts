@@ -26,31 +26,28 @@
  *
  * ## One action, one answer
  *
- * `actionId` names one confirmed delete. The serving computer keeps a receipt
- * for it, scoped to the caller and the task and bound to this method, the
- * `artifactId` and the `subtreeToken`:
+ * `actionId` names one confirmed delete. The writer keeps a receipt scoped to
+ * the caller, task and serving backend. It binds this method, the
+ * `artifactId` and the `subtreeToken`. The receipt and any deletion commit together:
  *
- * - It checks the caller's right to delete before it consults a receipt, and
- *   consults the receipt before it reads whether the artifact is live.
+ * - Under the write lock, it checks the current task home, the caller's
+ *   delete grant, and the original receiver namespace and restore epoch
+ *   before looking up the receipt. An unreadable receipt aborts the write.
+ *   It consults the receipt before checking whether the artifact is live.
  * - A request whose action has a terminal answer (every outcome but
  *   `pending`) gets that answer again, and nothing is done again.
  * - A request that reuses an `actionId` with another `artifactId` or
  *   `subtreeToken` is refused with `E_INVALID_ARGUMENT`. Nothing is done, and
  *   the first request's answer is not disclosed.
- * - `pending` is not terminal. The app asks again with the same request until
- *   the answer is terminal.
- * - A receipt is kept while its action is pending and at least
- *   {@link EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS} after its terminal answer.
- *   The app sends an action again only within that time of first sending it.
+ * - While the action is pending, retries use the same request and key.
+ * - The writer keeps a receipt while its action is pending and at least
+ *   {@link EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS} after settlement.
  *
- * The retention buys a faithful answer, not safety. A request sent again after
- * its receipt is gone is checked afresh against the token, which binds the
- * history and each artifact's lifetime, so it can delete nothing the person
- * did not confirm: a subtree already deleted answers `notLive`, and a changed
- * one `changed`. What it loses is the first answer. Past that time the app
- * does not send the action again: it says it could not learn whether the
- * delete happened, and the tree shows what is live. Confirming again (after
- * `changed`, or then) takes a new summary and a new `actionId`.
+ * A Records writer keeps terminal answers for the lifetime of the scope,
+ * including refusals such as `changed` and `notLive`. A replay still returns
+ * that refusal if the subtree later returns to its former shape. The app may
+ * stop asking after one day and report an unconfirmed outcome. A new action
+ * needs a new summary, confirmation and `actionId`.
  *
  * ## An unknown outcome is not `changed`
  *
@@ -78,9 +75,8 @@ import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import { epicIndexSubtreeTokenSchema } from "@traycer/protocol/host/epic/index-questions";
 
 /**
- * The least time a serving computer keeps a terminal delete receipt: one day.
- * A product limit on how long an app keeps asking after one delete, not a
- * safety bound (see "One action, one answer").
+ * The minimum retention after settlement and the app's waiting budget
+ * measured from first send. Records receipts remain for the life of the scope.
  */
 export const EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
