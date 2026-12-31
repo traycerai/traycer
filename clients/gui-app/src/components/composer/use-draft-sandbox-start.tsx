@@ -16,6 +16,7 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
   nextCreateAccount,
+  pressedCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   useStagedSandbox,
@@ -197,6 +198,7 @@ export function useDraftSandboxStart(input: DraftInput): {
         !stagedSandboxMoveInFlight(offer.surfaceKey) &&
         signedInUserId(useAuthStore.getState()) === offer.userId;
       if (!current()) return;
+      const pressedAccount = pressedCreateAccount(offer.stage);
       const token = Symbol();
       pending.setState(token, true);
       // Send can supersede this start without undoing the preference.
@@ -213,9 +215,11 @@ export function useDraftSandboxStart(input: DraftInput): {
         return;
       }
       if (!stillAllowed()) return;
-      useStagedSandboxStore
-        .getState()
-        .report(offer.surfaceKey, { ownerId, draftStart: true });
+      useStagedSandboxStore.getState().report(offer.surfaceKey, {
+        ownerId,
+        draftStart: true,
+        pressedAccount,
+      });
       offer.preparation.run(false);
     },
     [beforeSubmit, key, offer, ownerId, pending, refused, signIn, stillAllowed],

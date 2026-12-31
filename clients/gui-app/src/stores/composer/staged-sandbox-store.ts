@@ -211,6 +211,11 @@ export interface StagedSandbox extends StagedCreateOrigin {
   /** The created (or woken) sandbox, once the server named it. */
   readonly createdSandboxId: string | null;
   readonly createdHostId: string | null;
+  /**
+   * Who a press was shown would pay, for the key its run makes. It can wait
+   * for a check, and the account Settings shows can change before that ends.
+   */
+  readonly pressedAccount?: AccountContext;
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
@@ -299,6 +304,11 @@ export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
   return stagedCreateNeedsFreshKey(stage) ? null : stagedCreateAccount(stage);
 }
 
+/** Who a press on the stage is shown will pay; read as the press is made. */
+export function pressedCreateAccount(stage: StagedSandbox): AccountContext {
+  return nextCreateAccount(stage) ?? readSandboxCreateAccount();
+}
+
 /**
  * The stage's sandbox rested on its own while its delivery waited: it had
  * woken (the settings step is reported only once its row reads awake, and a
@@ -374,6 +384,7 @@ interface StagedSandboxStoreState {
         | "clientRequestId"
         | "createTaskId"
         | "createAccount"
+        | "pressedAccount"
         | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
@@ -660,13 +671,14 @@ function stageForCreateKey(
   surfaceKey: string,
   key: string,
 ): StagedSandbox {
-  if (stage.clientRequestId === key) return stage;
+  const { pressedAccount, ...current } = stage;
+  if (stage.clientRequestId === key) return current;
   return {
-    ...withoutCreateOrigin(stage),
+    ...withoutCreateOrigin(current),
     ...(preparingDraft(stage)
       ? { createTaskId: newBotTaskOfStage(surfaceKey) }
       : {}),
-    ...newCreateAccount(stage.target),
+    ...newCreateAccount(stage.target, pressedAccount),
   };
 }
 
@@ -678,9 +690,10 @@ function withoutCreateOrigin(stage: StagedSandbox): StagedSandbox {
 /** Who a key minted now asks to pay. A team's sandbox is its team's to pay. */
 function newCreateAccount(
   target: StagedSandboxTarget,
+  pressed: AccountContext | undefined,
 ): Pick<StagedCreateOrigin, "createAccount"> {
   return target.kind === "new" && target.configuration.kind === "personal"
-    ? { createAccount: readSandboxCreateAccount() }
+    ? { createAccount: pressed ?? readSandboxCreateAccount() }
     : {};
 }
 
@@ -1320,6 +1333,8 @@ export function handOverStagedSandbox(input: {
     StagedSandbox,
     "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
   >;
+  /** {@link pressedCreateAccount}, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly restoreCurrent: (() => boolean) | null;
 }): {
   readonly restore: () => boolean;
@@ -1334,6 +1349,7 @@ export function handOverStagedSandbox(input: {
     stage,
     current,
     patch,
+    pressedAccount,
     restoreCurrent,
   } = input;
   const creates = stageCreates.get(stage);
@@ -1429,8 +1445,8 @@ export function handOverStagedSandbox(input: {
         ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
         ...patch,
         ...(patch.clientRequestId === stage.clientRequestId
-          ? {}
-          : newCreateAccount(stage.target)),
+          ? { pressedAccount }
+          : newCreateAccount(stage.target, pressedAccount)),
         ...(stage.draftStart === true ? { draftStart: false } : {}),
         userId,
       };

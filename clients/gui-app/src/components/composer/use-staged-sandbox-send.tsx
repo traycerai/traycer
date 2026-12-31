@@ -158,9 +158,13 @@ export interface StagedSandboxSend {
    * 1 started, or is already running): the surface starts nothing. `false`
    * when nothing is staged, or the stage is in its handoff and the surface's
    * own start should run. A plain terminal passes `null`. A Start Page send
-   * without a host for its task passes the captured chat launch.
+   * without a host for its task passes the captured chat launch. A start that
+   * waited since its press passes `pressedCreateAccount` from then.
    */
-  readonly intercept: (chatLaunch: StagedChatLaunch | null) => boolean;
+  readonly intercept: (
+    chatLaunch: StagedChatLaunch | null,
+    pressedAccount: AccountContext | null,
+  ) => boolean;
   /** The setup line, above the draft. */
   readonly line: ReactNode;
 }
@@ -550,7 +554,10 @@ export function useStagedSandboxSend(input: {
   );
 
   const intercept = useCallback(
-    (chatLaunch: StagedChatLaunch | null): boolean => {
+    (
+      chatLaunch: StagedChatLaunch | null,
+      pressedAccount: AccountContext | null,
+    ): boolean => {
       if (surfaceKey === null) return false;
       const current = readStagedSandbox(surfaceKey);
       if (current === null) return false;
@@ -571,9 +578,12 @@ export function useStagedSandboxSend(input: {
       // it is busy. A boot with no send (a terminal ask started it, or the
       // draft that sent is gone) is handed off with this one.
       if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, chatLaunch, sendTaken: true });
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          ownerId,
+          chatLaunch,
+          sendTaken: true,
+          pressedAccount: pressedAccount ?? undefined,
+        });
         run(stagedCreateNeedsFreshKey(current));
       } else if (!current.sendTaken) {
         useStagedSandboxStore

@@ -10,6 +10,7 @@ import { ownValue } from "@/lib/own-value";
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
@@ -354,6 +355,8 @@ export interface PendingSandboxSendInput {
   readonly fromSurfaceKey: string;
   /** An admitted landing send can transfer only the stage it checked. */
   readonly expectedStage?: StagedSandbox;
+  /** `pressedCreateAccount`, where the press waited before this. */
+  readonly pressedAccount?: AccountContext;
   readonly stageCurrent?: () => boolean;
   readonly unwindCurrent?: () => boolean;
   readonly recoveryCurrent?: () => boolean;
@@ -796,6 +799,7 @@ function publishHandedSendUnchecked(
       sendTaken: true,
       openTerminal: input.request.kind === "terminal",
     },
+    pressedAccount: input.pressedAccount,
     restoreCurrent: context.guarded
       ? () =>
           input.unwindCurrent?.() === true &&
