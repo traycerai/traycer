@@ -94,6 +94,26 @@ function sentStop(chat: LegacyChatSessionHarness, index: number) {
   return frame;
 }
 
+it("keeps the same handle’s replay pending when the original dispatch cleanup runs", async () => {
+  const live = session();
+  const stop = stopOpening(seed);
+  onTestFinished(() => stop.finish(false));
+  live.adopt();
+  live.snapshot("first", "same-turn", true);
+  const first = sentStop(live.chat, 0);
+  live.chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+  expect(hostDispatchIsCurrent(first)).toBe(false);
+  // The unsent frame queued its cleanup. Reopen before that microtask runs.
+  live.snapshot("first", "same-turn", true);
+  const replay = sentStop(live.chat, 1);
+  expect(replay.clientActionId).toBe(first.clientActionId);
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  expect(live.chat.sent).toHaveLength(2);
+  expect(hostDispatchIsCurrent(replay)).toBe(true);
+  live.ack(replay.clientActionId, true);
+  expect(live.current().accepted(stop.id)).toBe(true);
+});
+
 it("replays an uncertain Stop on a replacement handle and ignores the first handle's cleanup and answer", async () => {
   const first = session();
   const stop = stopOpening(seed);

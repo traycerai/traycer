@@ -40,6 +40,7 @@ import {
 } from "@/components/home/hooks/use-landing-composer-actions";
 import {
   selectInitialChatHandoff,
+  stopOpening,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { taskReservationsSnapshot } from "@/stores/home/pending-task";
@@ -469,6 +470,63 @@ describe("useLandingComposerActions", () => {
         if (vi.isFakeTimers()) vi.useRealTimers();
         await drainMutations(queryClient);
         queryClient.clear();
+      }
+    });
+
+    it("keeps the opening Stop when a desktop create reaches its deadline without an answer", async () => {
+      await openDesktopWindow("user-landing", null);
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      onTestFinished(resetNegotiatedManifests);
+      const draftId = "deadline-stop";
+      openDraftTab(draftId);
+      await flushLandingDraftProjection();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const reply = deferred<unknown>();
+      const started = deferred<void>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        started.resolve();
+        return reply.promise;
+      });
+      const { result, queryClient } = renderActions();
+      const { finished, stop } = watchAttempt(draftId, queryClient, () =>
+        reply.resolve({ roomInfo: null }),
+      );
+      try {
+        const { epicId } = pressTask(result, draftId);
+        submitDraft(result, draftId);
+        await untilAborted(
+          Promise.race([started.promise, finished.promise]),
+          testSignal,
+        );
+        const reservation = taskReservationsSnapshot().get(draftId);
+        if (!reservation?.userId) throw new Error("Expected the reserved task");
+        const held = stopOpening({
+          ...reservation,
+          userId: reservation.userId,
+        });
+        onTestFinished(() => held.finish(false));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+        });
+        await untilAborted(finished.promise, testSignal);
+        expect(handoffOf(epicId)?.opening?.committed).toBe(false);
+        expect(taskReservationsSnapshot().has(draftId)).toBe(false);
+        expect(
+          useInitialChatHandoffStore
+            .getState()
+            .openingStops.map((entry) => entry.stop.id),
+        ).toEqual([held.id]);
+        expect(createCalls()).toHaveLength(1);
+        expect(
+          landingMocks.request.mock.calls.some(
+            ([method]) => method === "epic.getTaskContexts",
+          ),
+        ).toBe(false);
+      } finally {
+        await stop();
       }
     });
 

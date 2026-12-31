@@ -43,7 +43,11 @@ vi.mock(
 );
 
 /** A Send of a new task under way, with the box's text and caret as the Send holds them. */
-async function pendingTask(text: string, caret: number) {
+async function pendingTask(
+  text: string,
+  caret: number,
+  retry: "refused" | "edited" | null,
+) {
   const { PendingTask, holdPendingTaskSelection, holdPendingTaskText } =
     await import("@/stores/home/pending-task");
   const fixture = await import("@/stores/home/__tests__/sending-draft-fixture");
@@ -102,9 +106,44 @@ async function pendingTask(text: string, caret: number) {
       </TooltipProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    if (retry) {
+      const { taskReservationsSnapshot } =
+        await import("@/stores/home/pending-task");
+      const first = taskReservationsSnapshot().get(draftId);
+      if (!first) throw new Error("Expected the first reservation");
+      const sent = {
+        ...fixture.sendingAttempt(draftId, content),
+        createStarted: true,
+      };
+      pending.attach(sent, base.hostId);
+      pending.request(sent, fixture.CREATE_REQUEST, base.launch, () =>
+        Promise.resolve("absent"),
+      );
+      if (retry === "refused") pending.madeNothing(sent);
+      pending.finish(sent);
+      vi.advanceTimersByTime(400);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(taskReservationsSnapshot().get(draftId)?.chatId).toBe(
+        first.chatId,
+      );
+      if (retry === "edited") {
+        const attempt = fixture.sendingAttempt(draftId, content);
+        pending.attach(attempt, base.hostId);
+        vi.advanceTimersByTime(100);
+        await expect(
+          pending.reconcile(attempt, {
+            ...base.launch,
+            settings: { ...base.launch.settings, model: "another-model" },
+          }),
+        ).resolves.toBe(true);
+        expect(taskReservationsSnapshot().get(draftId)?.chatId).not.toBe(
+          first.chatId,
+        );
+      }
+    }
     landing.unmount();
     act(() => {
-      vi.advanceTimersByTime(200);
+      vi.advanceTimersByTime(retry === "edited" ? 100 : 200);
     });
   } else start();
   const reservation = (
@@ -160,15 +199,19 @@ async function showTask(task: {
   );
 }
 describe("a new task's opening box", () => {
-  it.each(["desktop", "phone"] as const)(
+  it.each(["desktop", "phone", "refused", "edited"] as const)(
     "shows Stopping before the reserved task has a session on %s",
     async (screenType) => {
-      phone.active = screenType === "phone";
+      phone.active = screenType !== "desktop";
       onTestFinished(() => {
         phone.active = false;
       });
       answers.showToolbar = true;
-      const task = await pendingTask("", 1);
+      const task = await pendingTask(
+        "",
+        1,
+        screenType === "refused" || screenType === "edited" ? screenType : null,
+      );
       await showTask(task);
       const stop = screen.getByRole("button", { name: "Stop" });
       expect(stop.closest("[inert]")).toBeNull();
@@ -177,8 +220,8 @@ describe("a new task's opening box", () => {
           vi.advanceTimersByTime(299);
         });
         fireEvent.click(stop);
-        expect(screen.queryByRole("dialog")).toBeNull();
         expect(stop.hasAttribute("disabled")).toBe(true);
+        expect(screen.queryByRole("dialog")).toBeNull();
         act(() => {
           vi.advanceTimersByTime(1);
         });
@@ -215,8 +258,75 @@ describe("a new task's opening box", () => {
       ).toBe(true);
     },
   );
+  it("confirms the first message across takeover by the named live turn", async () => {
+    phone.active = true;
+    onTestFinished(() => {
+      phone.active = false;
+    });
+    answers.showToolbar = true;
+    const task = await pendingTask("", 1, null);
+    const registry = await import("@/lib/registries/chat-session-registry");
+    const existing = vi
+      .spyOn(registry, "useExistingChatSessionHandle")
+      .mockReturnValue(null);
+    onTestFinished(() => existing.mockRestore());
+    await showTask(task);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("dialog");
+    const { createLegacyChatSessionHarness, emitLegacySnapshot } =
+      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const { useInitialChatHandoffStore } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const address = {
+      ...task.ids,
+      userId: task.userId,
+      hostId: task.hostId,
+      snapshotHostId: task.hostId,
+    };
+    const chat = createLegacyChatSessionHarness(address);
+    onTestFinished(() => chat.handle.dispose());
+    const callbacks = chat.callbacks();
+    existing.mockReturnValue({ ...chat.handle, servingHostId: task.hostId });
+    act(() => {
+      emitLegacySnapshot(callbacks, address, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        chatId: address.chatId,
+        epicId: address.epicId,
+        runStatus: "running",
+        activeTurn: {
+          status: "starting",
+          turnId: "live-turn",
+          userMessageId: address.messageId,
+          harnessId: "codex",
+          model: "codex",
+          startedAt: 1,
+          updatedAt: 1,
+          agentMode: "regular",
+          profileId: null,
+          reasoningEffort: null,
+          serviceTier: null,
+          sameTurnSteeringSupported: false,
+        },
+      });
+      useInitialChatHandoffStore.getState().consume(address);
+    });
+    expect(chat.sent).toHaveLength(0);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "live-turn" }]);
+  });
+
   it("starts from the held text and caret, and writes each edit and the caret back to the Send", async () => {
-    const task = await pendingTask("Fix the build", 4);
+    const task = await pendingTask("Fix the build", 4, null);
     const { pendingTaskSelection, pendingTaskText } =
       await import("@/stores/home/pending-task");
     await showTask(task);
@@ -239,7 +349,7 @@ describe("a new task's opening box", () => {
 
 it("shows the connecting call on the reserved opening chat before create answers", async () => {
   answers.showToolbar = true;
-  const task = await pendingTask("Fix the build", 4);
+  const task = await pendingTask("Fix the build", 4, null);
   const { useVoiceSessionStore, DEFAULT_CALLED_BOT } =
     await import("@/stores/voice/voice-session-store");
   const end = vi.fn();
