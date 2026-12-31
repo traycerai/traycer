@@ -12,6 +12,7 @@ import {
   readInterviewDraftSnapshot,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
@@ -234,4 +235,17 @@ it("keeps a setting in this tab when it cannot be saved", () => {
 
   expect(useSettingsStore.getState().showGreeting).toBe(!before);
   useSettingsStore.setState({ showGreeting: before });
+});
+
+it("saves a refused computer pick with the next one", () => {
+  const { setSelection } = useSurfaceHostSelectionStore.getState();
+  fillStorage();
+  setSelection("composer:first", "refused-computer");
+  window.localStorage.removeItem(FILLER);
+
+  setSelection("composer:second", "next-computer");
+
+  const saved = JSON.stringify({ ...window.localStorage });
+  expect(saved).toContain("next-computer");
+  expect(saved).toContain("refused-computer");
 });

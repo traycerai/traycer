@@ -1075,15 +1075,18 @@ export interface AccountPreferenceStorage {
   getItem(name: string): string | null;
   setItem(name: string, value: string): void;
   removeItem(name: string): void;
-  /** Set or delete pins in `state.selections`, without rewriting the others. */
-  setPins(pins: AccountPreferencePins): void;
+  /**
+   * Set or delete pins in `state.selections`, without rewriting the others.
+   * False when Local Storage did not take them: they are still to be written.
+   */
+  setPins(pins: AccountPreferencePins): boolean;
 }
 
 interface AccountPreferenceBackend {
   readonly getItem: (name: AccountName) => string | null;
   readonly setItem: (name: AccountName, value: string) => void;
   readonly removeItem: (name: AccountName) => void;
-  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => void;
+  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => boolean;
   readonly bind: (target: AccountPreferenceTarget | null) => void;
   /** The account the stores are bound to now, installed or not. */
   readonly boundTarget: () => AccountPreferenceTarget | null;
@@ -1136,7 +1139,13 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
     window.localStorage.removeItem(name.name);
   },
   setPins: (name, pins) => {
-    editLocalStorageRecord(name.name, (record) => withPins(record, pins));
+    let changes = false;
+    const saved = editLocalStorageRecord(name.name, (record) => {
+      const next = withPins(record, pins);
+      changes = next !== null;
+      return next;
+    });
+    return saved || !changes;
   },
   bind: (target) => {
     const changed =
@@ -1230,8 +1239,8 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
   },
   setPins: (pins) => {
     const parsed = parseAccountName(pins.name);
-    if (accountWritesHeld) return;
-    accountBackend.setPins(parsed, pins);
+    if (accountWritesHeld) return true;
+    return accountBackend.setPins(parsed, pins);
   },
 };
 
@@ -3338,6 +3347,7 @@ function desktopAccountBackend(
     },
     setPins: (name, pins) => {
       preferences.setAccountPins(name, pins);
+      return true;
     },
     bind: (target) => {
       preferences.bindAccount(target);

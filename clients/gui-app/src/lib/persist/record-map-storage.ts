@@ -1,8 +1,18 @@
 import type { StateStorage } from "zustand/middleware";
+import { writeSetting } from "@/lib/persist/setting-storage";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+
+function recordsHaveOwnKeys(header: unknown): boolean {
+  return (
+    typeof header === "object" &&
+    header !== null &&
+    "recordStorage" in header &&
+    header.recordStorage === true
+  );
+}
 
 interface RecordMapStorage extends StateStorage<void> {
   getItem(name: string): string | null;
@@ -72,19 +82,17 @@ export function createRecordMapStorage(
       const raw = localStorage.getItem(name);
       const header: unknown = raw === null ? null : JSON.parse(raw);
       const snapshot = parseRecordMapSnapshot(raw, field);
-      if (
-        typeof header !== "object" ||
-        header === null ||
-        !("recordStorage" in header) ||
-        header.recordStorage !== true
-      ) {
+      if (!recordsHaveOwnKeys(header)) {
         for (const [id, record] of Object.entries(snapshot.records)) {
           const key = recordMapStorageKey(name, id);
-          if (localStorage.getItem(key) === null) {
-            localStorage.setItem(key, JSON.stringify(record));
-          }
+          if (
+            localStorage.getItem(key) === null &&
+            !writeSetting(key, JSON.stringify(record))
+          )
+            // Read as it was. The next start moves the records.
+            return raw;
         }
-        localStorage.setItem(
+        writeSetting(
           name,
           JSON.stringify({
             state: { [field]: {} },
