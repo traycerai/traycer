@@ -1,5 +1,12 @@
 import { usePrivateHome } from "../vitest-private-home";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -7,7 +14,7 @@ import { createVitest, type Vitest } from "vitest/node";
 import { ownedTransformTemp, vitestRunTemp } from "../vitest-run-temp";
 
 // A nested Vitest instance stores its API token in the user data directory.
-usePrivateHome();
+const launcherHome = usePrivateHome();
 
 const platformOverride = vi.hoisted<{ value: NodeJS.Platform | undefined }>(
   () => ({ value: undefined }),
@@ -154,4 +161,28 @@ it("reclaims watch-run scratch on restarts without adding close hooks", async ()
     await vitest?.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("refuses a temp base under the launch data tree before allocation", async () => {
+  const base = join(launcherHome, ".traycer", "scratch");
+  mkdirSync(base, { recursive: true });
+  const create = createVitest(
+    {
+      root: base,
+      config: false,
+      watch: false,
+      reporters: [],
+      fsModuleCachePath: join(tmpdir(), "test-cache"),
+    },
+    {
+      plugins: [vitestRunTemp(base)],
+      cacheDir: join(tmpdir(), "test-vite-cache"),
+    },
+  );
+  await expect(
+    create.then(async (runner) => {
+      await runner.close();
+    }),
+  ).rejects.toThrow("Unsafe Vitest scratch directory");
+  expect(readdirSync(base)).toEqual([]);
 });

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
+  realpathSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -27,8 +28,10 @@ function runProbes(suffix, pattern) {
         test: {
           include: ["*.${suffix}.mjs"],
           isolate: false,
-          provide: { roots: ${JSON.stringify({ caller, shared })} },
+          setupFiles: ${JSON.stringify(["test-worker-environment.ts", "bind-run-root.ts"].map((file) => resolve(repo, "scripts", file)))},
+          provide: { traycerRunRoot: ${JSON.stringify(realpathSync.native(shared))}, roots: ${JSON.stringify({ caller, shared })} },
           sequence: {
+            setupFiles: "list",
             sequencer: class {
               sort(files) {
                 return files.sort((a, b) => a.moduleId.localeCompare(b.moduleId));

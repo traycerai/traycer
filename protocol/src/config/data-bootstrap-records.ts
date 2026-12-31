@@ -1,3 +1,4 @@
+import { checkWorkerPath } from "./worker-path";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
@@ -122,7 +123,7 @@ export function journalBasename(id: MigrationId): string {
 }
 
 function recordPath(bootstrapDir: string, basename: string): string {
-  return join(bootstrapDir, `${basename}.json`);
+  return join(checkWorkerPath(bootstrapDir), `${basename}.json`);
 }
 
 function previousRecordPath(bootstrapDir: string, basename: string): string {
@@ -413,7 +414,7 @@ export function listMigrationJournalIdsSync(
 ): MigrationId[] {
   let names: string[];
   try {
-    names = readdirSync(bootstrapDir);
+    names = readdirSync(checkWorkerPath(bootstrapDir));
   } catch (error) {
     if (errorCode(error) === "ENOENT") return [];
     throw error;
@@ -993,7 +994,7 @@ export const STARTUP_GATE_EVIDENCE_FILE =
 export function captureStartupGateEvidence(
   input: StartupGateInput,
 ): StartupGateEvidence | null {
-  const bootstrapDir = dataBootstrapDirOf(input);
+  const bootstrapDir = checkWorkerPath(dataBootstrapDirOf(input));
   const before = readEvidenceFiles(bootstrapDir);
   if (before === null || evaluateStartupGate(input).kind !== "open")
     return null;

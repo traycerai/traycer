@@ -1,0 +1,43 @@
+// The active realm owns the worker state even when module instances are reset.
+// Executables spawned by tests have a fresh realm and use their normal paths.
+export function checkWorkerPath(path: string): string {
+  if (!Object.hasOwn(globalThis, "__vitest_worker__")) return path;
+  const state: unknown = Reflect.get(globalThis, "__vitest_worker__");
+  if (state && typeof state === "object") {
+    const root: unknown = Reflect.get(
+      state,
+      Symbol.for("traycer.vitest.runRoot"),
+    );
+    if (typeof root === "string" && contains(root, path)) return path;
+  }
+  throw new Error("Run the tests from inside the package.");
+}
+
+// A missing leaf is safe only if its nearest existing parent resolves inside
+// the allocation. lstat distinguishes a missing component from a broken link.
+function contains(root: string, candidate: string): boolean {
+  try {
+    const fs = process.getBuiltinModule("fs");
+    const paths = process.getBuiltinModule("path");
+    if (
+      !paths.isAbsolute(root) ||
+      !paths.isAbsolute(candidate) ||
+      candidate.split(paths.sep === "\\" ? /[\\/]/u : "/").includes("..")
+    )
+      return false;
+    let current = candidate;
+    while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
+      const parent = paths.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+    const relative = paths.relative(root, fs.realpathSync.native(current));
+    return (
+      relative !== ".." &&
+      !relative.startsWith(".." + paths.sep) &&
+      !paths.isAbsolute(relative)
+    );
+  } catch {
+    return false;
+  }
+}

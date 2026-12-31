@@ -91,6 +91,7 @@ export default defineConfig({
         import.meta.dirname,
         "../../scripts/test-worker-environment.ts",
       ),
+      resolveTestSetup(import.meta.dirname, "../../scripts/bind-run-root.ts"),
       resolveTestSetup(
         import.meta.dirname,
         "../../scripts/test-poll-lasts-its-test.ts",
