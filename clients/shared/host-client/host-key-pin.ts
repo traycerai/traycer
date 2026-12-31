@@ -11,6 +11,7 @@ import {
   memoryRegistrations,
   settleRegistrations,
   type RegistrationOffer,
+  type RegistrationProgress,
   type Settlement,
   type RegistrationHistory,
   type RegistrationStore,
@@ -664,6 +665,7 @@ export async function applyDirectoryRegistrations(
   registry: string,
   offers: readonly RegistrationOffer[],
   info: (line: string) => void,
+  progress: RegistrationProgress | undefined,
 ): Promise<ReadonlyMap<string, Settlement>> {
   if (pqReadsInFlight.size > 0) {
     await Promise.all(
@@ -681,6 +683,7 @@ export async function applyDirectoryRegistrations(
       minimum: legacyHistory(offer.hostId),
     })),
     info,
+    progress,
   );
 }
 

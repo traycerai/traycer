@@ -26,6 +26,7 @@ type Reason =
   | "duplicate"
   | "excluded"
   | "unknown"
+  | "pending"
   | "disputed";
 type Display = Pick<HostListItem, "displayName" | "owner"> & {
   readonly observedAt: number;
@@ -551,7 +552,7 @@ export class DirectoryIssue {
       this.exclusions.length === 0 &&
       !read.authority.signal.aborted &&
       (scope.ordinary === this.stamp || scope.correction === this);
-    const publish = () => {
+    const publish = (complete: () => boolean) => {
       if (!eligible()) return;
       for (const [id, slot] of slots) {
         if (!this.decides(id)) continue;
@@ -567,10 +568,67 @@ export class DirectoryIssue {
           this.heldDisputes.size)
       )
         read.live.changed(
-          directoryResult(lookupView(caller.view, missing), full),
+          directoryResult(lookupView(caller.view, missing), complete),
         );
     };
     if (store && offers.length) {
+      // A strict write may finish after other offers. Earlier receipts are
+      // final for those IDs, even if the rest of the batch later fails.
+      let settled: Set<string> | undefined;
+      const merge = (
+        receipts: ReadonlyMap<string, Settlement>,
+        final: boolean,
+      ) => {
+        for (const { hostId: id } of offers) {
+          const row = groups.get(id)?.[0];
+          if (!row) continue;
+          const receipt = receipts.get(id);
+          if (this.excluded(id)) slots.set(id, this.held(id, "excluded"));
+          else if (!this.access(row) || !row.owner) slots.set(id, withdrawn);
+          else if (settled?.has(id)) continue;
+          else if (!receipt) {
+            slots.set(id, this.held(id, final ? "unavailable" : "pending"));
+            continue;
+          } else if (
+            receipt.kind === "accepted" ||
+            receipt.kind === "unchanged" ||
+            receipt.kind === "dirty"
+          ) {
+            if (
+              registrationStatus(store, registry, read.authority, row) !==
+              "current"
+            ) {
+              slots.set(id, this.held(id, "stale"));
+              continue;
+            }
+            let member = scope.owners.get(id);
+            if (!member || !sameOwner(member.owner, row.owner)) {
+              if (!this.decides(id) && member) {
+                slots.set(id, this.held(id, "disputed"));
+                continue;
+              }
+              member = { owner: row.owner, suspended: false };
+              scope.owners.set(id, member);
+            } else if (this.decides(id)) member.suspended = false;
+            slots.set(id, this.admit(row, member, store, observedAt));
+          } else {
+            if (
+              receipt.kind === "conflict" &&
+              !this.corrective &&
+              row.registrationRevision !== undefined
+            )
+              scope.contradictions.add(id);
+            slots.set(
+              id,
+              this.held(
+                id,
+                receipt.kind,
+                receipt.kind === "save-failed" ? receipt : undefined,
+              ),
+            );
+          }
+        }
+      };
       let receipts: ReadonlyMap<string, Settlement>;
       try {
         receipts = await applyDirectoryRegistrations(
@@ -578,6 +636,12 @@ export class DirectoryIssue {
           registry,
           offers,
           read.info,
+          (ready) => {
+            if (!eligible() || store !== directoryRegistrationStore()) return;
+            merge(ready, false);
+            for (const id of ready.keys()) (settled ??= new Set()).add(id);
+            publish(() => false);
+          },
         );
       } catch (cause) {
         receipts = new Map(
@@ -588,56 +652,11 @@ export class DirectoryIssue {
         );
       }
       if (!eligible()) return { kind: "discarded" };
-      for (const { hostId: id } of offers) {
-        const row = groups.get(id)?.[0];
-        if (!row) continue;
-        const receipt = receipts.get(id);
-        if (this.excluded(id)) slots.set(id, this.held(id, "excluded"));
-        else if (!this.access(row) || !row.owner) slots.set(id, withdrawn);
-        else if (!receipt) slots.set(id, this.held(id, "unavailable"));
-        else if (
-          receipt.kind === "accepted" ||
-          receipt.kind === "unchanged" ||
-          receipt.kind === "dirty"
-        ) {
-          if (
-            registrationStatus(store, registry, read.authority, row) !==
-            "current"
-          ) {
-            slots.set(id, this.held(id, "stale"));
-            continue;
-          }
-          let member = scope.owners.get(id);
-          if (!member || !sameOwner(member.owner, row.owner)) {
-            if (!this.decides(id) && member) {
-              slots.set(id, this.held(id, "disputed"));
-              continue;
-            }
-            member = { owner: row.owner, suspended: false };
-            scope.owners.set(id, member);
-          } else if (this.decides(id)) member.suspended = false;
-          slots.set(id, this.admit(row, member, store, observedAt));
-        } else {
-          if (
-            receipt.kind === "conflict" &&
-            !this.corrective &&
-            row.registrationRevision !== undefined
-          )
-            scope.contradictions.add(id);
-          slots.set(
-            id,
-            this.held(
-              id,
-              receipt.kind,
-              receipt.kind === "save-failed" ? receipt : undefined,
-            ),
-          );
-        }
-      }
+      merge(receipts, true);
     }
     if (!eligible()) return { kind: "discarded" };
     this.succeeded = true;
-    publish();
+    publish(full);
     if (!eligible()) return { kind: "discarded" };
     return directoryResult(lookupView(slots, missing), full);
   }

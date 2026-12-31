@@ -132,6 +132,91 @@ describe("ordered directory delivery", () => {
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
 
+  it("publishes a ready neighbour while the list waits for its strict replacement", async () => {
+    const { authority, info } = reader();
+    const source = { ...authority, coverage: "coherent" as const };
+    const views: DirectoryView[] = [];
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority: source,
+        info,
+        current: () => true,
+        live: {
+          current: () => true,
+          bearer: () => "jwt",
+          changed: (view) => {
+            views.push(view);
+          },
+        },
+      });
+    const y = { ...row("11"), hostId: "neighbour" };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockResolvedValueOnce(reply(row("15"), y)),
+    );
+    await list();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce(
+        async (registry, offers, log, committed, progress) => {
+          const ready = await settle(
+            registry,
+            offers.filter((o) => o.hostId === y.hostId),
+            log,
+            committed,
+            undefined,
+          );
+          progress?.(ready);
+          entered.resolve();
+          await release.promise;
+          const rest = await settle(
+            registry,
+            offers.filter((o) => o.hostId !== y.hostId),
+            log,
+            committed,
+            undefined,
+          );
+          return new Map([...ready, ...rest]);
+        },
+      );
+    const delivered = vi.fn();
+    const pending = list().then((result) => {
+      delivered(result.kind);
+      return result;
+    });
+    try {
+      await entered.promise;
+      const view = views.at(-1);
+      expect(view?.lookup("neighbour")).toMatchObject({
+        kind: "present",
+        row: y,
+      });
+      expect(view?.lookup("host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "pending",
+        display: { displayName: row("7").displayName },
+      });
+      expect(view?.kind).toBe("partial");
+      expect(delivered).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      writer.mockRestore();
+    }
+    const result = await pending;
+    if (result.kind !== "complete") throw new Error("expected settled list");
+    expect(result.enumerate()).toEqual([row("15"), y]);
+    expect(views.at(-1)?.lookup("host-1")).toMatchObject({
+      kind: "present",
+      row: row("15"),
+    });
+  });
+
   it("preserves original access through replacement and retires it permanently on Give", async () => {
     const { list } = reader();
     const given = {

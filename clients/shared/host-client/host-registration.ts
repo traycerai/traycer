@@ -68,6 +68,10 @@ export interface RegistrationOffer {
   current(): boolean;
 }
 
+export type RegistrationProgress = (
+  ready: ReadonlyMap<string, Settlement>,
+) => void;
+
 export interface RegistrationStore {
   get(registry: string, hostId: string): RegistrationHistory | null;
   legacy(registry: string, hostId: string): Registration | null;
@@ -79,6 +83,8 @@ export interface RegistrationStore {
     info: (line: string) => void,
     /** Report effective transitions after publishing the batch, even if delivery retired. */
     committed: (hostIds: readonly string[]) => void,
+    /** Publish settled offers after all fences and INFO, before waiting on strict writes. */
+    progress: RegistrationProgress | undefined,
   ): ReadonlyMap<string, Settlement> | Promise<ReadonlyMap<string, Settlement>>;
 }
 
@@ -104,18 +110,25 @@ export function settleRegistrations(
   registry: string,
   offers: readonly RegistrationOffer[],
   info: (line: string) => void,
+  progress: RegistrationProgress | undefined,
 ) {
-  return store.settle(registry, offers, info, (ids) => {
-    if (!ids.length || !observers.size) return;
-    for (const observer of [...observers]) {
-      if (!observers.has(observer)) continue;
-      try {
-        observer(store, registry, ids);
-      } catch {
-        console.error("[host-key-pin] registration observer failed");
+  return store.settle(
+    registry,
+    offers,
+    info,
+    (ids) => {
+      if (!ids.length || !observers.size) return;
+      for (const observer of [...observers]) {
+        if (!observers.has(observer)) continue;
+        try {
+          observer(store, registry, ids);
+        } catch {
+          console.error("[host-key-pin] registration observer failed");
+        }
       }
-    }
-  });
+    },
+    progress,
+  );
 }
 
 type RegistrationRow = Pick<
