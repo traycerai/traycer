@@ -1,3 +1,5 @@
+import { useTaskComputerMove } from "@/hooks/epic/use-task-computer-move";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useState, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -262,7 +264,10 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
   // this Epic's activity itself - passing the canvas host here would amber
   // permanently on any remote-bound canvas.
   const presenceDegraded = useAgentActivityPresenceDegraded();
-  const servedByPool = useMaybeOpenEpicHandle()?.hostId === POOL_HOST_ID;
+  const servingId = useMaybeOpenEpicHandle()?.hostId;
+  const servedByPool = servingId === POOL_HOST_ID;
+  const movingHost = useMovingHost(servingId ?? resolvedCanvasHostId);
+  const moving = useTaskComputerMove() ?? movingHost;
   // Input (v), read as its own plane. It bypasses `useSyncPillDisplayState`
   // entirely: the settle hold exists to stop routine save churn from strobing,
   // and a terminal write outcome is neither routine nor transient.
@@ -281,17 +286,22 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
     artifactSync,
     durability: props.durability,
     chatBackupStatus,
-    terminalCatalogUnavailable,
+    terminalCatalogUnavailable: !moving && terminalCatalogUnavailable,
     liveUpdatesDelayed,
     commGraphFeedHealth,
     presenceDegraded,
     presenceMayLead: !servedByPool || presenceDegraded !== "stream-down",
   };
+  const displayed =
+    moving &&
+    (state === "connecting" || state === "reconnecting" || state === "offline")
+      ? "reloading"
+      : state;
   const selected = highestSeverityIndicator({
-    artifactIndicator: indicatorFor(state, linkDownTooLong),
+    artifactIndicator: indicatorFor(displayed, linkDownTooLong),
     ...secondarySignals,
   });
-  return { state, selected, linkDownTooLong };
+  return { state: displayed, selected, linkDownTooLong };
 }
 
 function warningAnnouncement(

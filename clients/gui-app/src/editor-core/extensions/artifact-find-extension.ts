@@ -140,12 +140,32 @@ export function calculateArtifactFindMatches(
   const indexed = collectIndexedText(doc);
   const needle = matchCase ? query : query.toLowerCase();
   const haystack = matchCase ? indexed.text : indexed.text.toLowerCase();
+  const offsets: number[] = [];
+  if (haystack.length !== indexed.text.length) {
+    // Some letters (İ) lowercase to multiple UTF-16 units at one document position.
+    for (let i = 0; i < indexed.text.length; i += 1) {
+      const length = indexed.text[i].toLowerCase().length;
+      for (let j = 0; j < length; j += 1) offsets.push(i);
+    }
+  }
   const matches: ArtifactFindMatch[] = [];
   let index = haystack.indexOf(needle);
   while (index !== -1) {
-    const match = matchFromIndexedText(indexed, index, query.length);
-    if (match !== null) matches.push(match);
-    index = haystack.indexOf(needle, index + query.length);
+    const last = index + needle.length - 1;
+    const start = offsets[index] ?? index;
+    const match = matchFromIndexedText(
+      indexed,
+      start,
+      (offsets[last] ?? last) - start + 1,
+    );
+    let next = last + 1;
+    if (match !== null) {
+      matches.push(match);
+      // A match ending inside a lowercase expansion consumes the whole source character.
+      while (next < offsets.length && offsets[next] === offsets[last])
+        next += 1;
+    }
+    index = haystack.indexOf(needle, next);
   }
   return matches;
 }

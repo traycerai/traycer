@@ -55,7 +55,7 @@ const PERSONAL_3 = {
   accentColor: SECOND_COLOR,
 };
 
-const ALREADY_USES = /already uses this color/;
+const ALREADY_USES = /Already used by/;
 
 interface Mounted {
   readonly show: (state: ProviderCliState) => void;
@@ -140,8 +140,8 @@ describe("the Add dialog's duplicate-colour warning", () => {
       screen.getByRole("button", { name: `Use color ${FIRST_COLOR}` }),
     );
 
-    expect(screen.getByText(/Work already uses this color/)).toBeTruthy();
-    expect(screen.queryByText(/Personal 3 already uses/)).toBeNull();
+    expect(screen.getByText("Already used by Work")).toBeTruthy();
+    expect(screen.queryByText("Already used by Personal 3")).toBeNull();
   });
 });
 

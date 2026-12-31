@@ -100,7 +100,7 @@ describe("History facet refresh", () => {
 
   it("replaces a rows-only sidebar tick with a full read when opening filters", async () => {
     const server = await historyServerWithFacetOmission(onePage);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     const rowsTick = heldReply(() =>
       Promise.resolve(settledPoolHistoryPage([row("stale")], false, undefined)),
@@ -148,7 +148,7 @@ describe("History facet refresh", () => {
   it("defers a sidebar facet refresh while History holds selection", async () => {
     const server = await historyServerWithFacetOmission(onePage);
     await mountPanel(server, {});
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     server.serve((params) =>
       Promise.resolve(
@@ -184,7 +184,7 @@ describe("History facet refresh", () => {
   it("keeps a renewed selection when a deferred reply lands and reads again on release", async () => {
     const server = await historyServerWithFacetOmission(onePage);
     await mountPanel(server, {});
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     await startSelecting();
     const deferred = heldReply(() =>
@@ -479,7 +479,7 @@ describe("History facet refresh", () => {
   it("does not duplicate a pending 1.11 tick when sidebar filters open", async () => {
     const server = await historyServer(onePage);
     await mountPanel(server, {});
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     const pendingTick = heldReply(() =>
       Promise.resolve(

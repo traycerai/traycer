@@ -14,7 +14,10 @@ export function SnapshotDiffTile(props: SnapshotDiffTileProps): ReactNode {
   const tabHostId = useTabHostId();
   const reachability = useHostReachability(tabHostId);
 
-  if (reachability.status === "unreachable") {
+  if (
+    props.node.diff.kind !== "snapshot-text" &&
+    reachability.status === "unreachable"
+  ) {
     return (
       <GitDiffDeadTileBanner
         hostLabel={reachability.hostLabel}

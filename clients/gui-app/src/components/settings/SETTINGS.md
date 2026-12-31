@@ -1021,8 +1021,16 @@ an offline computer has no account row or signed-out verdict.
 name, color, the agents switch, **Open from terminal** and **Switch account**.
 **Sign in again** opens the same form, held, titled **Sign in to <profile>**,
 with the sign-in running inside it; it has no X and cannot be dismissed until
-the sign-in settles. **Switch account** closes the dialog and opens **Add a
-profile**: another account is another profile, never a rebind of this one.
+the sign-in settles. On a team, both that dialog and **Add a profile** show
+their form at once and hold the sign-in until the team's list has been read
+again; the same dialog then stays open through the sign-in and its result.
+**Add a profile** keeps one size from the form to the signed-in account: its
+steps share one grid cell with the room the fullest step needs
+(`waiting-step-room.tsx`), a notice about a pasted code takes the place of a
+line already there, and its footer never leaves
+(`browser-tests/add-profile-dialog.spec.ts`). **Switch account** closes the
+dialog and opens **Add a profile**: another account is another profile, never a
+rebind of this one.
 **Open from terminal** names a directory on one computer, so its host picker
 changes only which computer's command shows. It starts on this computer, or on
 another connected one when this profile is not here. Computers Traycer is not
@@ -1279,9 +1287,10 @@ not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
-on a resting row inside its warning lead, **Retry applying** (or **Repair
-setup** on an older host) after a failed setup, with **Choose another host**
-after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+on a resting row inside its warning lead. After a failed setup, **Retry
+applying** (or **Repair setup** on an older host) leads. Where available,
+**Suspend** comes just before **Stop**, followed by **Choose another host**.
+A frozen row leads with **Add credits** for whoever can add them and
 **Resume** for everyone else. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads

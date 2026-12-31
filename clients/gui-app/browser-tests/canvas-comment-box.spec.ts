@@ -26,9 +26,15 @@ import {
   type LineSays,
   NOT_FOUND,
   PAGE_CHANGED,
+  recordBox,
   recordNotices,
   SELECT_AGAIN,
 } from "./support/comment-line.ts";
+import {
+  clipDrawing,
+  drawInstead,
+  SHAPES_BEYOND_THEIR_DRAWING,
+} from "./support/drawn-shapes.ts";
 import {
   boxOf,
   fixture,
@@ -45,6 +51,11 @@ import {
   releaseAnswers,
   waitForHeldAnswer,
 } from "./support/held-page-answers.ts";
+import { holdPolls, installPollHold } from "./support/held-polls.ts";
+import {
+  recordPageReports,
+  recordPlaceAnswers,
+} from "./support/place-answers.ts";
 import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // Where the box of a comment being written on a canvas stands: beside what the
@@ -1115,6 +1126,239 @@ test.describe("the box's label", () => {
 
       await expectAnswerMovesNothing(page, "A");
     });
+
+  // A board's page ends at its frame, well inside the canvas's pane.
+  test("says out of view, with no arrow, of an element its board's page is scrolled past, while its place is in the pane", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+
+    await scrollBoardA(page, 230);
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const name = await boxOnBoard(page, "A", NAME);
+    const frame = await boxOf(page.locator(BOARD_A_FRAME));
+    expect(name.y + name.height).toBeLessThan(frame.y);
+    expect(name.y).toBeGreaterThan(await barsEnd(page));
+
+    await scrollBoardA(page, 0);
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+  });
+
+  /** Scrolls the list that `listName` puts board A's name in. */
+  async function scrollNameList(page: Page, top: number): Promise<void> {
+    await board(page, "A")
+      .locator("[data-list]")
+      .evaluate((list, to) => {
+        list.scrollTop = to;
+      }, top);
+  }
+
+  for (const shape of SHAPES_BEYOND_THEIR_DRAWING)
+    test(`does not say out of view of a shape ${shape.shape}, while its drawing is out of its list`, async ({
+      page,
+    }) => {
+      await commentOnName(page, "");
+      const name = board(page, "A").locator(NAME);
+      await drawInstead(name, shape);
+      // As a drawing that ends at its box it is cut off, and said to be.
+      await clipDrawing(name, "hidden");
+      await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+
+      await clipDrawing(name, "visible");
+
+      await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    });
+
+  // The board answers the press with where the scroll has left the element,
+  // before its browser has seen it there.
+  test("says nothing of an element from the board's answer to a press on its line that scrolls it back", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await listName(page, 100);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    await scrollNameList(page, 0);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const stop = await recordBox(page);
+
+    await label(page).click();
+
+    const toPress = async () =>
+      (await answers()).find(
+        ({ method }) => method === "traycer/canvas/keep-element-in-view",
+      );
+    await expect.poll(toPress).toBeDefined();
+    const kept = await toPress();
+    if (kept === undefined) throw new Error("the press was not answered");
+    expect(kept.cutOff).toBe(false);
+    expect(await nameOutOfList(page)).toBe(0);
+    expect(kept.box).toEqual(
+      await board(page, "A")
+        .locator(NAME)
+        .evaluate((name) => {
+          const { x, y, width, height } = name.getBoundingClientRect();
+          return { x, y, width, height };
+        }),
+    );
+    // Until the line has asked afresh, and been answered.
+    await expect
+      .poll(async () =>
+        (await answers()).some(
+          ({ watchesSight, receipt }) =>
+            watchesSight === true && receipt > kept.receipt,
+        ),
+      )
+      .toBe(true);
+    await nextFrames(page, 2);
+    const frames = await stop();
+    const since = frames.filter(({ received }) => received >= kept.receipt);
+    expect(since.length).toBeGreaterThan(1);
+    expect(since.filter(({ notice }) => notice !== "")).toEqual([]);
+  });
+
+  // The page watches by what scrolls inside it. The canvas's pane can hide the
+  // element too, which the line says by its arrow, and takes nothing from
+  // what the page sees.
+  test("has a board's page answer that an element is cut off only by what scrolls inside it, where the pane hides it too", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await listName(page, 100);
+    const pane = await boxOf(page.locator("[data-canvas-surface]"));
+    const name = await boxOnBoard(page, "A", NAME);
+    await pan(page, page, pane.x - name.x - name.width - 20, 0);
+    const frame = await boxOf(page.locator(BOARD_A_FRAME));
+    expect(frame.x + frame.width).toBeGreaterThan(pane.x + 40);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    const toLine = async () =>
+      (await answers())
+        .filter(({ watchesSight }) => watchesSight === true)
+        .at(-1);
+
+    await scrollNameList(page, 0);
+
+    await expect.poll(toLine).toMatchObject({ cutOff: true });
+
+    await scrollNameList(page, 100);
+
+    await expect.poll(toLine).toMatchObject({ cutOff: false });
+  });
+
+  // The page says when what it sees of the element changes, and the line asks
+  // then rather than at its next poll.
+  test("says what its board's page sees of the element as the page tells of it", async ({
+    page,
+  }) => {
+    await installPollHold(page);
+    await commentOnName(page, "");
+    await listName(page, 100);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    await expect
+      .poll(async () =>
+        (await answers()).some(({ watchesSight }) => watchesSight === true),
+      )
+      .toBe(true);
+    await holdPolls(page, true);
+    const reports = await recordPageReports(page);
+    const kinds = async () => (await reports()).map(({ kind }) => kind);
+
+    await scrollNameList(page, 0);
+
+    await expect.poll(kinds).toEqual(["sight"]);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+
+    await scrollNameList(page, 100);
+
+    await expect.poll(kinds).toEqual(["sight", "sight"]);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+  });
+
+  interface SubjectWindow extends Window {
+    __subjects?: (string | null)[];
+  }
+
+  // The press scrolls to the element, which takes what the page saw of it. Its
+  // list still shuts it in, and it is to be said cut off again.
+  test("says again that an element is cut off, which the press on its line could not bring back", async ({
+    page,
+  }) => {
+    await installPollHold(page);
+    await commentOnName(page, "");
+    await listName(page, 100);
+    await board(page, "A")
+      .locator("[data-list]")
+      .evaluate((list: HTMLElement) => {
+        list.style.height = "0px";
+      });
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    const reports = await recordPageReports(page);
+    await holdPolls(page, true);
+    // Every change of what the box says became of its element, painted or not.
+    await commentBox(page).evaluate((box) => {
+      const said = [box.getAttribute("data-subject")];
+      new MutationObserver(() => {
+        const now = box.getAttribute("data-subject");
+        if (now !== said.at(-1)) said.push(now);
+      }).observe(box, { attributeFilter: ["data-subject"] });
+      Object.assign(window, { __subjects: said });
+    });
+
+    await label(page).click();
+
+    // Off at the press's answer, and on again at the page's next word.
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as SubjectWindow).__subjects ?? []),
+      )
+      .toEqual(["not-shown", null, "not-shown"]);
+    expect(
+      (await answers())
+        .filter(
+          ({ method }) => method === "traycer/canvas/keep-element-in-view",
+        )
+        .map(({ cutOff }) => cutOff),
+    ).toEqual([false]);
+    expect((await reports()).map(({ kind }) => kind)).toEqual(["sight"]);
+  });
+
+  test("keeps its board's page watching as the board goes off show and back", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await listName(page, 100);
+    await scrollNameList(page, 0);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    const toLine = async () =>
+      (await answers()).filter(({ watchesSight }) => watchesSight === true);
+    const document = board(page, "A").locator("html");
+    await document.evaluate(() => {
+      window.addEventListener(
+        "message",
+        (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+          if (event.data?.method === "traycer/canvas/stop-watching-sight")
+            window.document.documentElement.dataset.stopped = "";
+        },
+      );
+    });
+    const shown = page.getByRole("button", { name: "Choose board" });
+    await page.getByRole("button", { name: "Play B fullscreen" }).click();
+    await expect(shown).toHaveText("B");
+
+    await page.getByRole("button", { name: "Previous board" }).click();
+
+    await expect(shown).toHaveText("A");
+    const onShow = (await toLine()).length;
+    await expect
+      .poll(async () => (await toLine()).length)
+      .toBeGreaterThan(onShow + 1);
+    expect((await toLine()).filter(({ cutOff }) => !cutOff)).toEqual([]);
+    await expect(document).not.toHaveAttribute("data-stopped");
+    expect(await lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+  });
 
   test("brings the element back from another board's full view", async ({
     page,

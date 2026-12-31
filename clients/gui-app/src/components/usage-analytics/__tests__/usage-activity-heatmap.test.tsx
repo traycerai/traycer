@@ -148,6 +148,41 @@ describe("<UsageActivityHeatmap />", () => {
     expect(tooltip.textContent).toContain("10");
   });
 
+  it.each([
+    ["providerReported", "$0.00"],
+    ["unpriced", "1 turn · not counted"],
+  ] as const)(
+    "shows a %s zero cost in the table and tooltip",
+    async (costProvenance, label) => {
+      const day = "2026-08-03";
+      render(
+        <TooltipProvider delayDuration={0}>
+          <UsageActivityHeatmap
+            calendar={buildUsageActivityCalendar(
+              DAYS,
+              [{ ...bucket(day, 0), costProvenance }],
+              "cost",
+            )}
+            metric="cost"
+          />
+        </TooltipProvider>,
+      );
+      const tile = screen
+        .getAllByTestId("usage-activity-day")
+        .find((entry) => entry.dataset.day === day);
+      if (tile === undefined) throw new Error("missing day");
+      fireEvent.pointerMove(tile);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        "Cost" + label,
+      );
+      expect(
+        within(screen.getByTestId("usage-activity-data-table")).getByText(
+          label,
+        ),
+      ).toBeTruthy();
+    },
+  );
+
   it("a day mixing priced and unpriced turns shows only its figure - the caveat is reserved for all-unpriced days", async () => {
     // User ruling: a per-tile "not counted" on every mixed day is cognitive
     // overload; the headline footnote already carries the window-wide count.

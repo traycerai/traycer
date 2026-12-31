@@ -142,9 +142,12 @@ function NextStepAction(props: NextStepActionProps) {
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}
         onClick={() => {
           if (props.actionHandler === null || props.disabled) return;
-          if (props.actionHandler.onSend(option) === true) {
-            props.onLockOption(props.blockId, option.id);
-          }
+          const lockIfSent = (sent: boolean): void => {
+            if (sent) props.onLockOption(props.blockId, option.id);
+          };
+          const sent = props.actionHandler.onSend(option);
+          if (typeof sent === "boolean") lockIfSent(sent);
+          else void sent.then(lockIfSent, () => undefined);
         }}
       >
         <ArrowRight data-icon="inline-start" aria-hidden className="mt-0.5" />

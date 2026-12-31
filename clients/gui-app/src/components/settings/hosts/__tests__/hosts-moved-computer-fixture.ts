@@ -161,12 +161,16 @@ const ON_TEAM_T: MacPlace = {
 export const machine: {
   place: MacPlace;
   /** Status and binding wait here during a restart. Cloud lists still answer. */
+  delaySource: boolean;
   restart: Deferred | null;
+  arrivalList: { readonly started: Deferred; readonly answer: Deferred } | null;
   failStatus: () => boolean;
   failPersonalHostList: () => boolean;
 } = {
   place: ON_TEAM_T,
+  delaySource: false,
   restart: null,
+  arrivalList: null,
   failStatus: () => false,
   failPersonalHostList: () => false,
 };
@@ -200,7 +204,10 @@ afterEach(() => {
   members.clear();
   machine.place = ON_TEAM_T;
   machine.restart?.resolve();
+  machine.delaySource = false;
   machine.restart = null;
+  machine.arrivalList?.answer.resolve();
+  machine.arrivalList = null;
   machine.failStatus = () => false;
   machine.failPersonalHostList = () => false;
 });
@@ -435,7 +442,17 @@ export function mountShell(
         teamRow("env-team-v", "Team V"),
       ],
     }),
-    "environment.host.list": (params) => {
+    "environment.host.list": async (params) => {
+      if (
+        machine.delaySource &&
+        params.environmentId === PERSONAL_ENV &&
+        machine.restart
+      )
+        await machine.restart.promise;
+      if (params.environmentId === OTHER_TEAM_ID && machine.arrivalList) {
+        machine.arrivalList.started.resolve();
+        await machine.arrivalList.answer.promise;
+      }
       if (
         params.environmentId === PERSONAL_ENV &&
         machine.failPersonalHostList()
@@ -484,6 +501,7 @@ export function mountShell(
     holdReturningBinding: () => {
       const hold = deferred();
       returningBinding = hold;
+      returningReads = 0;
       onTestFinished(hold.resolve);
       return { requested: () => returningReads > 0, release: hold.resolve };
     },
@@ -825,4 +843,29 @@ export function PersistentVisit(props: {
 }): ReactNode {
   useSettingsVisit(props.surface);
   return props.children;
+}
+
+export async function expectRestarting() {
+  await waitFor(() =>
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toMatchObject([
+      {
+        committed: true,
+        executing: false,
+        move: { hostId: WINDOW_HOST_ID, commitGeneration: 3 },
+      },
+    ]),
+  );
+  expect(screen.getByTestId("move-progress-dialog")).toBeTruthy();
+  expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+}
+
+export async function finishRestart() {
+  const restart = machine.restart;
+  if (restart === null) throw new Error("Expected a restart");
+  await act(async () => {
+    restart.resolve();
+    await restart.promise;
+  });
 }

@@ -177,7 +177,7 @@ export function OnboardingCoachmark(props: CoachmarkProps) {
 
   useLayoutEffect(() => {
     const card = cardRef.current;
-    if (card === null) return;
+    if (target === null || card === null) return;
     const focused = document.activeElement;
     if (
       (keyboardNavigation && card.contains(focused)) ||
@@ -185,7 +185,7 @@ export function OnboardingCoachmark(props: CoachmarkProps) {
       focused === card.closest(MODAL_OVERLAY_SELECTOR)
     )
       card.focus({ preventScroll: true });
-  }, [keyboardNavigation, props.id]);
+  }, [keyboardNavigation, props.id, target]);
 
   useLayoutEffect(() => {
     const floater = floaterRef.current;

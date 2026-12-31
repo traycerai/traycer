@@ -84,6 +84,7 @@ import {
   startSelecting,
   showMore,
   phoneSidebar,
+  SidebarShown,
 } from "@/lib/history-composition/test-support/history-refresh-fixtures";
 
 /** As {@link shortFirstPage}, once a new task has pushed "bottom" off it. */
@@ -400,7 +401,7 @@ describe("History reads its page while it is on screen", () => {
           { value: visible },
           panel,
         );
-      const sidebar = phoneSidebar(server, true);
+      const sidebar = phoneSidebar(server);
       if (first === "the sidebar") render(sidebar);
       const history = render(inPane(true));
       if (first === "History") render(sidebar);
@@ -479,7 +480,7 @@ describe("History reads its page while it is on screen", () => {
         : cursorRead.reply(params),
     );
     const before = server.reads().length;
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await tick(0);
     await press("Select all");
     expect(
@@ -911,7 +912,7 @@ describe("History reads its page while it is on screen", () => {
     server.serve(twoPages);
     const before = server.reads().length;
 
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await tick(2_900);
 
     expect(server.reads()).toHaveLength(before);
@@ -1045,7 +1046,7 @@ describe("History reads its page while it is on screen", () => {
     await mountPanel(server, {});
     server.serve(unavailable);
     await tickUntil(5_000);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     await tickUntil(15_000);
     const afterFirstTick = server.reads().length;
@@ -1071,7 +1072,7 @@ describe("History reads its page while it is on screen", () => {
     // Exactly half an interval apart, where neither list's own timer would find
     // the other's read fresh.
     await tickUntil(7_500);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     server.serve(unavailable);
     await tickUntil(15_000);
@@ -1086,7 +1087,7 @@ describe("History reads its page while it is on screen", () => {
     const server = await historyServer(onePage);
     const first = await mountPanel(server, {});
     await tick(5_000);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     first.unmount();
     const before = server.reads().length;
@@ -1132,7 +1133,7 @@ describe("History reads its page while it is on screen", () => {
         },
         { wrapper: makeWrapper(server.queryClient, server.binding) },
       );
-      render(phoneSidebar(server, true));
+      render(phoneSidebar(server));
       await server.settle();
       // The first re-read may still settle what mounting left owing.
       await tick(15_000);
@@ -1159,7 +1160,7 @@ describe("History reads its page while it is on screen", () => {
     await server.settle();
     await refreshByHand(server);
     view.rerender(panel(false));
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     await tick(15_000);
     await server.settle();
@@ -1175,14 +1176,18 @@ describe("History reads its page while it is on screen", () => {
 
   it("reads nothing for the phone sidebar until it is shown", async () => {
     const server = await historyServer(onePage);
-    const view = render(phoneSidebar(server, false));
+    // Showing the sidebar changes its visibility inside the mounted route.
+    const sidebar = phoneSidebar(server);
+    const visible = (shown: boolean) =>
+      createElement(SidebarShown.Provider, { value: shown }, sidebar);
+    const view = render(visible(false));
     await server.settle();
     const before = server.reads().length;
 
     await tick(30_000);
     expect(server.reads()).toHaveLength(before);
 
-    view.rerender(phoneSidebar(server, true));
+    view.rerender(visible(true));
     await server.settle();
     expect(server.reads()).toHaveLength(before + 1);
     await tick(15_000);
@@ -1191,7 +1196,7 @@ describe("History reads its page while it is on screen", () => {
 
   it("reads a list the person turns back to, without waiting for a tick", async () => {
     const server = await historyServer(onePage);
-    render(phoneSidebar(server, true));
+    render(phoneSidebar(server));
     await server.settle();
     const search = async (query: string): Promise<void> => {
       fireEvent.change(screen.getByRole("searchbox"), {

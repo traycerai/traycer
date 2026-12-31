@@ -232,11 +232,8 @@ export async function runCapacitorLiveReload(
       platform,
       "--target",
       target,
-      "--live-reload",
-      "--host",
-      guiAppBaseUrl.hostname,
-      "--port",
-      guiAppBaseUrl.port,
+      "--url",
+      guiAppBaseUrl.origin,
     ],
     {
       cwd: mobileRoot,

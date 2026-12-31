@@ -1695,7 +1695,10 @@ export function LandingTerminalPanel(): ReactNode {
       return;
     }
     const captured = capture();
-    const request = directoryRequestFor(captured, "reuse-or-create", true);
+    const request =
+      landingTerminalTabs(state.tabs).length === 0
+        ? null
+        : directoryRequestFor(captured, "reuse-or-create", true);
     replaceDirectoryRequest(request);
     if (state.activeInstanceId !== null) {
       notePersonTileOpening(state.activeInstanceId);

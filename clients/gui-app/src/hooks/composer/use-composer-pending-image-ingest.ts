@@ -81,6 +81,7 @@ import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LandingImageRootsUnreadableError,
+  LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   reserveLandingImageBudget,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
@@ -504,7 +505,13 @@ export function useComposerPendingImageIngest(args: {
         let reservation: LandingImageBudgetReservation | null;
         try {
           reservation = reserveLandingImageBudget(draftId, [
-            { hash: null, bytes: plan.bytes.byteLength },
+            {
+              hash: null,
+              bytes: Math.min(
+                plan.bytes.byteLength,
+                LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
+              ),
+            },
           ]);
         } catch (error) {
           if (!(error instanceof LandingImageRootsUnreadableError)) throw error;

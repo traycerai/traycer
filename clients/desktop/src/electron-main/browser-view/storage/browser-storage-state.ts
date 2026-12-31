@@ -174,10 +174,6 @@ export async function captureBrowserOriginLocalStorage(
     : null;
 }
 
-type SequencedPrimaryProfileOrigin = BrowserPrimaryProfileOriginSnapshot & {
-  readonly sequence: number;
-};
-
 /**
  * One `captureOrigin` read still in flight.
  *
@@ -192,8 +188,8 @@ interface PendingOriginObservation {
   readonly origin: string;
   readonly settled: Promise<void>;
   /**
-   * Set by a clear whose scope covers {@link origin}; the completion sees it
-   * and drops itself. Per-observation rather than the jar-wide `era`, which
+   * Set when a clear or a newer successful read supersedes this observation.
+   * Per-observation rather than the jar-wide `era`, which
    * would discard the in-flight reads of unrelated origins with it.
    */
   invalidated: boolean;
@@ -201,7 +197,10 @@ interface PendingOriginObservation {
 
 /** Owns recent localStorage observations and the capture barrier over them. */
 export class BrowserPrimaryProfileSnapshotCoordinator {
-  private readonly origins = new Map<string, SequencedPrimaryProfileOrigin>();
+  private readonly origins = new Map<
+    string,
+    BrowserPrimaryProfileOriginSnapshot
+  >();
   /**
    * The origins the host's jar was last SEEDED with. `origins` above only ever
    * holds what this process run navigated, capped at
@@ -214,7 +213,6 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
    */
   private seededOrigins: readonly BrowserPrimaryProfileOriginSnapshot[] = [];
   private readonly observations = new Set<PendingOriginObservation>();
-  private sequence = 0;
   /** Bumped by `reset()`; observations from an earlier era are discarded. */
   private era = 0;
 
@@ -257,19 +255,19 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
   observe(url: string, webContents: BrowserStorageCaptureWebContents): void {
     const origin = parseCurrentOrigin(url);
     if (origin === null) return;
-    const sequence = ++this.sequence;
     const era = this.era;
     let pending: PendingOriginObservation;
     const settled = this.captureOrigin(origin, webContents)
       .then((snapshot) => {
         if (snapshot === null) return;
-        // Dropped when the whole jar moved on (`reset`), and when only this
-        // origin did (a site clear that ran while the read was out).
         if (era !== this.era || pending.invalidated) return;
-        const current = this.origins.get(origin);
-        if (current !== undefined && current.sequence > sequence) return;
+        // Older reads can outlive this snapshot's stay in the live origin map.
+        for (const earlier of this.observations) {
+          if (earlier === pending) break;
+          if (earlier.origin === origin) earlier.invalidated = true;
+        }
         this.origins.delete(origin);
-        this.origins.set(origin, { ...snapshot, sequence });
+        this.origins.set(origin, snapshot);
         while (this.origins.size > PRIMARY_PROFILE_LOCAL_STORAGE_ORIGIN_LIMIT) {
           const oldest = this.origins.entries().next().value;
           if (oldest === undefined) break;
@@ -341,9 +339,7 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
    * user just cleared and the next capture ships it back to the host.
    */
   rememberedOrigins(): readonly BrowserPrimaryProfileOriginSnapshot[] {
-    const observed = [...this.origins.values()]
-      .reverse()
-      .map(({ origin, localStorage }) => ({ origin, localStorage }));
+    const observed = [...this.origins.values()].reverse();
     const seen = new Set(observed.map((entry) => entry.origin));
     return [
       ...observed,
@@ -382,9 +378,7 @@ export class BrowserPrimaryProfileSnapshotCoordinator {
 
   async capture(): Promise<BrowserPrimaryProfileCaptureResult> {
     await Promise.all([...this.observations].map((pending) => pending.settled));
-    const observed = [...this.origins.values()]
-      .reverse()
-      .map(({ origin, localStorage }) => ({ origin, localStorage }));
+    const observed = [...this.origins.values()].reverse();
     // A freshly observed origin wins over its seeded copy; seeded origins this
     // run never visited fill the remainder in seed order, so the capture is a
     // whole jar rather than "the handful of sites open right now" - bounded by

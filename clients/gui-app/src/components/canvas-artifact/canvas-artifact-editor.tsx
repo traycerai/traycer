@@ -1120,6 +1120,13 @@ function CanvasEditorSurface({
     () => canvasDrawnItems(snapshot, boardFiles),
     [snapshot, boardFiles],
   );
+  const presentationSnapshot = useMemo(() => {
+    if (boardFiles === null) return snapshot;
+    const boards = Object.fromEntries(
+      Object.entries(snapshot.boards).filter(([path]) => boardFiles.has(path)),
+    );
+    return { ...snapshot, boards };
+  }, [snapshot, boardFiles]);
   const {
     presentation,
     activeFullscreen,
@@ -1134,7 +1141,7 @@ function CanvasEditorSurface({
     renderedBoards,
     shownViewport,
   } = useCanvasPresentation({
-    snapshot,
+    snapshot: presentationSnapshot,
     items,
     boardByteLengths,
     liveSlotBudget,
@@ -2276,7 +2283,7 @@ function CanvasEditorSurface({
             {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
-              snapshot={snapshot}
+              snapshot={presentationSnapshot}
               errors={pageErrors}
               events={boardEvents}
               viewOnly={readOnly}

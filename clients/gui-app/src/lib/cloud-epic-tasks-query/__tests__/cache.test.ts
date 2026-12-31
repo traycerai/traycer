@@ -214,6 +214,39 @@ describe("removeDeletedEpicsFromCloudTaskCaches", () => {
     ).toEqual([{ hostId: "host-b", count: 1 }]);
   });
 
+  it("drops an account-wide deletion from ordered pool pins only for that viewer", () => {
+    const client = new QueryClient();
+    const key = [
+      ...hostQueryKeys.method(
+        POOL_HOST_ID,
+        "epic.listPinned",
+        LIST_PINNED_TASKS_REQUEST,
+      ),
+    ];
+    const pins = {
+      version: "5",
+      tasks: ["c", "b", "a"].map((id) => listTaskLight(id, id, "user-1")),
+    };
+    const own = [...key, "user-1"];
+    const other = [...key, "user-2"];
+    client.setQueryData<ListPinnedTasksResponse>(own, pins);
+    client.setQueryData<ListPinnedTasksResponse>(other, pins);
+
+    removeDeletedEpicsFromCloudTaskCaches(
+      client,
+      { hostId: null, userId: "user-1" },
+      ["b"],
+    );
+
+    expect(client.getQueryData(own)).toEqual({
+      ...pins,
+      tasks: [pins.tasks[0], pins.tasks[2]],
+    });
+    expect(client.getQueryState(own)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(other)).toEqual(pins);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+  });
+
   it("clears an already-retained deleted tail and rejects its late response", () => {
     const hostId = "host-a";
     const userId = "user-1";
@@ -735,6 +768,42 @@ describe("the pin-reading cache follows title and delete writes", () => {
       generationByIdentity: {},
       deletedEpicIdsByScope: {},
     });
+  });
+
+  it("renames a task on a retained page without resetting the cursor or another viewer", () => {
+    const { hostId, userId } = PIN_SCOPE;
+    const own = cloudEpicTasksPageIdentity(
+      hostId,
+      userId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const other = cloudEpicTasksPageIdentity(
+      hostId,
+      "other",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const generation = cloudEpicTasksPageGeneration(own);
+    const page = {
+      tasks: [listTaskLight("epic-a", "Old", userId)],
+      hasMore: true,
+      nextCursor: "c2",
+    };
+    const store = useCloudEpicTasksPagesStore.getState();
+    store.appendPage(own, generation, page);
+    store.appendPage(other, cloudEpicTasksPageGeneration(other), page);
+    updateEpicTitleInCloudTaskCaches(
+      new QueryClient(),
+      PIN_SCOPE,
+      "epic-a",
+      " Renamed ",
+    );
+
+    const pages = useCloudEpicTasksPagesStore.getState().pagesByIdentity;
+    expect(pages[own]).toEqual([
+      { ...page, tasks: [listTaskLight("epic-a", "Renamed", userId)] },
+    ]);
+    expect(pages[other]).toEqual([page]);
+    expect(cloudEpicTasksPageGeneration(own)).toBe(generation);
   });
 
   it("patches a title into the cached reading for its host and user only, and reads it back", () => {

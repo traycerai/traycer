@@ -251,6 +251,7 @@
   "nx": {
     "targets": {
       "test": {
+        "cache": false,
         "outputs": [
           "{projectRoot}/test-results/junit.xml"
         ],

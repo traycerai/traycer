@@ -10,13 +10,18 @@ import {
   Box,
   Brain,
   ChevronRight,
+  Copy,
   Cpu,
   FileDiff,
   History,
+  Info,
   ListChecks,
   ListOrdered,
+  MessageSquarePlus,
   Mic,
+  Reply,
   Shield,
+  SmilePlus,
   Target,
 } from "lucide-react";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
@@ -113,13 +118,9 @@ import { LayoutOverrideProvider } from "@/providers/layout-override-provider";
  * `TracyStripItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
  * two headers, its changed-files and todo panels and its compact chip
  * all take what they draw from props - and
- * for those a depiction IS the shipping component under specimen data. The
- * four that read a preference through a hook of their own rather than from a
- * prop (the resource segment, the context chip, the mic button, the harness
- * label) are drawn here from their own markup, because the alternative is a
- * translation from this build's `LayoutValues` into the pre-rework preference
- * shapes - code the switch-over deletes. The parity regression (L-53) is what
- * holds those four to the real thing; nothing in the mechanism is linted.
+ * for those a depiction IS the shipping component under specimen data.
+ * Where the live control needs its own store or interaction context, the
+ * parity test lists each static picture and why it needs its own markup.
  *
  * **A depiction never asks whether the region is shown.** The stage's job is
  * to show what a region WOULD look like, so `shown` is the one value no
@@ -198,6 +199,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   toolActivity: "chat",
   thinking: "chat",
   timestamps: "chat",
+  messageButtons: "chat",
   contextUsage: "composer-foot",
   messageQueue: "dock",
   runningAgents: "dock",
@@ -629,6 +631,38 @@ function depictTimestamp(): ReactNode {
       <span aria-hidden> · </span>
       <span className="font-normal tabular-nums text-muted-foreground/50">
         {SAMPLE_MESSAGE_TIME_LABEL}
+      </span>
+    </span>
+  );
+}
+
+function depictMessageButtons({
+  position,
+}: LayoutValues["messageButtons"]): ReactNode {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-end self-center whitespace-nowrap",
+        position === "above" && "flex-col-reverse",
+        position === "below" && "flex-col",
+        position === "beside" && "items-center gap-1",
+      )}
+    >
+      <span className="rounded-xl bg-foreground/8 px-3 py-2 text-ui-xs">
+        All set
+      </span>
+      <span
+        className={cn(
+          "flex gap-1.5 rounded-full border bg-canvas px-2 py-1 text-foreground/80 shadow-sm [&_svg]:size-3",
+          position === "above" && "-mb-1.5",
+          position === "below" && "-mt-1.5",
+        )}
+      >
+        <Reply />
+        <SmilePlus />
+        <MessageSquarePlus />
+        <Info />
+        <Copy />
       </span>
     </span>
   );
@@ -1083,6 +1117,7 @@ const REGION_DEPICTIONS: {
       open: values.size === "full",
     }),
   timestamps: depictTimestamp,
+  messageButtons: depictMessageButtons,
   contextUsage: depictContextUsage,
   messageQueue: depictMessageQueue,
   runningAgents: depictRunningAgents,

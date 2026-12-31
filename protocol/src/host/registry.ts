@@ -1610,6 +1610,7 @@ import {
   hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedSubscribeV116,
+  hostNotificationsCloudFeedSubscribeV117,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -17909,7 +17910,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 16,
+      latestMinor: 17,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17952,6 +17953,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         15: { contract: hostNotificationsCloudFeedSubscribeV115 },
         // `@1.16`: `connector.request.ended`.
         16: { contract: hostNotificationsCloudFeedSubscribeV116 },
+        // `@1.17`: `team.computer.claimed`.
+        17: { contract: hostNotificationsCloudFeedSubscribeV117 },
       },
     },
   },

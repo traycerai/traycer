@@ -1,7 +1,7 @@
 import Capacitor
 import WebKit
 
-/// The storyboard's bridge controller. `cap sync` auto-registers only the npm
+/// The SwiftUI scene's bridge controller. `cap sync` auto-registers only the npm
 /// plugins in `packageClassList`; a plugin that lives in this app target is
 /// registered here.
 ///

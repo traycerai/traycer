@@ -11594,9 +11594,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <div className="contents max-md:hidden">
                       <ChatTurnMinimap
                         ref={minimapHotspotRef}
-                        rows={chatRows}
+                        rows={projectedRows}
+                        picture={heldScreen?.rows ?? null}
                         activity={
-                          activityTargets.size && !heldScreen
+                          activityTargets.size
                             ? {
                                 source: unfoldedChatRows,
                                 opened: openedActivity,

@@ -11,7 +11,12 @@ import {
   type Reply,
 } from "@/lib/history-composition/test-support/history-on-screen";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { createElement, type ReactElement } from "react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  type ReactElement,
+} from "react";
 import type {
   ListTasksRequest,
   ListTasksResponse,
@@ -104,15 +109,16 @@ export async function showMore(): Promise<void> {
   await tick(0);
 }
 
-export function phoneSidebar(
-  server: HistoryServer,
-  shown: boolean,
-): ReactElement {
-  return routedHistoryElement(server.queryClient, server.binding, () =>
-    createElement(SidebarTaskHistory, {
-      onNavigate: () => undefined,
-      shown,
-      surface: "menu",
-    }),
-  );
+export const SidebarShown = createContext(true);
+
+function PhoneSidebar(): ReactElement {
+  return createElement(SidebarTaskHistory, {
+    onNavigate: () => undefined,
+    shown: useContext(SidebarShown),
+    surface: "menu",
+  });
+}
+
+export function phoneSidebar(server: HistoryServer): ReactElement {
+  return routedHistoryElement(server.queryClient, server.binding, PhoneSidebar);
 }

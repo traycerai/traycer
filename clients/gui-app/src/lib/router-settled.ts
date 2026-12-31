@@ -33,8 +33,8 @@ function drain(router: SettlingRouter, queue: SettleQueue): void {
       queue.disarm = router.subscribe("onResolved", () => {
         const disarm = queue.disarm;
         disarm?.();
-        // The Transitioner sets idle after notifying its onResolved listeners.
-        // Keep the queue armed until then, including for newly queued tasks.
+        // Another onResolved listener can start a navigation. Keep the queue
+        // armed until all listeners have run, then check the status again.
         queueMicrotask(() => {
           if (queue.disarm !== disarm) return;
           queue.disarm = null;

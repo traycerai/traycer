@@ -14,6 +14,15 @@
  */
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+
+export function chatModelPickerSurfaceKey(address: ChatDraftAddress): string {
+  return `chat:${chatDraftKey(address)}`;
+}
+
 export interface ActiveModelPickerController {
   /** Open the picker if closed, close it if open. */
   readonly toggle: () => void;

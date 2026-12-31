@@ -986,9 +986,10 @@ describe("JudgeTab", () => {
       );
     });
 
-    it("a judge pinned to an unambiguous alias of a live account shows no removed warning", () => {
+    it("names the billed account for a judge pinned to a unique alias", () => {
       judgeCatalog.providers = [
         provider("claude-code", [
+          profile("ambient", "ambient"),
           withAliases(profile("desk-row", "managed"), ["pin-x"]),
         ]),
         provider("codex", [profile("ambient", "ambient")]),
@@ -1005,6 +1006,9 @@ describe("JudgeTab", () => {
 
       expect(screen.queryByTestId("auto-judge-warning")).toBeNull();
       expect(face().textContent).toContain("Claude Sonnet · desk-row");
+      expect(screen.getByTestId("auto-judge-picked-status").textContent).toBe(
+        "Billed to your Claude Code account (desk-row)",
+      );
     });
 
     it("a last pick pinned to an unambiguous alias restores on a click and is not last-broken", async () => {

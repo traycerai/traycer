@@ -111,6 +111,73 @@ describe("task move review model", () => {
     );
   });
 
+  it("does not warn about sharing children of a tree left behind", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        chats: INPUTS.chats.map((chat) =>
+          chat.chatId === "c-scratch"
+            ? { ...chat, parentChatId: "c-pool" }
+            : chat,
+        ),
+      },
+      { ...INITIAL_MOVE_CHOICES, offline: { "c-pool": "leave" } },
+    );
+
+    expect(model.draftPlan?.leaveChatIds).toContain("c-pool");
+    expect(model.privateSection?.privateUnderSharedWarning ?? null).toBeNull();
+  });
+
+  it("counts a checked private tree as staying when its offline choice is leave", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        chats: INPUTS.chats.map((chat) =>
+          chat.chatId === "c-scratch" ? { ...chat, hostId: MINI } : chat,
+        ),
+      },
+      {
+        ...INITIAL_MOVE_CHOICES,
+        privateTicked: new Set(["c-scratch"]),
+        offline: { "c-pool": "sync", "c-scratch": "leave" },
+      },
+    );
+
+    expect(model.draftPlan?.leaveChatIds).toContain("c-scratch");
+    expect(model.privateSection?.privateBots[0]?.ticked).toBe(true);
+    expect(model.privateSection?.summaryLine).toBe(
+      "1 private bot stays with you",
+    );
+  });
+
+  it("names the computer holding the member without a synced copy", () => {
+    if (INPUTS.preview === null) throw new Error("expected a preview");
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        chats: INPUTS.chats.map((chat) =>
+          chat.chatId === "c-pool" ? { ...chat, parentChatId: "c-api" } : chat,
+        ),
+        sources: INPUTS.sources.map(({ hostId, label }) => ({
+          hostId,
+          label,
+          state: "off",
+        })),
+        preview: {
+          ...INPUTS.preview,
+          blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+
+    const choice = model.bots.offlineChoices.find(
+      (row) => row.chatId === "c-api",
+    );
+    expect(choice?.computerLabel).toBe("MacBook Pro");
+    expect(choice?.syncDisabledReason).toContain("Mac mini");
+  });
+
   it("only includes shared chats in the start plan", () => {
     const inputs: MoveInputs = {
       ...INPUTS,

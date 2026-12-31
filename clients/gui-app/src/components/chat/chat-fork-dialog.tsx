@@ -126,6 +126,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
 import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import {
@@ -1413,7 +1414,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") submit();
+                if (isPlainEnter(event)) submit();
               }}
               disabled={createChat.isPending || attachEnvironment.isPending}
               aria-label={`Fork ${chatNoun(sourceChatKind)} title`}
