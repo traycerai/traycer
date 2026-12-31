@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -15,11 +16,17 @@ import type {
   SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import {
+  NO_OUTSIDE_REFERENCE,
+  type ArtifactManifest,
+  type ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
+import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -57,6 +64,11 @@ import "@/index.css";
  * The canvas of `canvas-selection.tsx` as a person sends from it: in a pane with
  * a panel on each side, over a task with one bot, the desktop's window capture
  * standing in as a bridge, and the composer's card for what arrives.
+ *
+ * `?scrolls` gives the first board a page that scrolls. `?page` shows that page
+ * in the pane as an HTML artifact, in the canvas's place. `?named` gives the
+ * page's element an id in its file, and `?listed` gives the first board a page
+ * whose element is in a list that scrolls.
  */
 const EPIC_ID = "send-epic";
 const ARTIFACT_ID = "send-artifact";
@@ -71,8 +83,30 @@ const BOARDS = [
 ];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
+const QUERY = new URLSearchParams(window.location.search);
+const SHOWS_PAGE = QUERY.has("page");
+const PAGE_STYLE = `html,body{margin:0}body{height:2000px;font:14px sans-serif;background:#111111;color:#eee}section{background:#00aa77}aside{background:#885522}`;
+const NAMED = QUERY.has("named") ? ' data-tid="profiles"' : "";
+/** A page that scrolls, its element one plain colour and a block of another. */
+const scrollingPage = (
+  elementTop: number,
+  blockTop: number,
+  revision: number,
+): string =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section,aside{position:absolute;left:100px;width:583px;height:200px}section{top:${String(elementTop)}px}aside{top:${String(blockTop)}px}</style></head><body data-revision="${String(revision)}"><section aria-label="Profiles"${NAMED}>Profiles</section><aside aria-label="Billing">Billing</aside></body></html>`;
+/** A scroll by 220px brings the block to where the element was. */
+const SCROLLING_PAGE = scrollingPage(256, 476, 1);
+const SCROLLING_PAGE_SHA = "c".repeat(64);
+/** What someone else saves over it: the element higher, the block where it was. */
+const NEWER_PAGE = scrollingPage(36, 256, 2);
+const NEWER_PAGE_SHA = "e".repeat(64);
+/** The element in a list of the page's own, with the block under it there. */
+const LISTED_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}div{position:absolute;left:100px;top:256px;width:583px;height:200px;overflow:auto}section{height:200px}aside{height:400px}</style></head><body><div data-list><section aria-label="Profiles">Profiles</section><aside aria-label="Billing">Billing</aside></div></body></html>`;
+
 /** Alike but for a small line at the foot. */
 function boardHtml(name: string): string {
+  if (name === "first" && QUERY.has("scrolls")) return SCROLLING_PAGE;
+  if (name === "first" && QUERY.has("listed")) return LISTED_PAGE;
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
 }
 
@@ -90,6 +124,8 @@ interface SendProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Every picture the app has asked the window for. */
   readonly captures: () => readonly Capture[];
+  /** Someone else saves the first board, as `NEWER_PAGE`. */
+  readonly saveByAnother: () => void;
   /** The cards in the bot's message box, and the board each is about. */
   readonly cards: () => readonly {
     readonly imageHash: string | null;
@@ -103,9 +139,32 @@ interface ProbeWindow extends Window {
 }
 const probeWindow: ProbeWindow = window;
 
-const htmlBySha = new Map(
-  BOARDS.map((board) => [board.sha, boardHtml(board.name)]),
-);
+const htmlBySha = new Map([
+  ...BOARDS.map((board) => [board.sha, boardHtml(board.name)] as const),
+  [SCROLLING_PAGE_SHA, SCROLLING_PAGE] as const,
+]);
+const readSpan: ArtifactReadSpan = (hash, offset, length, signal) => {
+  signal.throwIfAborted();
+  const html = htmlBySha.get(hash);
+  if (html === undefined) return Promise.resolve({ unavailable: "missing" });
+  const bytes = new TextEncoder().encode(html);
+  return Promise.resolve({
+    bytes: bytes.slice(offset, offset + length),
+    totalBytes: bytes.length,
+    mediaType: "text/html",
+  });
+};
+/** The HTML artifact's one file. */
+const PAGE_MANIFEST: ArtifactManifest = {
+  files: {
+    "index.html": {
+      sha256: SCROLLING_PAGE_SHA,
+      byteLength: new TextEncoder().encode(SCROLLING_PAGE).length,
+      mediaType: "text/html",
+      status: "local-only",
+    },
+  },
+};
 const files: Record<string, ArtifactObjectRef> = Object.fromEntries(
   BOARDS.map((board) => [
     pathOf(board.name),
@@ -119,7 +178,7 @@ const files: Record<string, ArtifactObjectRef> = Object.fromEntries(
 );
 const artifact: ArtifactProjection = {
   id: ARTIFACT_ID,
-  kind: "canvas",
+  kind: SHOWS_PAGE ? "html" : "canvas",
   title: "Sign-ins",
   layout: "folder",
   folderName: "canvas-selection",
@@ -330,6 +389,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      // An HTML page reads its comments before it takes one.
+      "epic.listCommentThreads": () => ({ threads: [] }),
       // The edit overlay reads the board's source by hash, as it does live.
       "epic.readArtifactObject": (request: EpicReadArtifactObjectRequest) =>
         htmlBySha.has(request.sha256)
@@ -358,8 +419,31 @@ Object.assign(window, {
     },
   },
 });
+function saveByAnother(): void {
+  htmlBySha.set(NEWER_PAGE_SHA, NEWER_PAGE);
+  const saved: ArtifactProjection = {
+    ...artifact,
+    head: {
+      files: {
+        ...files,
+        [pathOf("first")]: {
+          sha256: NEWER_PAGE_SHA,
+          byteLength: new TextEncoder().encode(NEWER_PAGE).length,
+          mediaType: "text/html",
+          status: "local-only",
+        },
+      },
+      capturedAt: 1,
+    },
+  };
+  epicHandle.store.setState({
+    artifacts: { byId: { [ARTIFACT_ID]: saved }, allIds: [ARTIFACT_ID] },
+  });
+}
+
 probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
+  saveByAnother,
   captures: () => captures,
   cards: () =>
     (
@@ -412,6 +496,62 @@ function ComposerCards(): ReactNode {
   ));
 }
 
+function Canvas(): ReactNode {
+  // The record as the task holds it now, which someone else can have saved.
+  const shown = useStore(
+    epicHandle.store,
+    (state) => state.artifacts.byId[ARTIFACT_ID],
+  );
+  return (
+    <CanvasSelectionProvider
+      draftOwner="selection-tile"
+      epicId={EPIC_ID}
+      artifactId={ARTIFACT_ID}
+      artifactTitle={artifact.title}
+      artifactType="canvas"
+      hostId={HOST_ID}
+      viewTabId={VIEW_TAB_ID}
+    >
+      <CanvasArtifactSurface
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifact={shown}
+      />
+    </CanvasSelectionProvider>
+  );
+}
+
+function Page(): ReactNode {
+  return (
+    <HtmlArtifactCommentSurface
+      draftOwner="selection-tile"
+      epicId={EPIC_ID}
+      artifactId={ARTIFACT_ID}
+      artifactTitle={artifact.title}
+      hostId={HOST_ID}
+      viewTabId={VIEW_TAB_ID}
+      source={{
+        kind: "artifact",
+        artifactId: ARTIFACT_ID,
+        treePath: "",
+        entryPath: "index.html",
+        manifest: PAGE_MANIFEST,
+        readSpan,
+        resolveOutsideReference: NO_OUTSIDE_REFERENCE,
+      }}
+      caption={null}
+      height={null}
+      className="h-full w-full"
+      onSize={() => undefined}
+      onStatus={() => undefined}
+      toolbarControls={null}
+      menuItems={null}
+      raiseToComment={false}
+      commentable
+    />
+  );
+}
+
 export function CanvasSendPictureFixture(): ReactNode {
   return (
     // A desktop window: tabs at the left, the canvas pane, the task panel.
@@ -433,21 +573,7 @@ export function CanvasSendPictureFixture(): ReactNode {
         className="absolute overflow-hidden"
         style={{ top: 36, right: 400, bottom: 0, left: 200 }}
       >
-        <CanvasSelectionProvider
-          draftOwner="selection-tile"
-          epicId={EPIC_ID}
-          artifactId={ARTIFACT_ID}
-          artifactTitle={artifact.title}
-          artifactType="canvas"
-          hostId={HOST_ID}
-          viewTabId={VIEW_TAB_ID}
-        >
-          <CanvasArtifactSurface
-            epicId={EPIC_ID}
-            artifactId={ARTIFACT_ID}
-            artifact={artifact}
-          />
-        </CanvasSelectionProvider>
+        {SHOWS_PAGE ? <Page /> : <Canvas />}
       </div>
     </div>
   );
@@ -477,18 +603,7 @@ createRoot(container).render(
                       treePath: "canvas-selection",
                       user: { name: "You", color: "#14b8a6" },
                       resolveOutsideReference: () => null,
-                      readSpan: (hash, offset, length, signal) => {
-                        signal.throwIfAborted();
-                        const html = htmlBySha.get(hash);
-                        if (html === undefined)
-                          return Promise.resolve({ unavailable: "missing" });
-                        const boardBytes = new TextEncoder().encode(html);
-                        return Promise.resolve({
-                          bytes: boardBytes.slice(offset, offset + length),
-                          totalBytes: boardBytes.length,
-                          mediaType: "text/html",
-                        });
-                      },
+                      readSpan,
                     }}
                   >
                     <CanvasSendPictureFixture />

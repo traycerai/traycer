@@ -127,12 +127,12 @@ export function nextPresentedFrame(): Promise<void> {
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
-  captureRect: () => CanvasBox | null,
+  captureRect: () => CanvasBox | null | Promise<CanvasBox | null>,
 ): Promise<ArrayBuffer | null> {
   useCanvasSelectionStore.getState().setCapturing(true);
   try {
     await nextPresentedFrame();
-    const rect = captureRect();
+    const rect = await captureRect();
     if (rect === null) return null;
     // The rectangle ends at the pane, and what is past it can be another
     // person's: not even a part of a pixel of that may be in the picture.

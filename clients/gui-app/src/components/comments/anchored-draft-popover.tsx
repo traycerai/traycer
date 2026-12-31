@@ -777,6 +777,7 @@ export function AnchoredDraftPopover(
           <AnchoredDraftSendToChatSlot
             key={draft.draftId}
             surface={props.sendToChat}
+            draft={draft}
             selection={draft.selection}
             readDraft={() =>
               composer.current?.getContent() ?? { type: "doc", content: [] }

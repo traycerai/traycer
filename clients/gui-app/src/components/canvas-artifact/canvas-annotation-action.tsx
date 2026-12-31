@@ -79,19 +79,21 @@ export function CanvasAnnotationAction(props: {
     mutationFn: async (chatId: string | null) => {
       // Capture on the explicit action, before revealing another tile.
       const annotation = props.record();
+      const capture = {
+        // Whether there is anything on screen to photograph is decided now; the
+        // rectangle itself is measured again right before the capture.
+        captureRect: props.captureRect() === null ? null : props.captureRect,
+        isStillOnShow: () => true,
+        awaitPickerClosed: menuClosed.awaitClosed,
+      };
       if (chatId === null) {
-        await newChat.send({
-          record: annotation,
-          captureRect: props.captureRect,
-          awaitPickerClosed: menuClosed.awaitClosed,
-        });
+        await newChat.send({ ...capture, record: annotation });
         return null;
       }
       const record = await captureAndAttachCanvasAnnotation({
+        ...capture,
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
-        captureRect: props.captureRect,
-        awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;
       return { chatId, record };
