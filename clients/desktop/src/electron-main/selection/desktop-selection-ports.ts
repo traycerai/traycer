@@ -55,6 +55,8 @@ import type {
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import { bearerFingerprint } from "../auth/bearer-fingerprint";
+import { readBearerExpiryMs } from "../auth/bearer-verifier";
 import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
@@ -295,19 +297,44 @@ export class DesktopHostFleetSource implements HostFleetSource {
     readonly session: VerifiedDesktopAuthSessionSnapshot;
   } | null = null;
   private localHostId: string | null = null;
-  // The synthetic local row is still routable after account removal. Preserve
-  // that negative observation independently of routing and partial refreshes.
-  private localRegistration: {
-    hostId: string;
-    removed: boolean;
-    after: number;
-  } | null = null;
+  // Keep the last adopted two-scope answer across partial reads and
+  // credential changes. The local id can become readable after that answer.
+  private registeredHostIds: readonly string[] | null = null;
+  private lastLocalHostId: string | null = null;
+  private hasFleetObservation = false;
+  private readonly deregistered = new Map<string, number>();
+  private readonly verifiedBearers = new Map<string, number>();
   private uninstalled = false;
 
   setUninstalled(removed: boolean): void {
     if (this.disposed || removed === this.uninstalled) return;
     this.uninstalled = removed;
-    this.publish();
+    // A publication settles discovery. Never publish the empty startup
+    // seed just because the uninstall sentinel finished loading.
+    if (this.hasFleetObservation) this.publish();
+  }
+
+  // Another window may have rotated the session before a deregistration
+  // arrives. Retain only fingerprints verified in this account generation.
+  private rememberVerifiedBearer(
+    session: VerifiedDesktopAuthSessionSnapshot,
+  ): void {
+    if (
+      !session.verified ||
+      !session.token ||
+      localSessionUserId(session) !==
+        this.options.identity.current().identityKey
+    )
+      return;
+    const now = this.options.now();
+    for (const [key, until] of this.verifiedBearers) {
+      if (until <= now) this.verifiedBearers.delete(key);
+    }
+    const expires = readBearerExpiryMs(session.token) ?? now;
+    this.verifiedBearers.set(
+      bearerFingerprint(session.token),
+      expires + 60_000,
+    );
   }
 
   captureDeregistration(
@@ -318,9 +345,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
     const { generation, identityKey } = this.options.identity.current();
     if (
       !identityKey ||
-      session.token !== bearer ||
       localSessionUserId(session) !== identityKey ||
-      hostId !== this.localHostId
+      (session.token !== bearer &&
+        !this.verifiedBearers.has(bearerFingerprint(bearer))) ||
+      (this.lastLocalHostId !== null && hostId !== this.lastLocalHostId)
     )
       return;
     return () => {
@@ -329,13 +357,20 @@ export class DesktopHostFleetSource implements HostFleetSource {
         generation !== this.options.identity.current().generation
       )
         return;
-      this.localRegistration = {
-        hostId,
-        removed: true,
-        after: this.refreshSeq,
-      };
-      this.publish();
+      // Only a complete read begun after confirmation may clear this veto.
+      this.deregistered.set(hostId, this.refreshSeq);
+      if (hostId === this.lastLocalHostId) this.publish();
     };
+  }
+
+  private localRemovalConfirmed(): boolean {
+    const id = this.lastLocalHostId;
+    return (
+      id !== null &&
+      (this.deregistered.has(id) ||
+        (this.registeredHostIds !== null &&
+          !this.registeredHostIds.includes(id)))
+    );
   }
   /**
    * Monotonic refresh sequence (same-identity ordering). The generation stamp
@@ -467,6 +502,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   constructor(options: DesktopHostFleetSourceOptions) {
     this.options = options;
+    this.rememberVerifiedBearer(options.authSession.get());
     this.lastAuthVerified = options.authSession.get().verified;
     this.currentSnapshot = {
       revision: this.revisionCounter,
@@ -488,7 +524,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.rows.team = [];
       this.completeRegistry = null;
       this.localHostId = null;
-      this.localRegistration = null;
+      this.registeredHostIds = null;
+      this.lastLocalHostId = null;
+      this.hasFleetObservation = false;
+      this.deregistered.clear();
+      this.verifiedBearers.clear();
+      this.rememberVerifiedBearer(options.authSession.get());
       this.reissuedForSession = null;
       this.lastAuthVerified = this.options.authSession.get().verified;
       this.publish();
@@ -501,6 +542,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.credentialGeneration++;
       this.checks.clear();
       const snapshot = this.options.authSession.get();
+      this.rememberVerifiedBearer(snapshot);
       this.completedVerificationRead = null;
       if (
         this.pendingVerificationRead !== null &&
@@ -1368,7 +1410,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation, null);
+    this.publishObservation(generation, null);
   }
 
   /**
@@ -1390,7 +1432,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation, null);
+    this.publishObservation(generation, null);
   }
 
   private readLocalHostId(): Promise<string | null> {
@@ -1456,21 +1498,32 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // A device push is only a personal-scope observation, even when it is
     // fresh. It cannot combine with an older team answer to prove absence.
     // Only one bearer read adopted for both scopes establishes completeness.
-    this.completeRegistry =
+    if (
       bearer &&
-      seq === this.refreshSeq &&
       adopting.length === REGISTRY_SCOPES.length &&
-      observed?.personal !== null &&
-      observed?.personal !== undefined &&
+      observed !== null &&
+      observed.personal !== null &&
       observed.team !== null
-        ? {
-            generation,
-            session: this.options.authSession.get(),
-            hostIds: [...observed.personal, ...observed.team].map(
-              (row) => row.hostId,
-            ),
-          }
-        : null;
+    ) {
+      this.registeredHostIds = [...observed.personal, ...observed.team].map(
+        (row) => row.hostId,
+      );
+      for (const [id, after] of this.deregistered) {
+        if (seq > after) this.deregistered.delete(id);
+      }
+      // A pending read can still supersede verification, but it has not
+      // contradicted the membership observation just adopted above.
+      this.completeRegistry =
+        seq === this.refreshSeq
+          ? {
+              generation,
+              session: this.options.authSession.get(),
+              hostIds: this.registeredHostIds,
+            }
+          : null;
+    } else {
+      this.completeRegistry = null;
+    }
     for (const scope of adopting) {
       const watermark = this.watermarks[scope];
       watermark.seq = seq;
@@ -1503,17 +1556,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         adopted: this.adoptedLocalIdentitySeq,
       });
     }
-    // Only a newer complete bearer observation may undo a confirmed
-    // removal. A first sighting offline says nothing about registration.
-    const id = this.localHostId;
-    const last = this.localRegistration;
-    if (id && this.completeRegistry && (!last || seq > last.after)) {
-      const listed = this.completeRegistry.hostIds.includes(id);
-      if (listed || last?.hostId === id) {
-        this.localRegistration = { hostId: id, removed: !listed, after: seq };
-      }
-    }
-    this.publishAt(generation, heldKeys);
+    this.publishObservation(generation, heldKeys);
     return true;
   }
 
@@ -1561,6 +1604,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
     return [...personal, ...team.filter((row) => !ids.has(row.hostId))];
   }
 
+  private publishObservation(
+    generation: number,
+    heldKeys: Map<HostListItem, string | null> | null,
+  ): void {
+    this.hasFleetObservation = true;
+    if (this.localHostId !== null) this.lastLocalHostId = this.localHostId;
+    this.publishAt(generation, heldKeys);
+  }
+
   /** Publishes under the generation that is current right now. */
   private publish(): void {
     this.publishAt(this.options.identity.current().generation, null);
@@ -1594,9 +1646,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: generation,
       localHostId,
       hosts: composeFleetEntries(localHostId, rows),
-      ...(this.uninstalled ||
-      (this.localRegistration?.hostId === localHostId &&
-        this.localRegistration.removed)
+      ...(this.uninstalled || this.localRemovalConfirmed()
         ? { localContinuityBlocked: true }
         : {}),
       registryComplete: this.completeRegistry?.generation === generation,

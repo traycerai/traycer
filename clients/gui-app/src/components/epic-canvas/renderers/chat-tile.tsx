@@ -1316,19 +1316,41 @@ function useRoutingHeldWhileComposing(
   return routed;
 }
 
+interface ReturnHold {
+  chat: ChatServingKey;
+  continued: boolean;
+}
+
+function heldForChat(hold: ReturnHold | null, chat: ChatServingKey) {
+  return hold?.chat.hostId === chat.hostId &&
+    hold.chat.epicId === chat.epicId &&
+    hold.chat.chatId === chat.chatId
+    ? hold
+    : null;
+}
+
 // The restart announcement may outlive the third confirmed refusal.
 // Only a tile that actually waited can observe the end of this hold.
 function useReturningRoute(
-  hostId: string | null,
+  chat: ChatServingKey,
   waiting: boolean,
   peer: ChatPeerState,
-  continued: boolean,
+  { liveOwner, continued }: { liveOwner: boolean; continued: boolean },
 ): ChatPeerState {
-  const [held, setHeld] = useState<string | null>(null);
+  const [held, setHeld] = useState<ReturnHold | null>(null);
+  const current = heldForChat(held, chat);
+  // A refusal can take away the live owner in the very commit that
+  // retires a continued reader. Its expired hold still owes the fallback.
   const ended =
-    hostId !== null && !waiting && held === hostId && peer === "holding";
-  const next = waiting || ended ? hostId : null;
-  if (next !== held) setHeld(next);
+    current &&
+    !waiting &&
+    peer === "holding" &&
+    (liveOwner || current.continued);
+  if (waiting) {
+    if (!current || current.continued) setHeld({ chat, continued: false });
+  } else if (ended) {
+    if (continued && !current.continued) setHeld({ chat, continued: true });
+  } else if (held) setHeld(null);
   if (ended && !continued) return "offline";
   return waiting && peer === "offline" ? "connecting" : peer;
 }
@@ -1371,10 +1393,10 @@ function useReturningChatOwner(
   );
   const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
   const route = useReturningRoute(
-    liveOwner ? hostId : null,
+    servingKey,
     keepOwner,
     fallback ? "offline" : ownerPoolState,
-    continued,
+    { liveOwner, continued },
   );
   const holdRelay = deferRelay || (fallback && local !== null);
   return {

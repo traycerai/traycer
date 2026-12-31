@@ -133,14 +133,11 @@ function observeReader(
   if (task.epicId !== epicId || task.userId !== handle.userId) return null;
   const { connectionEpoch } = handle.store.getState();
   const viewer = currentViewerGeneration();
-  // A snapshot may arrive on a draining socket after the new process
-  // has already appeared. Reject a write older than this endpoint even
-  // before we have a reader to observe subsequent sequence changes.
-  const written = handle.primarySend?.writtenAt;
-  const since = directory.localEndpointSince;
-  if (typeof written === "number" && since !== undefined && written <= since)
-    return null;
-  const endpoint = directory.localEndpointSequence;
+  // A draining socket may answer after replacement. Require the endpoint
+  // observed when this primary wrote, even before the first snapshot.
+  const send = handle.primarySend;
+  const endpoint = send?.localEndpointToken;
+  if (typeof send?.writtenAt !== "number" || !endpoint) return null;
   const principal = directory.getLocalEntry()?.owner;
   const instance = processReleasedHosts.currentInstance(hostId);
   const { projectionScope } = useSelectionAuthorityStore.getState();
@@ -166,8 +163,8 @@ function observeReader(
     );
   };
   const processCurrent = () =>
-    endpoint > 0 &&
-    directory.localEndpointSequence === endpoint &&
+    send.localEndpointToken === endpoint &&
+    directory.localEndpointToken === endpoint &&
     processReleasedHosts.isCurrent(instance);
   const endpointCurrent = () => {
     const local = directory.getLocalEntry();

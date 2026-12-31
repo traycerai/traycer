@@ -992,7 +992,7 @@ describe("conditional desktop registry reads", () => {
 });
 
 describe("DesktopHostFleetSource", () => {
-  it("keeps confirmed removal distinct from a synthesized local row until a fresh registration", async () => {
+  async function localFleet() {
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = await writeEnrollment(
       await makeTempDir(),
@@ -1016,7 +1016,7 @@ describe("DesktopHostFleetSource", () => {
       clock: createFakeAuthorityClock(1000),
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentLog,
-      poolConfigured: false,
+      poolConfigured: true,
     });
     const read = async (
       listed: boolean | null,
@@ -1043,6 +1043,24 @@ describe("DesktopHostFleetSource", () => {
       expect(fleetMembership?.hostIds).toContain("local-host");
       expect(fleetMembership?.localContinuityBlocked === true).toBe(blocked);
     };
+    return {
+      host,
+      authSession,
+      identity,
+      registry,
+      fleet,
+      engine,
+      read,
+      check,
+      dispose() {
+        engine.dispose();
+        fleet.dispose();
+      },
+    };
+  }
+
+  it("keeps confirmed removal distinct from a synthesized local row until a fresh registration", async () => {
+    const { read, check, fleet, dispose } = await localFleet();
     try {
       await read(true, undefined);
       check(false);
@@ -1052,9 +1070,6 @@ describe("DesktopHostFleetSource", () => {
       expect(fleet.captureDeregistration("other", "token-1")).toBeUndefined();
       const confirm = fleet.captureDeregistration("local-host", "token-1");
       expect(confirm).toBeDefined();
-      // Failed requests never call the confirmation.
-      await read(null, undefined);
-      check(false);
       await read(true, confirm);
       check(true);
       await read(null, undefined);
@@ -1071,10 +1086,143 @@ describe("DesktopHostFleetSource", () => {
       fleet.setUninstalled(false);
       check(false);
     } finally {
-      engine.dispose();
-      fleet.dispose();
+      dispose();
     }
   });
+
+  it("a previous account cannot confirm removal after the identity changes", async () => {
+    const { read, check, fleet, identity, authSession, registry, dispose } =
+      await localFleet();
+    try {
+      await read(true, undefined);
+      const old = fleet.captureDeregistration("local-host", "token-1");
+      expect(old).toBeDefined();
+      setVerifiedSession(authSession, signedInSnapshot("user-b", "token-b"));
+      identity.set("user-b", 1);
+      await registry.started(1);
+      registry.calls[1]!.resolve({ kind: "network-error" });
+      await read(true, undefined);
+      old?.();
+      expect(
+        fleet.captureDeregistration("local-host", "token-1"),
+      ).toBeUndefined();
+      check(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("startup uninstall does not answer discovery for a live pool", async () => {
+    const { engine, fleet, dispose, read, check } = await localFleet();
+    try {
+      const result = engine.attach("window", {
+        attachSeq: engine.allocateAttachSeq("window"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "pool", sessionId: "pool-1", transportKind: "pool-direct" },
+        ],
+      });
+      expect(result.ok).toBe(true);
+      expect(engine.snapshot().servingPeer).toBeNull();
+      const before = engine.snapshot();
+      fleet.setUninstalled(true);
+      expect(engine.snapshot().servingPeer).toBeNull();
+      expect(engine.snapshot()).toEqual(before);
+      await read(true, undefined);
+      check(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(["omission", "deregistration"] as const)(
+    "keeps an early %s until the local identity is readable",
+    async (event) => {
+      const { read, check, fleet, host, engine, dispose } = await localFleet();
+      try {
+        const saved = host.identityEnrollmentFile;
+        host.identityEnrollmentFile = saved + "-unavailable";
+        if (event === "omission") await read(false, undefined);
+        else {
+          const before = engine.snapshot();
+          fleet.captureDeregistration("local-host", "token-1")?.();
+          expect(engine.snapshot()).toEqual(before);
+        }
+        host.identityEnrollmentFile = saved;
+        await read(null, undefined);
+        check(true);
+        await read(true, undefined);
+        check(false);
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it("an adopted omission survives a newer failed read", async () => {
+    const { read, check, fleet, registry, dispose } = await localFleet();
+    try {
+      await read(true, undefined);
+      const first = fleet.refresh();
+      await registry.started(1);
+      const next = fleet.refresh();
+      await registry.started(2);
+      registry.calls[1]!.resolve({ kind: "ok", response: { hosts: [] } });
+      await first;
+      registry.calls[2]!.resolve({ kind: "network-error" });
+      await next;
+      check(true);
+      await read(true, undefined);
+      check(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("a complete first omission vetoes the synthesized local row", async () => {
+    const { read, check, fleet, dispose } = await localFleet();
+    try {
+      await read(false, undefined);
+      expect(fleet.snapshot().registryComplete).toBe(true);
+      expect(fleet.snapshot().registryHostIds).toEqual([]);
+      check(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(["local identity gap", "same-account rotation", "both"] as const)(
+    "keeps confirmed removal through %s",
+    async (reason) => {
+      const { read, check, fleet, authSession, host, dispose } =
+        await localFleet();
+      try {
+        await read(true, undefined);
+        check(false);
+        const saved = host.identityEnrollmentFile;
+        if (reason !== "same-account rotation") {
+          host.identityEnrollmentFile = saved + "-unavailable";
+          await read(null, undefined);
+          expect(fleet.snapshot().localHostId).toBeNull();
+        }
+        if (reason !== "local identity gap")
+          setVerifiedSession(
+            authSession,
+            signedInSnapshot("user-a", "token-2"),
+          );
+        const confirm = fleet.captureDeregistration("local-host", "token-1");
+        confirm?.();
+        host.identityEnrollmentFile = saved;
+        await read(null, undefined);
+        expect(fleet.snapshot().localHostId).toBe("local-host");
+        check(true);
+        await read(true, undefined);
+        check(false);
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   /**
    * A revoked bearer must not keep polling the ACCOUNT REGISTRY.

@@ -975,6 +975,14 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   private observedPid: number | null = null;
   private endpointSeq = 0;
+  private endpointToken: symbol | undefined;
+
+  // Sequence numbers restart with each directory. An opaque token also
+  // distinguishes directory replacements and survives wall clock changes.
+  get localEndpointToken(): symbol | undefined {
+    return this.endpointToken;
+  }
+
   private endpointAt: number | undefined;
 
   // A directory row can compare equal after a local process replacement.
@@ -1002,6 +1010,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       this.observedPid !== pid
     ) {
       this.endpointSeq++;
+      this.endpointToken = next ? Symbol() : undefined;
       this.endpointAt = Date.now();
       this.observedPid = pid;
     }

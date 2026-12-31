@@ -1,8 +1,9 @@
-import { it, vi } from "vitest";
+import { it, vi, expect } from "vitest";
 import { act } from "@testing-library/react";
 import {
   required,
   installCutoff,
+  localEndpoint,
   retainReader,
   openReturningChat,
 } from "./chat-return-cutoff-support";
@@ -53,12 +54,36 @@ it("ends on instance replacement without a directory change", async () => {
 
 it("rejects an old primary whose first answer arrives after a PID replacement", async () => {
   const chat = await openReturningChat();
-  const writtenAt = chat.deadline - 61000;
-  Object.defineProperty(MOCK_HOST_DIRECTORY, "localEndpointSince", {
-    get: () => writtenAt + 1,
-    configurable: true,
-  });
-  required(chat.handle.primarySend).writtenAt = writtenAt;
+  const generation = chat.service.localEndpointSequence;
+  chat.time.mockReturnValue(required(chat.handle.primarySend?.writtenAt) + 1);
+  act(chat.replace);
+  expect(chat.service.localEndpointSequence).toBe(generation + 1);
+  await chat.content("Draining", true);
+  await chat.expire();
+  chat.released();
+});
+
+it("a PID replacement before the answer invalidates the write even if the clock moved back", async () => {
+  const chat = await openReturningChat();
+  const written = required(chat.handle.primarySend?.writtenAt);
+  chat.time.mockReturnValue(written - 1);
+  act(chat.replace);
+  expect(chat.service.localEndpointSince).toBe(written - 1);
+  await chat.content("Draining", true);
+  await chat.expire();
+  chat.released();
+});
+
+it("a new directory cannot inherit a write at the same endpoint sequence", async () => {
+  const chat = await openReturningChat();
+  const next = await localEndpoint();
+  act(next.replace);
+  expect(next.service.localEndpointSequence).toBe(
+    chat.service.localEndpointSequence,
+  );
+  expect(next.service.localEndpointToken).not.toBe(
+    chat.service.localEndpointToken,
+  );
   await chat.content("Draining", true);
   await chat.expire();
   chat.released();

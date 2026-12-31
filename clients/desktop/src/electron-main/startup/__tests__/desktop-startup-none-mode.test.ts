@@ -35,7 +35,8 @@ vi.mock("../../app/logger", () => ({
 const isHostRemovedByUserMock = vi.fn<() => Promise<boolean>>(
   async () => false,
 );
-vi.mock("../../host/host-removal-state", () => ({
+vi.mock("../../host/host-removal-state", async (original) => ({
+  ...(await original<typeof import("../../host/host-removal-state")>()),
   isHostRemovedByUser: () => isHostRemovedByUserMock(),
 }));
 

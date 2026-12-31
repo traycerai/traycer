@@ -165,6 +165,30 @@ function verifiedBridge() {
   return { rotate: verify, bridge };
 }
 
+it.each([
+  [200, "ok", 1],
+  [404, "not-found", 1],
+  [403, "unauthorized", 0],
+  [409, "revoked", 0],
+  [503, "network-error", 0],
+] as const)(
+  "confirms deregistration only on a definitive answer (%i)",
+  async (status, kind, confirmations) => {
+    const { bridge } = verifiedBridge();
+    const confirm = vi.fn();
+    const capture = vi.fn(() => confirm);
+    bridge.captureDeregistration = capture;
+    vi.stubGlobal("fetch", async () => new Response(null, { status }));
+    const remove = electronState.handlers.get(
+      RunnerHostInvoke.deregisterHostFromAccount,
+    );
+    if (!remove) throw new Error("handler not registered");
+    expect(await remove(RENDERER, "token-1", "local-host")).toEqual({ kind });
+    expect(capture).toHaveBeenCalledWith("local-host", "token-1");
+    expect(confirm).toHaveBeenCalledTimes(confirmations);
+  },
+);
+
 it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
   const { rotate } = verifiedBridge();
   const handler = electronState.handlers.get(

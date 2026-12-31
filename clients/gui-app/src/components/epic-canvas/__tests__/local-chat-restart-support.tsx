@@ -215,6 +215,8 @@ vi.mock(
         });
         wire.fleet = fleet;
         return Object.assign(fleet, {
+          setUninstalled() {},
+          captureDeregistration: () => undefined,
           refresh: () => fleet.publish(0, HOST_ID, wire.hosts),
           dispose() {},
         });

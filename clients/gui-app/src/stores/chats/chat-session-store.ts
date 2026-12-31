@@ -3701,6 +3701,7 @@ interface StreamNotificationAttempt {
 
 /** Scalar history only. A tile may keep this after the store is disposed. */
 export interface PrimaryChatSend {
+  localEndpointToken?: symbol | undefined;
   generation: number;
   lane: "legacy" | "mux" | "unknown";
   writtenAt: number | null;
