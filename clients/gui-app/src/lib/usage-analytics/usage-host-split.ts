@@ -69,12 +69,8 @@ export function buildUsageHostSplitRows(
  * "No host filter", as a value a Radix `Select` will accept: it refuses an
  * empty-string item value and has no concept of `null`.
  *
- * The sentinel and its two mapping functions live HERE rather than beside
- * the control, for two reasons: a component module that also exports plain
- * functions breaks Fast Refresh, and this round trip is worth testing
- * without driving a popover through jsdom - where a click on a
- * pointer-inert trigger can pass for reasons that have nothing to do with
- * the mapping being right.
+ * Keep the sentinel and mappings outside the component for Fast Refresh.
+ * Test them directly because jsdom clicks can bypass pointer restrictions.
  */
 export const USAGE_ALL_HOSTS_VALUE = "__usage_all_hosts__";
 

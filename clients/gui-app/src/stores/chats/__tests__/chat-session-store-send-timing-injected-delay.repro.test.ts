@@ -7,14 +7,8 @@
  * NOT share one correlated trace: this test's `~12s` gap is a real
  * `setTimeout` before this fixture's own fake `onMessageAccepted` callback
  * fires, standing in for "the host round trip took ~12s" - it says nothing
- * about what the host actually spent that time on. A combined GUI+host
- * bridge (piping a real `ChatSessionManager` subscription into a real GUI
- * store in one process) was considered and rejected: `gui-app`'s Vitest runs
- * under `jsdom` with no `@traycer/host`/`@traycerai/common` aliasing, and
- * `chat-session-manager.ts` pulls in native SQLite + Inversify + Node-only
- * machinery that config was never set up to load. That import-boundary
- * surface is broad enough that bridging it is its own task, not a
- * few-minutes addition to this one.
+ * about how the host spent that time. The GUI's jsdom configuration
+ * provides no aliases for the host or common packages.
  *
  * What this DOES show: `pendingUserMessages` keeps the row, and no
  * reconciliation-door phase (`pending_replaced_by_acceptance` etc.) fires,
@@ -24,13 +18,8 @@
  *
  * Skipped by default (`TRAYCER_SEND_TIMING_REPRO` unset). Evidence directory
  * is configurable via `TRAYCER_SEND_TIMING_EVIDENCE_DIR` (default: a tmp
- * dir), not baked into this file. Written to disk, not merely logged: the
- * jsdom test environment still runs in a real Node process, so
- * `node:fs/promises` works here exactly as it does in the host-side repros -
- * relying on `appLogger.info` being visible was unreliable (this file's own
- * `vi.spyOn` mocks it as a no-op for the whole test, and even unmocked, the
- * real logger gates on `appLogLevel`, which is not guaranteed to admit
- * "info" under Vitest's default mode).
+ * dir). Write evidence to disk because the spy suppresses appLogger.info
+ * and the log level can also hide it.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -298,11 +287,7 @@ describe.skipIf(!REPRO_ENABLED)(
             info.mock.calls,
             action.messageId,
           );
-          // Positive proof the recorder actually captured this send before
-          // asserting on its absence below - otherwise every "not toContain"
-          // check would pass just as well on an empty (disabled-recorder)
-          // trace, which is exactly the bug the missing localStorage gate
-          // used to produce.
+          // An empty trace would pass every negative check below.
           expect(phasesBeforeAcceptance).toContain("send_called");
           expect(phasesBeforeAcceptance).toContain(
             "optimistic_pending_published",

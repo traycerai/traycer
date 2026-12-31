@@ -24,16 +24,8 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
-// `WorktreesSettingsPanel` sits above `WorktreesList` (covered exhaustively by
-// `worktrees-settings-panel.test.tsx`) and owns the host-scoped states: no host
-// selected, checking reachability, offline, not signed in, loading, error,
-// and empty. None of those states are reachable through `WorktreesList`
-// directly (it is only ever mounted once a host is reachable and signed in),
-// so this file mocks the host-scoped hooks `WorktreesSettingsPanel` composes
-// and drives each state independently. The base listing itself
-// (`useWorktreeListing`) is exercised for real against a `HostClient` bound to
-// a `MockHostMessenger`, so pending/error/empty/success states go through the
-// real paginated `worktree.listAllForHost` query instead of a hook mock.
+// The list mounts only after reachability and sign-in. Mock the panel’s
+// host state and exercise the real paginated query via MockHostMessenger.
 const state = vi.hoisted(() => ({
   activeHostId: null as string | null,
   hosts: [] as HostDirectoryEntry[],
@@ -77,9 +69,7 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
   useHostReachability: () => state.reachability,
 }));
 
-// The panel now takes its host from the ONE sidebar picker rather than its own
-// dropdown, so the scope hook is what drives these states. Derived from the
-// same `state` the other host mocks use, so each test still sets one field.
+// Drive the sidebar scope and the other host mocks from the same state.
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -305,17 +295,12 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
 
     renderPanel();
 
-    // Was "Select a host to manage its worktrees." — a flattened non-answer
-    // this panel produced for every unresolved scope, including a host that
-    // had just been deregistered out from under the user, and which offered
-    // nothing to act on. `HostScopeGate` owns those states now: it names the
-    // host, distinguishes deregistered from unroutable, and carries the way
-    // back to the Settings default.
+    // HostScopeGate distinguishes deregistered from unreachable hosts
+    // and can offer a return to the active computer when available.
     expect(
       screen.queryByText("Select a host to manage its worktrees."),
     ).toBeNull();
     screen.getByTestId("host-scope-empty");
-    // Inventory-only: no branch-prefix strip regardless of host selection.
     assertBranchPrefixStripAbsent();
   });
 
@@ -346,7 +331,6 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
   it("opens the offline sentence with The host, never an id, when the host has no name", () => {
     state.hosts = [host({ hostId: "host-a", label: "" })];
     state.activeHostId = "host-a";
-    // What `useHostReachability` answers for a host it has no name for.
     state.reachability = {
       status: "unreachable",
       hostLabel: UNNAMED_HOST_LABEL,
@@ -373,7 +357,6 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
   it("shows a loading state while the base listing is pending", () => {
     state.hosts = [host({ hostId: "host-a" })];
     state.activeHostId = "host-a";
-    // Never resolves - the base query stays pending indefinitely.
     state.client = clientWithHandler(() => new Promise(() => {}));
 
     renderPanel();
@@ -453,9 +436,8 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
 
     renderPanel();
 
-    // Wait for the partial-listing banner specifically - not an unscoped
-    // role="status", which also matches the always-mounted
-    // WorktreeBranchPrefixLiveStatus region (empty when idle).
+    // Other notices can also have role="status". Wait for the partial
+    // listing message itself.
     await waitFor(() => {
       screen.getByText(/Some worktrees could not be loaded/);
     });
@@ -569,10 +551,7 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
     screen.getByTestId("worktrees-filter-trigger");
     screen.getByTestId("worktrees-sort-trigger");
     screen.getByRole("button", { name: "Refresh worktrees" });
-    // The automatic-cleanup policy rides in this toolbar as ONE chip. The card
-    // it replaced sat above the list and spent rows the list could not get
-    // back, and the panel header lost its subtitle with it - so the list card
-    // is the only thing under the title now.
+    // Keep the cleanup policy in the toolbar to preserve list space.
     const cleanupChip = screen.getByTestId("worktree-auto-cleanup-chip");
     expect(screen.queryByTestId("worktree-auto-cleanup-section")).toBeNull();
     // The agent-worktrees chip rides in the same leading slot, to the right of
@@ -586,8 +565,6 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
     expect(
       screen.queryByText("Traycer-created worktrees on this host."),
     ).toBeNull();
-    // Same as the no-host empty state - host-scoped UI carries no
-    // branch-prefix strip; that control lives in General settings now.
     assertBranchPrefixStripAbsent();
   });
 

@@ -12,10 +12,7 @@ import { serviceLabelFor } from "../../label";
  * recover the CLI invocation from exactly these bytes - the host's
  * `cli-invocation/__tests__/emitter-goldens.test.ts` (traycer-internal) reads
  * these SAME golden files out of the pinned submodule and asserts the reader
- * recovers the invocation. So the goldens
- * are the emitters' EXACT output for the fixed inputs below, and this test
- * pins emitter output === golden bytes: any emitter change forces a golden
- * update, which is the signal that the host-side pin needs the same change.
+ * recovers the invocation. Update the host pin when the golden bytes change.
  *
  * Windows has its own file, `emitter-goldens-windows.test.ts`: its goldens
  * need `node:path` running with WIN32 semantics (backslash separators),

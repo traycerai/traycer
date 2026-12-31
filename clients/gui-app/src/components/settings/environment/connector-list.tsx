@@ -239,7 +239,6 @@ export function ConnectorParts(props: {
   const root = useRef<HTMLDivElement>(null);
   const press = (part: ListPart): void => {
     if (part === open) return;
-    // The part it opens starts at its top.
     rewindPaneTo(root.current);
     onOpen(part);
   };

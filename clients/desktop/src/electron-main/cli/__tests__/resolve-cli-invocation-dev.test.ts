@@ -145,13 +145,8 @@ describe("resolveTraycerCliInvocation (dev slot) - env-scoped resolution", () =>
   });
 
   it("prefers the staged dev wrapper over a `traycer` on PATH (the workspace symlink case)", async () => {
-    // Regression: a dev workspace has `node_modules/.bin/traycer` on PATH
-    // because bun hoists package bins for `bun run` scripts. Before the
-    // dev-skip in `discoverCli`, that symlink hijacked discovery and the
-    // desktop ended up invoking it instead of the wrapper `make
-    // dev-desktop` staged. Pin that the wrapper wins regardless of what's
-    // on PATH so the OS service registration and ad-hoc CLI calls always
-    // run through the orchestrator's wrapper.
+    // `bun run` can hoist node_modules/.bin/traycer onto PATH. Service
+    // registration and ad hoc calls must still use the staged dev wrapper.
     const fakePathBinDir = join(work, "fake-node-modules-bin");
     const fakePathBin = join(
       fakePathBinDir,

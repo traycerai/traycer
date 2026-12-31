@@ -370,9 +370,8 @@ export const WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS =
 
 /**
  * The latest Windows `installService` RETURNS after its install edge: a verify
- * that fails returns one poll late and then reads the task's Last Run Result -
- * 125s + 0.25s + 10s = 135.25s. It is the one call that returns later than
- * every launch bound, so the grant bound below is sized by it.
+ * that fails returns one poll late and reads the task's Last Run Result
+ * for a total of 125s + 0.25s + 10s = 135.25s.
  */
 export const WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
@@ -430,8 +429,7 @@ export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000 + 2 * PUBLISHER_CHECK_MS;
 /**
  * The longest any controller call holds its grant's clock after its first
  * edge (where the grant is published, `service/spawn-edge.ts`): the max over
- * every path's launch of the supervisor that consumes the grant, and over the
- * one return that comes later than every launch.
+ * the supervisor launch and controller return bounds across all paths.
  *
  *   macOS install (install edge, bootout + drain,      184s  the max
  *     reload race)
@@ -486,13 +484,9 @@ export function finiteDurationMs(name: string, value: number): number {
  * not chosen - the longest a controller call holds the grant's clock after
  * publishing it, plus what a launcher takes to consume it.
  *
- * It was 60s through cli-v1.3.0 and 130s from #2097, then 175.25s, set by the
- * Windows install; the macOS install now outlasts it because its `bootout`
- * waits for the old job to exit (up to the job's `ExitTimeOut`), twice on the
- * reload race. Two things grew it before that.
- * The Windows install's gated `/Create` reads ownership again after the install
- * edge and runs inside its budget. The install's `/Run` gate read comes after
- * that edge too. So the Windows install's return outlasts every launch.
+ * The macOS reload race can wait twice for `bootout` up to `ExitTimeOut`.
+ * That exceeds even the Windows install return, which includes ownership
+ * reads at the `/Create` and `/Run` gates after the install edge.
  *
  * A longer window used to cost something: a proof whose publisher died refused
  * every nonce-less launch until it expired, so widening the window widened
@@ -542,10 +536,6 @@ export function finiteDurationMs(name: string, value: number): number {
  * its grant (`withdrawServiceSpawnEdge`) and waits for no acknowledgement;
  * it also returns by 55s.
  *
- * The Linux install once ran `loginctl enable-linger` AFTER its launch and
- * returned 30s later, ending its lease at 142s; the linger call now runs in
- * front of the install edge.
- *
  * These are TIMER-MODEL bounds - every awaited timeout at its ceiling - for a
  * call holding its own capability. Two things sit outside them, and both can
  * only make a call end LATER - the safe direction the next paragraph
@@ -583,8 +573,7 @@ export const HOST_START_ADOPTION_MAX_AGE_MS = finiteDurationMs(
  * supervisor to acknowledge its spawn: 40s + 36s = 76s. The call returns at or
  * after the launch, so this has to cover the whole launcher and the
  * supervisor's own spawn - and never be shorter than the launch margin the
- * window above already grants. It was 30s: a launch the window admitted could
- * miss it, and the parent then cancelled a child it had just started.
+ * window above already grants, or the parent may cancel a valid launch.
  */
 export const HOST_START_ADOPTION_ACK_WAIT_MS = finiteDurationMs(
   "HOST_START_ADOPTION_ACK_WAIT_MS",

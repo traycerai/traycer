@@ -16,15 +16,9 @@ import type { TranscriptRowDescriptor } from "@traycer/protocol/persistence/chat
  * as one scalar on the transcript-derived payload, beside `latestAssistantUsage`
  * and `pinnedTodo`.
  *
- * The plan originally put `completedAt`/`runState`/`persistentMessageId` on
- * every skeleton entry so the scan could run over the skeleton instead. That
- * was three per-row fields, and two of them the host cannot honestly fill: the
- * VALUE of `completedAt` comes from the renderer's turn-lifecycle fold, so a
- * host that shipped the persisted timestamp under that name would be shipping a
- * subtly different number to anything that later read it for display.
- *
- * What makes the scalar cheap is that fork eligibility never reads those
- * values, only their nullness - and their nullness is not the fold:
+ * The renderer derives `completedAt` from the turn lifecycle. A persisted
+ * timestamp cannot substitute for it. For a persistent assistant row,
+ * check for completion and the absence of run state.
  *
  * - `completedAt` is stamped by `withTurnCompletion`, which returns early
  *   unless `turnComplete`, and `turnComplete` is exactly
@@ -69,8 +63,7 @@ export function assistantTurnKey(
  *
  * ## Why this reads ROWS and not the records
  *
- * The renderer answers this with TWO different orders, and an earlier version
- * of this function took one array and tried to serve both:
+ * The renderer uses two orders.
  *
  * - **Which turn** is the last assistant row in DISPLAY order - the renderer
  *   scans `renderedMessages`, which it has already sorted with
@@ -84,7 +77,7 @@ export function assistantTurnKey(
  * at the end of the array while its `timestamp` - and therefore its display
  * position - stays historical. Passing projection order then picks the wrong
  * TURN; passing canonical order picks the wrong RECORD ID inside a multi-record
- * turn. One array cannot satisfy both, which is what the cold review found.
+ * turn.
  *
  * A projected row already carries both, because `projectTranscriptRows` returns
  * rows sorted into canonical order while each `assistant-slice` source carries

@@ -1,0 +1,14 @@
+/* A worker and its disclosure are neighbours. Reserve real space for each
+   target even at a 15px root so neither borrows the other's taps. */
+@media (pointer: coarse) {
+  [data-worker-arrow] {
+    width: 44px;
+    height: 44px;
+  }
+
+  [data-bots-menu-command],
+  [data-slot="panel-worker-open"],
+  [data-slot="panel-workers-more"] {
+    min-height: 44px;
+  }
+}

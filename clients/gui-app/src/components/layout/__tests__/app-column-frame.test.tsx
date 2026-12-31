@@ -104,8 +104,6 @@ describe("AppColumnFrame", () => {
     const main = screen.getByRole("main");
     expect(precedes(strip, main)).toBe(true);
     expect(strip.nextElementSibling?.contains(main)).toBe(true);
-    // The beside-left/beside-right utilities are gone: every placement gets
-    // the same plain `task-surface-frame`.
     expect(surfaceFrame().classList.contains("md:task-surface-frame")).toBe(
       true,
     );
@@ -191,9 +189,7 @@ describe("AppColumnFrame", () => {
         ),
       ).toEqual([content]);
 
-      // The column paints the ground the header (top
-      // placement) and the side strip go transparent on, so it has to span
-      // every placement, not just the beside ones.
+      // Both the transparent header and side strip need the column background.
       expect(column.classList.contains("md:bg-shell-ground")).toBe(true);
     },
   );
@@ -236,8 +232,6 @@ describe("AppColumnFrame", () => {
 
         const frame = surfaceFrame();
         const main = screen.getByRole("main");
-        // One-sheet design: the frame is `<main>`'s own child that holds the
-        // surface, not a second box a tray wraps it in.
         expect(frame.parentElement).toBe(main);
         expect(frame.classList.contains("md:task-surface-frame")).toBe(true);
       },

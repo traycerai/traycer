@@ -176,12 +176,7 @@ describe("<SessionConnectivityStrip />", () => {
   });
 
   describe("the one element", () => {
-    // The whole point of moving the bar here. Three surfaces used to render
-    // their own, so the indicator was a different DOM node depending on which
-    // stream was speaking: every hand-off restarted the animation from its
-    // first frame (always forward, so it read as repeating rather than
-    // bouncing) and moved the bar down the screen by the height of whatever
-    // header it sat under.
+    // Reuse one node so a handoff preserves animation phase and position.
     it("keeps ONE node across the session -> epic -> chat hand-off", () => {
       const { rerender } = render(
         <SessionConnectivityStrip connectivity="interrupted" />,

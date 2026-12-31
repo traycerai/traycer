@@ -14,11 +14,6 @@ type Intent = { readonly value: string };
 
 /**
  * Scheduled callbacks the queue is waiting on, controllable by the test.
- *
- * The old fake dropped every `schedule` on the floor, which was invisible
- * until the queue gained a self-scheduled re-drive: a timer nothing can fire
- * makes the "never wakes" bug and the fix indistinguishable, so a pin written
- * against it would be green either way.
  */
 type FakeTimers = {
   /** Delays requested, in order, including ones later cancelled. */
@@ -492,22 +487,17 @@ describe("createCommandQueue", () => {
     }
     await settleQueueMicrotasks();
 
-    // Nothing has gone out beyond the refused attempt, and BOTH commands are
-    // still pending - the second one purely because the first is in the way.
     expect(sent).toEqual([]);
     expect(queue.pending().map((record) => record.intent.value)).toEqual([
       "head",
       "behind",
     ]);
-    // THE REDDENING ASSERTION. With no self-timer nothing is armed here, and
-    // no external event is owed that would arm one.
+    // No external event is guaranteed to wake the queue.
     expect(timers.requested).toEqual([2_000]);
 
     expect(timers.fireAll()).toBe(1);
     await settleQueueMicrotasks();
 
-    // Both drain, in order, off the queue's own timer - no reconnect, no
-    // snapshot, no user gesture.
     expect(sent).toEqual(["head", "behind"]);
     expect(queue.pending()).toEqual([]);
     // Nothing left armed: a timer surviving its command would fire into a
@@ -541,8 +531,6 @@ describe("createCommandQueue", () => {
       await settleQueueMicrotasks();
     }
 
-    // 8s, then doubling, then held at the ceiling - not five 8s ticks, and not
-    // an unbounded climb either.
     expect(timers.requested).toEqual([
       8_000,
       16_000,
@@ -553,22 +541,9 @@ describe("createCommandQueue", () => {
   });
 
   it("retires a BOUNDED failure that also self-times, on its own timer, instead of re-driving it past the replay window", async () => {
-    // The combination this file had never seen. Until the write path's
-    // exhausted unary dial, `boundedRetry` and `retryAfterMs` were disjoint:
-    // every self-timing failure was `boundedRetry: false`, so the replay
-    // deadline was only ever consulted where it was written, in `retryPending`.
-    //
-    // A failure that is BOTH walks its own timer, and a deadline enforced only
-    // on the drain's path is no deadline at all for it: the command re-drives
-    // itself every backoff for as long as the host keeps refusing, straight
-    // past the dedupe retention its key depends on, and executes a second time
-    // on a host that has forgotten the first. That is precisely the outcome
-    // `COMMAND_AUTO_RETRY_WINDOW_MS` exists to prevent, arrived at by the one
-    // route that was not checking it.
-    //
-    // Ablate `releaseQueuedCommand` back to a bare
-    // `blockedUntilRetry.delete(commandId)` on the timer path and `attempts`
-    // climbs past 2 while `delivery` stays `"queued"`.
+    // This failure sets both `boundedRetry` and `retryAfterMs`.
+    // The timer must enforce the replay window too. Retrying past the host’s
+    // dedupe retention could execute the command twice.
     const timers = makeFakeTimers();
     let now = 123;
     let attempts = 0;
@@ -608,7 +583,6 @@ describe("createCommandQueue", () => {
     expect(attempts).toBe(2);
     expect(queue.list()[0]?.delivery).toBe("queued");
 
-    // Past it: the same timer must retire the command rather than send again.
     now += 2;
     expect(timers.fireAll()).toBe(1);
     await settleQueueMicrotasks();
@@ -620,8 +594,7 @@ describe("createCommandQueue", () => {
         delivery: "unknown-outcome",
       }),
     );
-    // And it leaves nothing armed behind it, so the retired command cannot be
-    // woken by a timer the retirement forgot to cancel.
+    // A stray timer could wake the command after retirement.
     expect(timers.liveCount()).toBe(0);
   });
 

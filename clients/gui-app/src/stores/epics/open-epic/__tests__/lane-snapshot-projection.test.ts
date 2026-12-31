@@ -100,9 +100,7 @@ const CONTENT: OlderEpicContent = {
       assignee: "someone",
     },
     {
-      // An orphan: its parent does not exist, so the tree must promote it to a
-      // root. The promotion happens in the SHARED tail, so both heads must
-      // agree on it for free - which is the point.
+      // Promote the orphan to a root because its parent is missing.
       id: "spec-orphan",
       kind: "spec",
       title: "Orphan spec",

@@ -139,14 +139,10 @@ describe("<ShellProgramCombobox />", () => {
     });
     openPopover();
 
-    // System default row present but unchecked (a concrete shell is stored).
     const systemDefault = await screen.findByTestId("settings-shell-reset");
     expect(systemDefault.getAttribute("aria-selected")).toBe("false");
-    // The stored concrete row (zsh) is the checked one.
     expect(concreteRow("/bin/zsh").getAttribute("aria-selected")).toBe("true");
-    // The old per-row "default" mini-tag is gone.
     expect(screen.queryByText("default")).toBeNull();
-    // ✕ appears only for the added shell.
     expect(screen.getByRole("button", { name: "Remove nu" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove zsh" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove bash" })).toBeNull();

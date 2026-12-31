@@ -8,11 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Wiring pin: `probeUpdateMarkerLock` existing is not the same thing as
-// runDoctor consulting it. This mocks the probe module and asserts its
-// issue reaches the issue list, and that the engine hands it the marker
-// lock path of the environment it was asked about.
-
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

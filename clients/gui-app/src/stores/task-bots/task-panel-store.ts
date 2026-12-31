@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { RailPanelId } from "@/lib/left-panel-ids";
 
 /**
@@ -29,7 +30,8 @@ export interface TaskPanelRequest {
 interface TaskPanelState {
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
-  /** Each view tab's threads filter in Bots, so one task's choice stays its own. */
+  /** Each view tab keeps its own choice of which threads and workers to list. */
+  readonly showWorkersByTabId: Readonly<Record<string, boolean>>;
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
   /**
    * How many times each view tab was asked to clear Bots' search, so a
@@ -39,6 +41,7 @@ interface TaskPanelState {
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
   readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
+  readonly setShowWorkers: (tabId: string, show: boolean) => void;
   readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
   readonly clearSearch: (tabId: string) => void;
 }
@@ -48,6 +51,7 @@ const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
 export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   pendingViewByEpicId: {},
   threadFilterByTabId: {},
+  showWorkersByTabId: {},
   searchClearsByTabId: {},
   requestView: (epicId, request) => {
     set((state) => ({
@@ -64,6 +68,14 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
       return { pendingViewByEpicId: next };
     });
     return request;
+  },
+  setShowWorkers: (tabId, show) => {
+    set((state) => {
+      if (state.showWorkersByTabId[tabId] === show) return state;
+      return {
+        showWorkersByTabId: { ...state.showWorkersByTabId, [tabId]: show },
+      };
+    });
   },
   setThreadFilter: (tabId, filter) => {
     set((state) => {
@@ -86,6 +98,15 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
 export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
   return useTaskPanelStore(
     (state) => state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
+  );
+}
+
+export function useTaskBotsFilters(tabId: string) {
+  return useTaskPanelStore(
+    useShallow((state) => ({
+      threadFilter: state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
+      showWorkers: state.showWorkersByTabId[tabId] ?? false,
+    })),
   );
 }
 

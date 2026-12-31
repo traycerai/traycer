@@ -19,13 +19,6 @@ import {
   type HostNotificationsSurface,
 } from "@traycer/protocol/host/notifications/contracts";
 
-/**
- * The environments redesign's five kinds - `environment.move.stalled`,
- * `environment.apply.failed`, `team.role.changed`, `team.host.returned` and
- * `secret.removed` - ride list `@2.4` / feed `@1.6` / cloudFeed `@1.4`: absent
- * from every older minor, present from these up.
- */
-
 const NEW_KINDS = [
   "environment.move.stalled",
   "environment.apply.failed",
@@ -156,13 +149,7 @@ describe("visibility of the five environments-redesign kinds", () => {
           RETIRED_HOST_NOTIFICATION_KINDS.includes(kind),
         );
       }
-      // `notification.hooks.removed` is origin-store only from list @2.5 /
-      // feed @1.7, `feedback.drafted` arrives at list @2.6 / feed @1.8 /
-      // cloudFeed @1.7, `request.opened` at list @2.7 / feed @1.11 /
-      // cloudFeed @1.10, and `bot.service` and `bot.told` at list @2.8 / feed @1.12 /
-      // cloudFeed @1.15. Retirement notices (@1.8) and collaboration notices
-      // (@1.9) are cloud-only, as are `a2a.review.decided` (cloudFeed @1.11) and `a2a.review.pending` (cloudFeed @1.12) and the task move kinds (cloudFeed @1.13) and the sandbox setup kinds (cloudFeed @1.14) and `connector.request.ended` (cloudFeed @1.16) and `team.computer.claimed` (cloudFeed @1.17), so these older cloud buckets and every local
-      // read still hide them.
+      // Exclude later kinds, cloud-only kinds and the origin-only hooks notice.
       expect(
         hidden.filter(
           (kind) =>
@@ -216,8 +203,7 @@ describe("visibility of the five environments-redesign kinds", () => {
   // Named, not derived from the retired list: the assertions around this one
   // read that list on both sides, so they hold whatever is in it. A role change
   // reaching a reader is the thing this kind is for, and it is one line from
-  // being retired again. The list assertion is made once, outside the loop,
-  // because it reads neither surface nor version.
+  // being retired again.
   it("serves team.role.changed on every read surface's newest version", () => {
     expect(RETIRED_HOST_NOTIFICATION_KINDS).not.toContain("team.role.changed");
 

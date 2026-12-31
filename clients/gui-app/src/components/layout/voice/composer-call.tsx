@@ -39,13 +39,8 @@ import {
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
 
-/**
- * A call from a message box: Call is in the toolbar of a bot's or a thread's
- * box, and while the call placed from it runs, the box's toolbar row is the
- * call bar. The field above stays, so the person can still type.
- */
-
-/** Call's button, as every message box and the layout editor draw it. */
+// During a call the toolbar changes but the message field stays editable.
+/** Call’s button in the composer and layout editor. */
 export function ComposerCallTrigger(
   props: ButtonHTMLAttributes<HTMLButtonElement> & {
     readonly ref?: Ref<HTMLButtonElement>;
@@ -121,6 +116,8 @@ function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
         }
       />
     );
+  if (target !== null && availability === "reconnecting")
+    return <CallButton botName={botName} press={null} />;
   return opening !== null && availability !== "hidden" ? (
     <CallButton botName={null} press={null} />
   ) : null;
@@ -199,9 +196,8 @@ export function ComposerCallRow(props: {
 }
 
 /**
- * How loud the person is heard, who the call is with and what it is doing,
- * then Mute, Captions and End. While it is on screen the header draws no
- * control of its own; the compact one says too little to stand in for it.
+ * A visible full bar replaces the header control. The compact bar shows
+ * only End and does not suppress the header control.
  */
 function CallBar(props: { readonly compact: boolean }): ReactNode {
   const { compact } = props;

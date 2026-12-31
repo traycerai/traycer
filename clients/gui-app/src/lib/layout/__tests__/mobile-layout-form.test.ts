@@ -7,7 +7,6 @@ import {
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
 
-/** The sidebar's width where the person never resized it. */
 const DEFAULT_SIDEBAR_WIDTH = 240;
 
 type Cell = Omit<MobileLayoutForm, "sidebarWidth">;
@@ -55,8 +54,7 @@ function resize(
 }
 
 describe("resolveMobileLayoutForm", () => {
-  // The device matrix, one row per device and orientation in its order, by
-  // content width, before the person touches the sidebar.
+  // Device content widths before the user resizes the sidebar.
   it.each<[string, number, boolean, Cell]>([
     ["402 portrait", 402, true, PHONE_PORTRAIT],
     [

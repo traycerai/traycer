@@ -213,7 +213,6 @@ describe("useRecordHostOlderThanDataRefusal", () => {
     expect(result.current).toBe(false);
     expect(retry).toHaveBeenCalledTimes(1);
 
-    // Re-rendering on the same version asks nothing more.
     rerender();
     expect(retry).toHaveBeenCalledTimes(1);
   });

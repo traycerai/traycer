@@ -27,7 +27,6 @@ interface Tint {
   readonly alpha: number;
 }
 
-/** Reads `file` under `src/` and matches `pattern`, throwing by name when it stops matching. */
 function matchSource(
   file: string,
   pattern: RegExp,

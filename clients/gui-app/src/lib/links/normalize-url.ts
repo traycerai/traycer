@@ -1,7 +1,7 @@
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 
 /**
- * The identity two URLs share when they name the same page (B4): host + path +
+ * Page identity includes credentials, host, path and
  * query, with the scheme, hash and a trailing slash ignored. `null` for
  * anything that is not http(s) - those never open in a browser tile at all.
  *

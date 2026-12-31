@@ -85,7 +85,6 @@ export type ResolvedTaskChatMark =
 const THREAD_MARK: ResolvedTaskChatMark = { kind: "thread" };
 const AGENT_MARK: ResolvedTaskChatMark = { kind: "agent" };
 
-/** What the task says of a chat's mark so far. */
 interface ChatMarkAnswer {
   readonly mark: ResolvedTaskChatMark | null;
   /**
@@ -101,7 +100,6 @@ const NO_MARK: ChatMarkAnswer = { mark: null, settled: true };
 const THREAD_ANSWER: ChatMarkAnswer = { mark: THREAD_MARK, settled: true };
 const AGENT_ANSWER: ChatMarkAnswer = { mark: AGENT_MARK, settled: true };
 
-/** The answer of the task's own `record`, which wears `kind`. */
 function recordAnswer(
   state: OpenEpicState,
   kind: TaskChatMarkKind,
@@ -210,7 +208,6 @@ function updateWatchedAnswer(
   }
 }
 
-/** The parts of an open task its marks are resolved from. */
 type ChatMarkInputs = Pick<
   OpenEpicState,
   "chats" | "chatRecordListAuthoritative" | "chatRetractions"
@@ -976,7 +973,6 @@ function useAnsweredTaskChatMark(
   return directMark ?? movedMark;
 }
 
-/** The mark the open task `handle` gives `chat`, or `null`. */
 export function useResolvedTaskChatMark(
   handle: OpenEpicStoreHandle | null,
   chat: TaskChatTabIdentity,

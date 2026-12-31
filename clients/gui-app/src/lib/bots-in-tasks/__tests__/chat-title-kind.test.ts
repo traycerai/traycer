@@ -11,7 +11,6 @@ import {
 } from "../chat-title-kind";
 import { chatTitleKindIn, taskChatCensus } from "../task-chat-census";
 import { censusOf, type TaskChatSource } from "../classify-task-chat";
-import { NEW_THREAD_TITLE } from "../open-task-pane";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationResult,
@@ -163,12 +162,8 @@ describe("taskChatCensus", () => {
   describe("sharing", () => {
     const chats = [projection("a", {}), projection("b", {})];
 
-    function stateOf() {
-      return taskState(chats);
-    }
-
     it("returns one census for the same id arrays", () => {
-      const state = stateOf();
+      const state = taskState(chats);
       const first = taskChatCensus(state);
       // Other slices and the chat rows may change; the ids did not.
       const second = taskChatCensus({
@@ -183,7 +178,7 @@ describe("taskChatCensus", () => {
     });
 
     it("builds a fresh census for a new chats.allIds array", () => {
-      const state = stateOf();
+      const state = taskState(chats);
       const first = taskChatCensus(state);
       const next = taskChatCensus({
         ...state,
@@ -198,7 +193,7 @@ describe("taskChatCensus", () => {
     });
 
     it("builds a fresh census when the chats its computer could not check change", () => {
-      const state = stateOf();
+      const state = taskState(chats);
       const first = taskChatCensus(state);
       const result: ChatMigrationResult = {
         runId: 1,
@@ -223,7 +218,7 @@ describe("taskChatCensus", () => {
     });
 
     it("keeps answers right after the id lists change and change back", () => {
-      const state = stateOf();
+      const state = taskState(chats);
       const before = taskChatCensus(state);
       taskChatCensus({
         ...state,
@@ -340,9 +335,4 @@ describe("displayTitle by chat kind", () => {
       expect(displayTitle("Fix the build", kind)).toBe("Fix the build");
     },
   );
-
-  it("names the pane's new thread by its kind", () => {
-    expect(NEW_THREAD_TITLE).toBe("New thread");
-    expect(NEW_THREAD_TITLE).toBe(displayTitle("", "thread"));
-  });
 });

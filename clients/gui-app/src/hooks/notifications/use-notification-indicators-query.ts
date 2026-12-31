@@ -75,12 +75,8 @@ const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
  *
  * ## `hostId` is the caller's to name
  *
- * This hook used to reach for the app-wide active client, which is right for a
- * surface listing TASKS and wrong for every surface listing chats. A chat is
- * bound to a host for life; the host RPC answers only about its own rows; and
- * `chatId` is host-minted, so two hosts can legitimately mint the same one. An
- * active-host read could therefore light a retained tab from an unrelated chat
- * of the same name on the connected machine.
+ * Ask the host serving the chat. Different hosts can mint the same chat
+ * ID, so the active host could light a tab for an unrelated chat.
  *
  * `null` means the NOTIFICATION host - the machine whose feed the centre
  * renders - and it is the right answer for exactly one shape of caller: one
@@ -159,11 +155,7 @@ function useNotificationIndicatorsBase(
   // The SAME owner as the RPC, read off the response rather than looked up
   // again: the query resolved the host it ASKED (the caller-named owner, or
   // the notification host for `null`), so the answer must be filed under that
-  // host. Keying it by the ACTIVE host put host A's local-only indicators in
-  // host B's `byOriginHostId` bucket whenever the two differed - host-bound
-  // consumers then hid A's approval/failure indicators and could decorate B's
-  // same-id tabs with them. Taking the id from the query instead of asking a
-  // second hook is what makes the two unable to disagree.
+  // host. The active host may have an unrelated chat with the same ID.
   const readHostId = hostIndicators.hostId;
   const cloudIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;

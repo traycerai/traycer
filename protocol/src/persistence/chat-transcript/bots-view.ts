@@ -162,7 +162,6 @@ export type FocusedRowClass = RowSkeletonFocusedClass;
 /** What the id of the message carrying a person's answer to a request starts with. */
 export const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
 
-/** Whether a message carries a person's answer to a request. */
 export function isRequestAnswerMessageId(messageId: string): boolean {
   return messageId.startsWith(REQUEST_ANSWER_MESSAGE_PREFIX);
 }

@@ -1,6 +1,4 @@
 /**
- * Docs: see ./README.md
- *
  * A new task opens as the task list's New task opens it, with its bot's
  * greeting (`openNewEpic`). `openNewEpicIntent` is the plain new draft, for a
  * control that stages something on the draft before it opens (a sandbox, a
@@ -18,7 +16,6 @@ export function openNewEpicIntent() {
   return newDraftTabIntent(null);
 }
 
-/** A new task, opened as the task list's New task opens it: with its bot's greeting. */
 export function openNewEpic(): void {
   startNewTask({ replace: false });
 }

@@ -76,18 +76,14 @@ function afterDays(days: number): string {
   return days === 1 ? "After 1 day" : `After ${String(days)} days`;
 }
 
-/** Whole days when the window is at least a day and a whole number of them. */
 function afterHours(hours: number): string {
   if (hours >= 24 && hours % 24 === 0) return afterDays(hours / 24);
   return hours === 1 ? "After 1 hour" : `After ${String(hours)} hours`;
 }
 
 /**
- * Environment ▸ Storage: the picked configuration's `storage_policy` item, as
- * two groups: tasks nobody has used (the chats switch and its window) and
- * archived chats (their own window), and its `snapshot_policy` item, as a
- * third: file edit snapshots (their window). Every control writes its item's
- * whole value.
+ * Each control writes the entire storage_policy or snapshot_policy
+ * item, even when only one setting changes.
  *
  * Read and written by the app itself on the viewer's sign-in
  * (`useConfigurationItemMutations`). Keyed by the viewer: the save in flight
@@ -107,7 +103,6 @@ function StoragePolicySectionBody(props: {
 }): ReactNode {
   const { environment, read } = useConfigurationStoragePolicy(props.pick);
   const { put } = useConfigurationItemMutations();
-  // The control whose save is in flight, for its spinner.
   const [saving, setSaving] = useState<StorageControl | null>(null);
   const issue =
     put.data === undefined ? null : configurationWriteIssue(put.data);
@@ -476,7 +471,6 @@ function shownValue<V>(
   return readValue ?? defaults;
 }
 
-/** The Chats row's description when the read failed, with a retry. */
 function ReadErrorStatus(props: { readonly onRetry: () => void }): ReactNode {
   return (
     <div className="flex flex-col gap-1">
@@ -496,7 +490,6 @@ function ReadErrorStatus(props: { readonly onRetry: () => void }): ReactNode {
   );
 }
 
-/** The line under the groups, and a write's outcome. */
 function StoragePolicyFooter(props: {
   readonly issue: ConfigurationWriteIssue | null;
 }): ReactNode {

@@ -441,7 +441,7 @@ describe("the session's canvas", () => {
 });
 
 /**
- * A region PART (L-... the sample picker's footer): it hovers and selects the
+ * A region part such as the sample picker's footer hovers and selects the
  * region it names, but every lookup by `data-layout-region` - and the ring and
  * chip's own anchoring - still finds the REGISTERED node, not the part.
  */

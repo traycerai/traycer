@@ -269,7 +269,6 @@ describe("<SetupCardSegment /> creating", () => {
         workspace({ state: "creating", terminalSessionId: null }),
       ]),
     );
-    // Collapsed header reflects the create phase, not "Setting up".
     expect(screen.getByText("Creating worktree")).toBeTruthy();
     expand();
     // The setup step is present but pending (no Open-terminal until setup runs).
@@ -320,7 +319,6 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
   it("shows the two setup steps with the live phase active", () => {
     renderCard(viewModel("setting-up", [workspace({ state: "setting-up" })]));
 
-    // Collapsed line shows the phase; the steps live in the dropdown.
     expect(screen.getByText("Setting up worktree")).toBeTruthy();
     expect(screen.queryByTestId("setup-card-steps")).toBeNull();
     expand();
@@ -330,7 +328,6 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     expect(
       within(steps).getByRole("button", { name: "Open terminal" }),
     ).toBeTruthy();
-    // Cancel is not offered anywhere.
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
@@ -694,7 +691,6 @@ describe("<SetupCardSegment /> Open terminal liveness", () => {
     // failed auto-expands.
 
     expect(screen.queryByRole("button", { name: /Open terminal/ })).toBeNull();
-    // Recovery path remains.
     expect(screen.getByRole("button", { name: "Retry setup" })).toBeTruthy();
   });
 });
@@ -726,7 +722,6 @@ describe("<SetupCardSegment /> multi-repo", () => {
 
     expect(screen.getByText("Setting up 3 worktrees")).toBeTruthy();
     expect(screen.getByText(/2 of 3 done/)).toBeTruthy();
-    // Sub-rows live in the dropdown.
     expect(screen.queryByTestId("setup-card-workspace-/api")).toBeNull();
     expand();
     for (const path of ["/api", "/web", "/worker"]) {
@@ -735,7 +730,6 @@ describe("<SetupCardSegment /> multi-repo", () => {
         within(row).getByRole("button", { name: "Open terminal" }),
       ).toBeTruthy();
     }
-    // No Cancel affordance on any sub-row.
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
@@ -766,7 +760,6 @@ describe("<SetupCardSegment /> multi-repo", () => {
       ownerKind: "chat",
       workspacePath: "/worker",
     });
-    // The succeeded sibling exposes no retry affordance.
     const apiRow = screen.getByTestId("setup-card-workspace-/api");
     expect(
       within(apiRow).queryByRole("button", { name: "Retry setup" }),
@@ -797,11 +790,9 @@ describe("<SetupCardSegment /> multi-repo", () => {
     expand();
     for (const path of ["/api", "/web"]) {
       const row = screen.getByTestId(`setup-card-workspace-${path}`);
-      // The identical two-step "create + setup" view, per workspace.
       const steps = within(row).getByTestId("setup-card-steps");
       expect(within(steps).getByText("Creating worktree")).toBeTruthy();
       expect(within(steps).getByText("Setting up worktree")).toBeTruthy();
-      // The header carries this worktree's own branch + path.
       expect(within(row).getByTestId("setup-card-branch")).toBeTruthy();
       expect(within(row).getByTestId("setup-card-worktree-path")).toBeTruthy();
     }
@@ -820,7 +811,6 @@ describe("<SetupCardSegment /> in-flight vs stranded (isActive)", () => {
 
       // No ticking elapsed counter (it would read "5s" if it rendered).
       expect(screen.queryByText("5s")).toBeNull();
-      // The line reads "incomplete", not the live "Setting up worktree".
       expect(screen.getByText("Worktree setup incomplete")).toBeTruthy();
       expect(screen.queryByText("Setting up worktree")).toBeNull();
     } finally {

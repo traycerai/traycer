@@ -16,7 +16,6 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import type { ServiceRowAction, ServiceRowStatus } from "./service-row";
 
-/** What a person may do about a bot in Jira. */
 export interface JiraAppRights {
   readonly add: boolean;
   /** Also cancels. It outlives the bot's own computer. */
@@ -79,7 +78,6 @@ export function jiraAppOnItsWay(state: JiraAppState): string | null {
   }
 }
 
-/** One line on how the bot stands in Jira. */
 export interface JiraAppStanding {
   readonly tone: Exclude<ConnectorTone, "done">;
   readonly line: string;
@@ -132,7 +130,6 @@ export interface JiraAppPress {
   readonly onPress: () => void;
 }
 
-/** The one thing to press next, where there is one. */
 export function jiraAppNext(jiraApp: BotJiraApp): JiraAppPress | null {
   const { query, writing, trouble } = jiraApp;
   const { data } = query;
@@ -178,7 +175,6 @@ export function jiraAppCancel({
   };
 }
 
-/** The rare things to do about a bot in Jira. */
 export function useJiraAppActions(
   jiraApp: BotJiraApp,
   may: JiraAppRights,

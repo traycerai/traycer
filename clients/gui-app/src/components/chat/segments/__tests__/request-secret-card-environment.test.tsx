@@ -84,7 +84,6 @@ const secretsPath = (environmentId: string): string =>
 
 interface Cloud {
   readonly harness: TeamPageHarness;
-  /** What the list saves under the requested name, if anything. */
   saved: boolean;
   /** The holdings read answers a server failure. */
   listFails: boolean;
@@ -94,7 +93,6 @@ interface Cloud {
   placed: boolean;
   /** The non-GET requests authn received. */
   readonly writes: () => { readonly route: string; readonly body: unknown }[];
-  /** How many times who holds what was asked. */
   readonly holdingsReads: () => number;
 }
 

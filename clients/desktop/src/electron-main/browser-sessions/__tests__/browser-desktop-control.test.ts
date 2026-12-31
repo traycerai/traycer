@@ -33,7 +33,7 @@ describe("BrowserDesktopControl", () => {
   let control: BrowserDesktopControl;
   let calls: PrepareCall[];
   let releases: Mock<() => void>[];
-  /** What `prepare` answers; null = this desktop cannot prepare. */
+  /** `refuse` makes `prepare` return null. */
   let answer: "prepare" | "refuse";
   let localHost: DesktopPublishedHostSnapshot;
 
@@ -160,7 +160,6 @@ describe("BrowserDesktopControl", () => {
     expect(session.framesOfKind("refused")).toEqual([
       { kind: "refused", hasBinaryPayload: false, requestId: "request-1" },
     ]);
-    // A later release for it finds nothing left to let go of.
     session.emit(
       { kind: "release", hasBinaryPayload: false, requestId: "request-1" },
       null,

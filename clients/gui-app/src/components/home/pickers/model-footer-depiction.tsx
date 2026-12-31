@@ -20,7 +20,7 @@ const SAMPLE_REASONING: ReasoningFooterConfig = {
 
 /**
  * The model picker's footer under one Reasoning control, drawn by the real
- * footer (L-11), for the inspector's Slider and List examples. The sample
+ * footer, for the inspector's Slider and List examples. The sample
  * canvas opens the whole picker instead (`sample-model-picker.tsx`).
  *
  * `inert`, because the footer is live buttons and a slider: a picture of it

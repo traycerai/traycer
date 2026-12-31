@@ -46,18 +46,10 @@ import { createPageQueryClient } from "./page-query-client";
  * would write that onto `<html>`, which changes the 12.5rem task floor and
  * the 15rem editor cap.
  *
- * The real `TopLevelTabHost` renders each Start Page through the draft tab
- * module (`renderDraftSurface`: the real `DraftSurfaceProvider` around the real
- * `LandingDraftSurface`), and the real `LandingTerminalHost` sits beside it as
- * `app-shell.tsx` mounts it, portaling the real `LandingTerminalPanel` into the
- * page's own row. Nothing of the row, the panel's collapsed style or the tab
- * strip is reimplemented here.
- *
- * What the fixture supplies is only what the app supplies around them: the
- * provider stack (`tab-recovery.tsx`'s), one Start Page in the tab strip, and
- * a `terminal.list` answer so the panel's host probe reads "supported". The
- * panel opens collapsed with an unpicked "New tab" row active, which is the
- * state the tab strip's mount-time `scrollIntoView` acts on.
+ * `LandingTerminalHost` mounts beside the tab host and portals the panel into
+ * the Start Page. The `terminal.list` answer marks the host as supported. On
+ * mount, `scrollIntoView` targets the active, unpicked "New tab" row in the
+ * collapsed panel.
  *
  * Skipped on purpose: `HostScopeReady` (readiness gating is the app shell's
  * concern; the runtime below is ready by construction).

@@ -179,7 +179,6 @@ function FoundBy(props: {
   );
 }
 
-/** Under the table: how many providers read none, and which on a press. */
 export function ProvidersWithoutSkills(props: {
   readonly providers: readonly ProviderId[];
 }): ReactNode {

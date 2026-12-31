@@ -613,10 +613,9 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
 }));
 
 /**
- * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
- * outside a `<HostRuntimeProvider>` - absent in this file. Fixed at `false`:
- * every existing case here predates lane 9 item 5 and pins the pre-`@1.1`
- * reading (`local-home` permanently unavailable).
+ * The History row hook reaches `useHostClient()` through the host lookup.
+ * This fixture has no HostRuntimeProvider, so model a host without local
+ * pin support.
  */
 vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   useHistoryRowLocalHomePinSupported: () => false,
@@ -1563,8 +1562,7 @@ describe("<EpicsListPanel />", () => {
 
     const unavailable = await screen.findByTestId("epics-list-unavailable");
     expect(unavailable).not.toBeNull();
-    // RED before the fix: "No tasks yet" rendered under the notice, a claim
-    // about an account whose tasks may all live on other devices.
+    // Suppress "No tasks yet" when the user's tasks may live on other devices.
     expect(screen.queryByTestId("epics-list-empty")).toBeNull();
     expect(unavailable.getAttribute("data-remedy")).toBe("retry");
 
@@ -1818,9 +1816,6 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("never tells the user which rows came from the cloud or the device", async () => {
-    // The worst-case statement that used to render every line of the
-    // completeness notice: an unavailable cloud page, partial facets,
-    // a truncated local page and an order that is only a loaded union.
     testState.items = [
       historyItem({ id: "history-local", epicId: "local", title: "Local" }),
     ];
@@ -1909,10 +1904,8 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("disables pinning for a preserved orphan, whose cloud task no longer exists", async () => {
-    // `preservation: "orphaned-local-edits"` is a CLOUD-homed row - so
-    // `isLocalHome` is false and the cloud-only gate let it through. The
-    // server has already deleted the task, so the optimistic flip fired
-    // `epic.setPinned` at nothing.
+    // Preserved orphans are cloud-homed (`isLocalHome: false`), but their
+    // cloud task is already deleted so `epic.setPinned` has no target.
     testState.items = [
       historyItem({
         title: "Orphaned epic",
@@ -3510,13 +3503,10 @@ describe("<EpicsListPanel />", () => {
         .getAllByRole("checkbox")
         .every((checkbox) => checkbox.getAttribute("aria-checked") === "true"),
     ).toBe(true);
-    // All selected: the button flips to "Deselect all".
     expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
 
-    // Back to nothing selected, still in selection mode (delete control stays),
-    // and the button reverts to "Select all".
     expect(
       screen
         .getAllByTestId("epics-list-row-select")
@@ -5492,10 +5482,7 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("walks preserved-orphan rows in the same arrow sequence as ordinary ones", async () => {
-    // The preserved section is a second `<ul>` ABOVE the results, so a
-    // traversal scoped to the ordinary list skipped every preserved row on the
-    // way down and answered nothing to an arrow pressed ON one - the rows were
-    // visible, reachable by mouse, and dead to the keyboard.
+    // Preserved rows render in a separate `<ul>` above ordinary results.
     testState.items = [
       historyItem({
         id: "history-orphan",
@@ -5532,9 +5519,6 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("enters a page whose ONLY rows are preserved orphans", async () => {
-    // The worst arm of the same defect: with no ordinary rows the traversal
-    // found zero targets, declined the key, and left the results unreachable
-    // from the search box entirely.
     testState.items = [
       historyItem({
         id: "history-orphan",

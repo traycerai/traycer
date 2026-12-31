@@ -257,12 +257,8 @@ export function defaultTerminalSignInGuidance(
  *
  * Every surface that renders a terminal action resolves through this - the
  * picker's setup CTA (via `resolveProviderTerminalSetup` below) and the
- * composer banner's `TerminalLoginRow`. The banner used to fall back to its
- * OWN inline copy of the generic sentences when the override table returned
- * `null`, which is the same two sentences written twice, and the copy
- * diverged the moment a provider needed different ones:
- * `TERMINAL_SIGN_IN_COPY` reached the picker and the banner went on telling a
- * Qwen user to read a sign-in code that nothing prints. A provider with no
+ * composer banner's `TerminalLoginRow`. Sharing the Qwen override avoids
+ * asking for a code Qwen never prints. A provider with no
  * terminal sign-in at all never reaches either surface - the capability gate
  * (`providerSupportsTerminalLogin`) decides that, not the copy.
  */
@@ -285,9 +281,7 @@ export function providerTerminalGuidance(
  * the copy table's. A host predating the capability - or any host at all, for a
  * provider the table knows and the host does not - can still be told where its
  * credentials go, which is how Reasonix's `reasonix setup` and Hermes'
- * `hermes setup model` instructions survived before this button existed.
- * Gating the copy on the capability dropped them and left a signed-out
- * Reasonix at the generic error state with no way forward.
+ * `hermes setup model` instructions remain useful without a button.
  *
  * `state` is the `providers.list` row; while that has not resolved (`null`)
  * the capability answer is "not yet", never "no" - it re-resolves when the row
@@ -379,7 +373,7 @@ export type ProviderSetupActionPlacement =
 /**
  * Where this surface's action is, from the three facts that decide it. Shared
  * so the auth line and the model list cannot classify the same state
- * differently - the reason they were wrong about old hosts in the first place.
+ * differently.
  *
  * `scopeSupport` is the third because the first two cannot see it: the
  * provider row says this provider HAS a terminal sign-in, and the surface says

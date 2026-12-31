@@ -638,12 +638,6 @@ describe("connector-return binding merge filter", () => {
   });
 });
 
-/**
- * The five coordinator tests below all wire the same capture callback
- * (record what it was called with, echo it back as a "captured" result) and
- * differ only in the origin-capture callback and the observe/seed calls that
- * follow - so that plumbing is factored into this one local factory.
- */
 function createTestCoordinator(
   captureOrigin: (
     origin: string,

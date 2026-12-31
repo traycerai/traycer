@@ -493,7 +493,6 @@ export const OFFICE_PLACE_CHECKS: Readonly<
   names,
 };
 
-/** An office opened at a position, and everything it draws. */
 export interface OpenedOffice {
   readonly office: DrawnOffice;
   readonly drawing: OfficeDrawing;

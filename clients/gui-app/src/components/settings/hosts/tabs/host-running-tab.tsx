@@ -93,7 +93,6 @@ function NothingShown(props: {
   );
 }
 
-/** Each session a link to it, by whether it works now. */
 function RunningSessions(props: {
   readonly hostId: string;
   readonly hostName: string;

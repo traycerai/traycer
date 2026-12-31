@@ -48,11 +48,8 @@ const LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID = "traycer-login-import-announcement";
  *   (`useMoveAskHoldsAnnouncements`): one ask at a time. Held, not a reason
  *   to dismiss, so it shows once the move is answered.
  *
- * The primary action arms the one-shot intent BEFORE navigating, so the row
- * that mounts on the General section finds it armed and opens the dialog;
- * "Later" just dismisses - the announcement is consumed either way. A gate
- * that closes while the toast is up - saving off, sign-out, the tour opening
- * - dismisses it, since it is permanent otherwise; see the effect.
+ * Arm the one-shot import intent before navigating to Browser settings so
+ * the row sees it on mount and opens the dialog.
  */
 export function LoginImportAnnouncementController(): null {
   const available = useLoginImportAvailable();

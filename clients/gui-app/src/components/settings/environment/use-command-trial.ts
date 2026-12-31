@@ -27,7 +27,6 @@ import { useCommandStart } from "./use-command-start";
 /** As long as a computer waits for a command to list its tools. */
 const START_LIMIT_MS = 60_000;
 
-/** A command as the form saved it. */
 interface SavedCommand {
   readonly serverId: string;
   readonly definition: CustomConnectorDefinition;
@@ -178,7 +177,6 @@ export function useCommandTrial(
     return now?.item?.revision === own?.item?.revision ? own : null;
   };
 
-  /** False when the new connector could not be removed. */
   const removeNew = async (command: SavedCommand): Promise<boolean> => {
     const pressed = pressNow(null);
     const seen = await readOurs(command);
@@ -193,7 +191,6 @@ export function useCommandTrial(
     );
   };
 
-  /** False when the earlier version could not be brought back. */
   const bringBack = async (
     command: SavedCommand,
     definition: CustomConnectorDefinition,

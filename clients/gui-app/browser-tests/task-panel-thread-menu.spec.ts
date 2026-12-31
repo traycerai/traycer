@@ -10,13 +10,15 @@ import {
 } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import type { TileSnapshot } from "./support/task-panel-probe-globals";
+import { expectBotsMenuLayout } from "./support/bots-menu.ts";
 
 // A thread's own menu in the Bots panel: Rename, Archive, Share with task and
 // Delete, from a right-click and from the row's "..." at the desktop width
 // (1280, the "..." shown on hover or focus), and in the phone's drawer (390,
-// the "..." shown without hover, and a long press opening it). With Show
+// the trigger undrawn and a long press opening the menu). With Show
 // archived on, an archived thread has its own muted row under its bot. The
-// drawer's task menu offers the office. Visibility, hover, touch and the
+// drawer's Bots heading menu offers Workers in 3D and Office. Visibility, hover, touch and the
 // picture are the claims, so a real browser; the entries, their order and what
 // each one sends are pinned in `task-panel-thread-menu.test.tsx`.
 //
@@ -60,6 +62,40 @@ function moreButton(page: Page, id: string): Locator {
 
 function opacityOf(target: Locator): Promise<number> {
   return target.evaluate((node) => Number(getComputedStyle(node).opacity));
+}
+
+async function activeTile(page: Page): Promise<TileSnapshot | null> {
+  const tile = await page.evaluate(() => window.__taskPanelProbe?.activeTile());
+  if (tile === undefined) throw new Error("task panel tile probe is missing");
+  return tile;
+}
+
+async function readTargetViewTabId(page: Page): Promise<string> {
+  const id = await page.evaluate(() => window.__taskPanelProbe?.viewTabId());
+  if (id === undefined) throw new Error("task panel view-tab probe is missing");
+  return id;
+}
+
+async function expectOneActiveTile(
+  page: Page,
+  expected: {
+    readonly type: string;
+    readonly id: string;
+    readonly viewTabId: string;
+  },
+): Promise<TileSnapshot> {
+  await expect.poll(() => activeTile(page)).toMatchObject(expected);
+  const active = await activeTile(page);
+  if (active === null) throw new Error("expected an active destination tile");
+  const matching = await page.evaluate(
+    ({ type, id }) =>
+      (window.__taskPanelProbe?.targetTiles() ?? []).filter(
+        (tile) => tile.type === type && tile.id === id,
+      ),
+    expected,
+  );
+  expect(matching).toEqual([active]);
+  return active;
 }
 
 async function expectMenuNames(
@@ -301,27 +337,127 @@ test.describe("phone drawer, 390 wide", () => {
     await picture(page, testInfo, "show-archived-390");
   });
 
-  test("the task's ... offers the office, and choosing it opens the office tile", async ({
+  test("pressing a new and already-front worker closes the drawer", async ({
     page,
-  }, testInfo) => {
-    await openPanel(page, "&view=bots", true);
+  }) => {
+    await openPanel(page, "&view=bots&tree=1", true);
+    await page.getByTestId("task-panel-bots-filter").tap();
+    await page.getByRole("menuitemcheckbox", { name: "Show workers" }).tap();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
 
-    await page.getByTestId("task-panel-more").tap();
-    const office = page.getByTestId("epic-sidebar-more-open-comm-graph");
-    await expect(office).toHaveText(/Office/u);
-    await picture(page, testInfo, "task-menu-office-390");
+    const worker = page.locator(
+      '[data-testid="task-panel-worker-row"][data-chat-id="task-panel-tabs-worker"]',
+    );
+    await expect(worker).toBeVisible();
+    const targetViewTabId = await readTargetViewTabId(page);
+    expect(
+      await page.evaluate(() =>
+        window.__taskPanelProbe
+          ?.targetTiles()
+          .filter(
+            (tile) =>
+              tile.type === "chat" && tile.id === "task-panel-tabs-worker",
+          ),
+      ),
+    ).toEqual([]);
+    await worker.tap();
+    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
+    const first = await expectOneActiveTile(page, {
+      viewTabId: targetViewTabId,
+      type: "chat",
+      id: "task-panel-tabs-worker",
+    });
 
-    await office.tap();
-
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            window.__taskPanelProbe
-              ?.openedTiles()
-              .some((tile) => tile.startsWith("comm-graph:")) ?? false,
-        ),
-      )
-      .toBe(true);
+    await page.evaluate(() => window.__taskPanelProbe?.reopenDrawer());
+    await expect(worker).toBeVisible();
+    await worker.tap();
+    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
+    expect(
+      await expectOneActiveTile(page, {
+        viewTabId: targetViewTabId,
+        type: "chat",
+        id: "task-panel-tabs-worker",
+      }),
+    ).toEqual(first);
   });
+
+  for (const choice of [
+    {
+      label: "Workers in 3D",
+      type: "bots-depth",
+      id: "bots-depth:task-panel-tabs-epic",
+    },
+    {
+      label: "Office",
+      type: "comm-graph",
+      id: "comm-graph:task-panel-tabs-epic",
+    },
+  ]) {
+    test(`the Bots heading opens ${choice.label} in this view tab once`, async ({
+      page,
+    }) => {
+      await openPanel(page, "&view=bots", true);
+      await page.getByTestId("task-panel-more").tap();
+      await expect(
+        page.getByTestId("epic-sidebar-more-open-comm-graph"),
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      let officeMenuCaptured = false;
+      const pick = async () => {
+        const botsMore = page.getByTestId("task-panel-bots-more");
+        await botsMore.tap();
+        const item = page.getByRole("menuitem", { name: choice.label });
+        await expect(item).toBeVisible();
+        if (choice.label === "Office" && !officeMenuCaptured) {
+          await picture(page, test.info(), "bots-menu-office-390");
+          officeMenuCaptured = true;
+        }
+        await item.tap();
+        await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(
+          1,
+        );
+      };
+      const targetId = await readTargetViewTabId(page);
+      expect(
+        await page.evaluate(
+          ({ type, id }) =>
+            window.__taskPanelProbe
+              ?.targetTiles()
+              .filter((tile) => tile.type === type && tile.id === id),
+          { type: choice.type, id: choice.id },
+        ),
+      ).toEqual([]);
+      await pick();
+      const first = await expectOneActiveTile(page, {
+        viewTabId: targetId,
+        type: choice.type,
+        id: choice.id,
+      });
+
+      await page.evaluate(() => window.__taskPanelProbe?.reopenDrawer());
+      await expect(page.getByTestId("task-panel-bots-more")).toBeVisible();
+      await pick();
+      expect(
+        await expectOneActiveTile(page, {
+          viewTabId: targetId,
+          type: choice.type,
+          id: choice.id,
+        }),
+      ).toEqual(first);
+    });
+  }
+
+  for (const rootSize of [15, 16]) {
+    test(`keeps every Bots menu row one line in the phone drawer at ${rootSize}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await openPanel(page, "&view=bots", true);
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${String(size)}px`;
+      }, rootSize);
+      await expectBotsMenuLayout(page, "tap");
+    });
+  }
 });

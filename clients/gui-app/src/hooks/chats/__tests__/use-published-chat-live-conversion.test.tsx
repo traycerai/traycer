@@ -1,9 +1,4 @@
-/**
- * When a published copy of a chat whose computer is away becomes the chat
- * itself. The whole canvas proves the swap on screen
- * (`published-chat-tile-canvas-owner.test.tsx`); these are the cases that keep
- * the copy.
- */
+// See published-chat-tile-canvas-owner.test.tsx for the on-screen swap.
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {

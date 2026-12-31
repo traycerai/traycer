@@ -777,9 +777,7 @@ describe("<DraftsDialog />", () => {
     expect(actionsMock.deleteRow).toHaveBeenCalledTimes(1);
   });
 
-  // Cmd+S stacks the dialog above an open new-agent modal,
-  // and opening a chat used to close only the dialog - leaving the modal
-  // covering the chat it just opened.
+  // Cmd+S can stack this dialog over a modal that would cover the opened chat.
   it("closes an active new-conversation request before the row's open action runs", () => {
     useNewConversationModalOpenStore.getState().open({
       epicId: "epic-1",

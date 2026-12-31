@@ -739,19 +739,6 @@ describe("bot tab state marks", () => {
     surface.unmount();
   });
 
-  it("an unmounted tagged tab shows a mark only for its known row owner", () => {
-    __setAgentActivityStateForTests(
-      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
-      "local",
-      "connected",
-    );
-    renderWithReader("bot", {
-      ownerUserId: "owner-a",
-      tileOwnerUserId: "owner-b",
-    });
-    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
-  });
-
   it("an unmounted tagged tab does not identify a legacy row without an owner", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },

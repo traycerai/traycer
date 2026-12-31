@@ -2,23 +2,10 @@
  * Which chat tiles a pane keeps ALIVE, as opposed to merely which one it
  * currently shows.
  *
- * Chat tabs were originally excluded from every keep-alive path: a
- * chat mounted only while it was its pane's active tab, and a same-pane tab
- * switch was a real unmount/remount that rebuilt the reading position from
- * the `chat-tab-state-cache` on the way back. That was defensible while the
- * chat body lived inline in the pane, but it is what makes an inner tab
- * switch - and closing a second tab, which is the same transition arriving
- * from the other side - visibly churn: the remount restores through
- * LegendList's estimate-driven `initialScrollIndex` and then converges with
- * bounded measured reissues, so the reader watches the transcript settle.
- * Switching TOP-LEVEL task tabs never did this, because `TopLevelTabHost`
- * keeps its surfaces mounted and `ChatMessages`' hide/show effect replays the
- * saved anchor once against an already-measured list.
- *
- * Retaining the recently-active chats closes that gap without any new
- * restoration machinery: `chat-tile.tsx` already derives
- * `surfaceVisible = paneVisible && tabSelected`, so a retained-but-deselected
- * chat takes exactly the same hide/show path a hidden top-level tab does.
+ * Remounting can shift the estimated scroll position as LegendList
+ * measures. Keeping recent chats mounted lets ChatMessages restore the
+ * anchor on an already measured list, as for top-level tabs. A retained
+ * chat is visible only while its pane is visible and its tab selected.
  *
  * ## Why the pane's own `activationHistory`
  *
@@ -42,13 +29,8 @@
  *
  * ## Sharing this function is NOT by itself enough (F1)
  *
- * The window is CAPPED, and the selection skips-and-keeps-filling when it
- * rejects an id. So two callers passing DIFFERENT predicates do not produce a
- * superset and a subset - they produce two SHIFTED windows. Concretely, with
- * pane `[a,b,c]`, history `[a,b,c]`, `a` active and `a` ineligible for the
- * stricter caller: the strict side rejects `a` and fills `[b,c]`, while the
- * lenient side takes `a` and fills `[a,b]`. `c` is then a member with no
- * slot - exactly the failure this whole design exists to prevent.
+ * Skipping an ineligible chat before the cap shifts the window. One caller
+ * might retain [b,c] while the other renders [a,b], leaving c with no slot.
  *
  * Hence the contract: the window is picked with `isRetainablePaneChat` ALONE,
  * a pure question about the tile kind that both callers answer identically.
@@ -66,40 +48,20 @@
 import type { EpicCanvasTileRef, TilePane } from "@/stores/epics/canvas/types";
 import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
 
-/**
- * The ONE structural predicate that picks the retention window, shared
- * verbatim by both callers.
- *
- * It must stay a pure question about the tile's KIND. Any caller-specific
- * eligibility (remote deletion, a published-copy takeover, a revoked chat)
- * belongs AFTER the cap, never inside the window selection - see
- * `retainedPaneChatInstanceIds`.
- */
+/** Filter by kind alone. Apply caller-specific eligibility after the cap. */
 export function isRetainablePaneChat(tab: EpicCanvasTileRef): boolean {
   return tab.type === "chat";
 }
 
 /**
- * Recently-active chat tiles kept alive per pane, INCLUDING the active one
- * when it is itself a chat. Two is "the chat you are on plus the one you came
- * from", which covers both churn shapes reported: switching between two chats
- * in a pane, and closing a second tab to fall back to the chat underneath.
- *
- * A pane whose active tab is NOT a chat (an artifact, a diff) spends both
- * slots on history instead - that is the reported close-a-second-tab case,
- * where the chat has to survive while something else holds the foreground.
+ * Two slots cover the active chat and the previous one for switches or
+ * closes. When a different kind is active both slots go to chat history.
  */
 export const RETAINED_PANE_CHAT_CAP = 2;
 
 export interface RetainedPaneChatInstancesInput {
   readonly pane: TilePane;
-  /**
-   * Resolves an instance id to its tile, or `undefined` when this pane's
-   * canvas does not hold one. The two call sites look tiles up differently
-   * (membership has the canvas-wide `tilesByInstanceId` record; the pane hook
-   * has its own resolved ref list), but both must answer the SAME kind
-   * question - so the predicate itself lives here, not in the caller.
-   */
+  /** Resolve by instance id, returning undefined if absent from the canvas. */
   readonly tileFor: (instanceId: string) => EpicCanvasTileRef | undefined;
   readonly cap: number;
 }

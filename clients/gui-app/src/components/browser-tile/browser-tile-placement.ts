@@ -12,9 +12,7 @@ import type {
  *
  * The canvas arm's `viewTabId`/`paneId` are the canvas coordinates the tile
  * key and the surface binding id are built from. The landing arm names the
- * panel's page instead; only the canvas arm has a caller today (the Start Page
- * adapter arrives with its own ticket), but both derivations below are written
- * now so that adapter has nothing left to invent.
+ * panel's page instead.
  */
 export type BrowserTilePlacement =
   | {

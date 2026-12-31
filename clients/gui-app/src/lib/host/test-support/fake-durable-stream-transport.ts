@@ -1,13 +1,9 @@
 /**
  * A `DurableStreamTransport` opener that mints no socket.
  *
- * Every suite that mounts `EpicSessionProvider` needs one. The provider opens
- * a transport UNCONDITIONALLY - there is no longer any path that skips it, and
- * the branch that once did (the stream-factory override) was deleted because a
- * factory built on MAIN cannot cross `postMessage` to a runtime living in the
- * worker. So "no socket in tests" has to be supplied HERE, at the opener, and
- * a stub that throws no longer expresses it: throwing used to be safe only
- * because a branch above meant the opener was never reached.
+ * Creating a session handle always opens a transport, so a throwing stub
+ * would fail acquisition. Fake the opener here because a stream factory
+ * on the main thread cannot cross `postMessage` to the worker.
  *
  * What crosses to the worker is this fake's `wsStreamClient`. It is INERT by
  * construction and that is not a shortcut: a suite driving a live replica

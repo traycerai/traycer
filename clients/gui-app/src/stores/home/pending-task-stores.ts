@@ -3,6 +3,7 @@ import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
+  openingStopFor,
   retireNewTaskOpening,
   selectInitialChatHandoff,
   taskFollowUpBlocks,
@@ -29,7 +30,6 @@ function scopeOf(task: ReservedTask) {
   return { hostId: task.hostId, userId: task.userId, epicId: task.ids.epicId };
 }
 
-/** The task's queued follow-ups, as its record holds them. */
 function queuedFollowUps(task: ReservedTask) {
   const handoff = selectInitialChatHandoff(
     useInitialChatHandoffStore.getState(),
@@ -45,7 +45,6 @@ function heldBlocks(held: JsonContent | null): JsonContent[] {
   return held !== null && contentHasInput(held) ? (held.content ?? []) : [];
 }
 
-/** The task was created; what was typed in its box meanwhile was not stored. */
 function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
   reportableErrorToast(
     "Couldn't save your follow-up.",
@@ -123,7 +122,6 @@ function forgetTask(task: ReservedTask): void {
   }
 }
 
-/** The app's stores, as a Send's task reservation acts on them. */
 export const pendingTaskStores: TaskReservationStores = {
   reserveTab: (ids) => {
     const claim = prepareGuardedEpicTab(ids.tabId, ids.epicId, undefined);
@@ -135,6 +133,15 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
+    const stop = openingStopFor(useInitialChatHandoffStore.getState(), {
+      ...scopeOf(task),
+      chatId: task.ids.chatId,
+    });
+    if (
+      !taskMayExist &&
+      stop?.target.clientActionId === task.ids.clientActionId
+    )
+      stop.finish(false);
     if (taskMayExist) {
       const row = selectInitialChatHandoff(
         useInitialChatHandoffStore.getState(),
@@ -168,6 +175,15 @@ export const pendingTaskStores: TaskReservationStores = {
       paragraphs.push(...heldBlocks(held));
     }
     return paragraphs;
+  },
+  retireIssuedStop: (clientActionId) => {
+    const entry = useInitialChatHandoffStore
+      .getState()
+      .openingStops.find(
+        ({ stop }) =>
+          stop.target.clientActionId === clientActionId && !stop.reserved,
+      );
+    entry?.stop.finish(false);
   },
   moveTask: (task, ids) => {
     const queued = queuedFollowUps(task);

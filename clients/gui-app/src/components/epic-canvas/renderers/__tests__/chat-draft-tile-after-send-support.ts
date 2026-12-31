@@ -40,7 +40,10 @@ import {
 // never interact with the folder picker before Send.
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
-  () => ({ ActiveHostWorkspaceControls: () => null }),
+  () => ({
+    ActiveHostWorkspaceControls: () => null,
+    HostWorkspaceSelector: () => null,
+  }),
 );
 
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
@@ -59,6 +62,7 @@ export function heldCreates(): {
 } {
   const requests: CreateChatRequestV18[] = [];
   const answers = [
+    Promise.withResolvers<CreateChatResponseV18>(),
     Promise.withResolvers<CreateChatResponseV18>(),
     Promise.withResolvers<CreateChatResponseV18>(),
   ];
@@ -85,6 +89,27 @@ export async function sendWords() {
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await untilClockless(() => creates.requests.length === 1);
   return { ...rig, creates };
+}
+
+function storeRefusal(chatId: string): CreateChatResponseV18 {
+  return {
+    chatId,
+    refusal: {
+      kind: "local-store-unavailable",
+      message: "The store is closed.",
+      remedy: "Reopen it.",
+    },
+  };
+}
+
+export async function answerRefused(
+  answer: PromiseWithResolvers<CreateChatResponseV18>,
+  chatId: string,
+): Promise<void> {
+  await act(async () => {
+    answer.resolve(storeRefusal(chatId));
+    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+  });
 }
 
 export function type(content: JsonContent): void {
@@ -205,3 +230,15 @@ afterEach(() => {
   useAgentActivityStore.getState().resetHost(HOST);
   useInitialChatHandoffStore.getState().resetForTests();
 });
+
+/** Runs `then` as the next `method` request of a draft transaction is made. */
+export function atNextRequest(method: "get" | "delete", then: () => void) {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, method)
+    .mockImplementationOnce(function (this: IDBObjectStore, key) {
+      spy.mockRestore();
+      then();
+      return this[method](key);
+    });
+  return spy;
+}

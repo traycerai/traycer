@@ -12,12 +12,8 @@ import { describe, expect, it } from "vitest";
  * the rule L-30 states (exactly two named groups, a third of which would put
  * the streaming transcript in a snapshot of its own), against the app column's
  * own marker (`app-column-frame.tsx`), and against the attribute value
- * `editor-motion.ts` writes. A rule written out again as an exact source
- * string is not one of those - it fails a correct stylesheet on a formatter
- * reflow and passes a wrong one that kept the spelling, which is how G2-01
- * lived in this file with this suite green on it.
- * What those pins were reaching for is the owner's live pass, which plan 5.2
- * already books.
+ * `editor-motion.ts` writes. Matching exact source text would make the test
+ * sensitive to formatting without proving the rule applies.
  */
 
 const SOURCE_DIR = path.resolve(
@@ -144,14 +140,10 @@ describe("the named groups (5.2, C-14)", () => {
   });
 
   it("keeps that silence when the panel is switched to Float (I-16)", () => {
-    // `[data-layout-inspector][data-entered]` and the float arrival both carry
-    // two attributes, so they TIE on specificity and source order decides -
-    // which the float rule, declared later, wins. An already-entered panel
-    // switched to Float therefore had `animation-name` re-declared on it and
-    // replayed the 220ms fade over a panel that had been on screen for
-    // minutes. Scoping the arrival to panels that have not entered is the fix;
-    // the exiting variant stays unscoped, because an exiting panel carries
-    // `data-entered` too and its reverse fade is wanted.
+    // Without the exclusion, float arrival would tie the entered rule
+    // on specificity and win by source order.
+    // Exclude entered panels to avoid replaying the fade. Exit must still
+    // match entered panels for the reverse fade.
     expect(floatArrivalSelector()).toContain(":not([data-entered])");
   });
 

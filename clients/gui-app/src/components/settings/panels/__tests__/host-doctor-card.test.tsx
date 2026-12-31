@@ -284,9 +284,8 @@ describe("HostDoctorCard pending CLI upgrade", () => {
     // duplicate.
     expect(screen.getAllByText(/node/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/4321/).length).toBeGreaterThan(0);
-    // Confirm. Radix marks the rest of the document aria-hidden when
-    // the dialog opens, so role queries return only the dialog's
-    // footer buttons. Find by destructive variant - the one styled red.
+    // Radix hides the background with aria-hidden, so the repeated role
+    // lookup finds the dialog button.
     const confirmButton = await screen.findByRole("button", {
       name: /Free port \+ restart/i,
     });
@@ -395,7 +394,6 @@ describe("HostDoctorCard pending CLI upgrade", () => {
       name: /Free port \+ restart/i,
     });
     fireEvent.click(button);
-    // No dialog should appear.
     expect(screen.queryByText(/Free port and restart\?/i)).toBeNull();
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalled();

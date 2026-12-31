@@ -1,3 +1,6 @@
+import { confirmLiveDraftStop } from "@/stores/epics/initial-chat-handoff-store";
+import type { OpeningTarget } from "@/stores/chats/opening-stop";
+import { OpeningStopContext } from "@/components/chat/opening-stop-context";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { OlderComputerNotice } from "./older-computer-notice";
 import {
@@ -148,7 +151,7 @@ import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { ConfirmTurnStop } from "@/components/chat/confirm-turn-stop";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -301,14 +304,7 @@ export interface ChatLowerInteractionSurfacesProps {
   /** A Codex chat's goal (`chat.subscribe@1.67`), `null` when it has none. */
   readonly codexGoal: CodexGoal | null;
   readonly restoreContext: ChatRestoreContextValue;
-  /**
-   * The chat's provider-fallback state, straight off the frame.
-   *
-   * It reaches two places from here and only two: the retry row that sits above
-   * the dock, and the composer's banner slot (the grace card and the
-   * switch-back offer). Threaded as one group rather than two props because
-   * both fields travel the same hops and appear and vanish together.
-   */
+  /** The composer shares the pending fallback with the retry row. */
   readonly providerFallback: ChatProviderFallbackState;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   readonly backgroundStopPendingTaskIds: ReadonlySet<string>;
@@ -319,13 +315,8 @@ export interface ChatLowerInteractionSurfacesProps {
    * Set while a subagent card's conversation covers the transcript, `null`
    * while the transcript itself is showing.
    *
-   * Everything this surface draws belongs to the PARENT chat: its model, its
-   * context, its workspace, its queue, its running work, and a composer that
-   * messages it. Under a subagent's conversation all of that reads as the
-   * subagent's, and none of it is - a message typed there went to the parent
-   * and queued behind its running turn. So one notice stands in for both,
-   * saying whose conversation this is and how to get back: the dock is hidden
-   * and the composer is not mounted.
+   * The dock and composer target the parent chat. Hide the dock and
+   * unmount the composer so users cannot send to the wrong recipient.
    * Approvals and interview questions stay: one of them may be what the
    * subagent on screen is blocked on.
    */
@@ -388,15 +379,8 @@ export interface ChatLowerAccessState {
   readonly sandboxesReadOnly: boolean;
   readonly canAct: boolean;
   /**
-   * Why this surface cannot be typed into, when the reason is not the ordinary
-   * one. Null means the ordinary one - a viewer's permission - and the notice
-   * says so itself.
-   *
-   * A reason rather than a second boolean because the states are not
-   * alternatives to each other: "you may only watch this chat" and "this chat
-   * lives on a machine that is asleep, and you are reading its last backup"
-   * are both read-only, and telling a user the first when the second is true
-   * sends them looking for a permission to ask for.
+   * A specific read-only reason overrides the ordinary viewer notice
+   * (`null`), so an offline machine doesn't look like a permission issue.
    */
   readonly readOnlyNotice: string | null;
   /**
@@ -443,6 +427,7 @@ function chatSendDisabledHint(
 }
 
 export interface ChatLowerTurnState {
+  readonly openingStop?: (() => OpeningTarget | null) | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /** Host-projected same-turn steering capability of the running turn's harness. */
   readonly steerCapable: boolean;
@@ -452,12 +437,7 @@ export interface ChatLowerTurnState {
    * can steer at all, keeping a new renderer from steering a <=1.4 host.
    */
   readonly steerProtocolSupported: boolean;
-  /**
-   * Whether that same negotiated line can carry `permissionMode: "auto"`
-   * (`@1.12`), or `null` while the session cannot say. A sibling of
-   * `steerProtocolSupported` in every respect - same line, same per-session
-   * scope - and it gates whether the toolbar may OFFER Auto at all.
-   */
+  /** Auto support on chat.subscribe (1.13 or later in v1), null if unknown. */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
   /** Own live stream's draft-blob bridge capability. */
@@ -470,7 +450,7 @@ export interface ChatLowerTurnState {
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
   readonly getStopConfirmationTarget: () => ChatStopConfirmationTarget;
   readonly stopDisabled: boolean;
-  /** None while nothing here can stop the turn: Stop is drawn, and inert. */
+  /** The toolbar offers Stop only while a handler is available. */
   readonly onStopTurn: (() => string | null) | null;
 }
 
@@ -582,13 +562,7 @@ export interface ChatLowerComposerState {
 
 interface ComposerSurfaceModel {
   readonly ownerHostId: string;
-  /**
-   * The view tab this composer is rendered in. Reaches the composer only for
-   * the provider re-auth banner's terminal sign-in: the host creates the PTY
-   * and the banner has to open THAT session as a tile in ITS OWN view. In a
-   * split view each pane renders its own banner, so a banner that used the
-   * app-wide active view would open the terminal in the other pane.
-   */
+  /** This pane's tab id; in split view the active tab may be another pane. */
   readonly viewTabId: string;
   readonly runtime: ChatLowerRuntimeState;
   readonly access: ChatLowerAccessState;
@@ -612,11 +586,6 @@ interface ComposerSurfaceLayout {
 /**
  * The chat composer's bottom strip: where this chat runs, then how much
  * context is left. The chat's view eye floats over its conversation.
- *
- * The compact chips used to close the left cell, hard against the
- * context-usage cluster. They live above the composer now (A12, L-97), which
- * is where the artifact draws them and where they are adjacent to the rows
- * they open - so this row is back to the two leaves it names.
  */
 export function ChatDockWorkspaceControls(props: {
   /** The host + workspace picker cluster, first and left-aligned. */
@@ -701,10 +670,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       kind: null,
       agentsAtOpen: activeAgents,
     };
-    // The SAME signal that puts Stop beside Send (`composer-send-button`), so
-    // the confirmation exists exactly where the mis-tap does and desktop is
-    // untouched by construction rather than by a second rule agreeing with the
-    // first.
+    // Match composer-send-button's Stop-beside-Send layout to guard
+    // against accidental phone taps even without active subagents.
     const phoneLayout = useIsMobileViewport();
 
     // Destructure the turn prop for stable use in callbacks
@@ -750,11 +717,49 @@ const ChatLowerInteractionSurfacesBody = memo(
       activeAgentsRef.current = activeAgents;
     }, [activeAgents]);
 
+    const openingGate = useContext(OpeningStopContext);
+    const early = props.turn.openingStop;
+    useLayoutEffect(() => {
+      if (!openingGate) return;
+      const ref = openingGate.offerChildren;
+      ref.current = (messageId) => {
+        const agents = activeAgentsRef.current;
+        if (agents.length === 0) return false;
+        const target = turnGetStopConfirmationTarget();
+        if (
+          !target.turnId ||
+          turnGetActiveTurnForSteer()?.userMessageId !== messageId
+        )
+          return false;
+        setStopConfirmation({
+          kind: "children",
+          agentsAtOpen: agents,
+          target,
+          readTarget: turnGetStopConfirmationTarget,
+        });
+        return true;
+      };
+      return () => {
+        ref.current = null;
+      };
+    }, [openingGate, turnGetStopConfirmationTarget, turnGetActiveTurnForSteer]);
+
     // Intercept the composer Stop button: when this chat has active
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
+      if (early && phoneLayout) {
+        const target = early();
+        if (target?.sentDraftId) {
+          confirmLiveDraftStop(target);
+          return null;
+        }
+        if (openingGate) {
+          if (target) openingGate.confirm(target);
+          return null;
+        }
+      }
       const agentsAtOpen = activeAgentsRef.current;
       if (agentsAtOpen.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
@@ -768,7 +773,13 @@ const ChatLowerInteractionSurfacesBody = memo(
         return null;
       }
       return turnOnStopTurn();
-    }, [phoneLayout, turnGetStopConfirmationTarget, turnOnStopTurn]);
+    }, [
+      early,
+      openingGate,
+      phoneLayout,
+      turnGetStopConfirmationTarget,
+      turnOnStopTurn,
+    ]);
 
     const turnWithCascade = useMemo(
       () => ({
@@ -785,10 +796,12 @@ const ChatLowerInteractionSurfacesBody = memo(
           turnGetSteerWithOtherSettingsEndsTurn,
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
+        openingStop: early ?? null,
         stopDisabled: turnStopDisabled,
         onStopTurn: turnOnStopTurn === null ? null : requestStopTurn,
       }),
       [
+        early,
         turnActiveTurnStatus,
         turnSteerCapable,
         turnSteerProtocolSupported,
@@ -835,22 +848,17 @@ const ChatLowerInteractionSurfacesBody = memo(
       hostId: sessionHostId,
     });
     const runningManagedCommandCount = runningManagedCommands.length;
-    // A second read rather than a bigger first one: the sets overlap, so this is
-    // not a partition, and only the union decides whether the section exists. A
-    // hold that only a human can clear belongs to a shell that has FINISHED, so a
-    // chat holding output while running nothing - the case Deliver exists for -
-    // has a running count of zero and must open the section on this alone.
+    // Held and running sets overlap. Finished output awaiting delivery
+    // must open Background even when nothing is running.
     const heldManagedCommands = useHeldManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
       hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
-    // A third read of the same slice, for the one thing the running list cannot
-    // say: a shell that is no longer running because it FAILED. The Background
-    // pill's ring is the section's only channel while its row is folded away,
-    // and a failure is the one arrival on that strip that is not simply news, so
-    // it radiates the destructive tone instead of the primary one.
+    // Read all commands for the folded Background pill. Once no shell is
+    // active, the running list can't show if the latest known status was
+    // a failure.
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,
@@ -937,11 +945,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       todo: props.todo,
       codexGoal: props.codexGoal,
     });
-    // What each dock member DRAWS below the transcript, and what that means for
-    // the composer's top edge: `lowerSurfaceFrame`
-    // (`lib/chat/chat-lower-scroll-budget.ts`) is the one place that decides it,
-    // and the browser fixture calls the same function. A Hidden member draws
-    // nothing whatever it holds.
+    // Hidden members take no space. The browser fixture uses the same
+    // lowerSurfaceFrame calculation.
     const onScreen = (section: ChatDockSection, hasContent: boolean): boolean =>
       hasContent && dockMemberMaterialised(chrome.hotspots[section]);
     const {
@@ -999,8 +1004,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       ? "compact"
       : "normal";
 
-    // Memoize layout props since they depend on visibility flags that only change
-    // when content appears/disappears, not per token
+    // Keep visibility-based layouts stable as tokens arrive.
     const approvalLayout = useMemo(
       () => ({
         topSpacing: "normal" as const,
@@ -1070,14 +1074,9 @@ const ChatLowerInteractionSurfacesBody = memo(
               layout={approvalLayout}
             />
             <ChildRequestSurface shown={requestsShown} />
-            {/* Hidden, never unmounted, under a subagent's conversation (see
-            `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
-            panel is open, where it is scrolled, the Background rows' own
-            memory of their parents. On a phone on its side the dock scrolls
-            in a strip of its own, which reaches one pixel over the box so the
-            pill and the frame still cover the box's top edge there. The strip
-            is a line high, and makes room for an open list beside its
-            switcher, which then scrolls inside it when it is longer. */}
+            {/* Hide the dock without losing open panels, scroll position
+            or Background row state. In short landscape the scroll strip
+            must overlap the box by one pixel to cover its top edge. */}
             <div
               className={cn(
                 dockShown
@@ -1186,17 +1185,11 @@ const ChatLowerInteractionSurfacesBody = memo(
                 turnOnStopTurn?.();
               }}
             />
-            <ConfirmDestructiveDialog
+            <ConfirmTurnStop
               open={stopKind === "turn"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
-              title="Stop this turn?"
-              description="The agent will stop working on its current response."
-              cascadeSummary={null}
-              actionLabel="Stop"
-              blockedReason={null}
-              isPending={false}
               onConfirm={() => {
                 setStopConfirmation(null);
                 if (stopConfirmation === null || !isConfirmedTurnCurrent())
@@ -1951,10 +1944,9 @@ function ComposerSurface(props: {
     );
   }
   if (model.interview.pending !== null) {
-    // A chat that takes no person's message says why above the card, and the
-    // card's Answer and Skip close with the box: the chat's host refuses an
-    // answer to a chat it keeps read-only for a person, so one tile follows
-    // one rule. The question stays pending and opens again with the box.
+    // Disable both Answer and Skip when the chat takes no message from this
+    // person. The host refuses answers in that state, so leave the question
+    // pending.
     const explained = !model.access.messageInput;
     const answerable = interviewAnswerable(model.access);
     return (
@@ -3240,6 +3232,7 @@ function LiveChatComposer(props: {
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}
+      stopsOpening={!draftOnly && !!model.turn.openingStop}
       stopDisabled={draftOnly || model.turn.stopDisabled}
       onStopTurn={draftOnly ? null : model.turn.onStopTurn}
       workspaceControls={workspaceControls}
@@ -3340,11 +3333,6 @@ export function ComposerSlotShell(props: {
   );
 }
 
-/**
- * Stands where the composer does while a subagent's conversation is open. The
- * same frame as the viewer's read-only notice, because it is the same fact
- * about this surface - nothing can be typed here - for a different reason.
- */
 function SubagentViewNotice(props: { readonly view: SubagentDockView }) {
   const { view } = props;
   return (

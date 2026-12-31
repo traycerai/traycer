@@ -197,23 +197,13 @@ afterEach(() => {
 });
 
 describe("SupportEnvironmentBridge follows a team host's policy state while the report is open", () => {
-  it("reads the first answer on mount", async () => {
-    supportAll();
-    const host = policyHost({ state: "lapsed", policyVersion: "3" });
-
-    mount(host.client);
-    await settle();
-
-    expect(teamOf()).toEqual({ state: "lapsed", version: "3" });
-    expect(host.reads()).toBeGreaterThanOrEqual(1);
-  });
-
   it("a lapsed lease that is renewed shows as applied, and the new version, after 30 seconds", async () => {
     supportAll();
     const host = policyHost({ state: "lapsed", policyVersion: "3" });
     mount(host.client);
     await settle();
     expect(teamOf()).toEqual({ state: "lapsed", version: "3" });
+    expect(host.reads()).toBeGreaterThanOrEqual(1);
 
     host.answer({ state: "applied", policyVersion: "4" });
     await advance(35_000);

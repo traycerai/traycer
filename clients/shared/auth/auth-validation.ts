@@ -168,20 +168,17 @@ function resolveServedRecordVersion(
 }
 
 /**
- * Per-attempt ceiling and bounded exponential-backoff retry for the auth
- * boundary's HTTP calls (the identity routes, `/api/v3/auth/refresh`).
+ * Identity and refresh share a per-attempt timeout. Only fetchUserResponse
+ * uses the exponential backoff below.
  *
  * Every attempt is time-boxed with `composeRequestAbort(…, AUTH_FETCH_TIMEOUT_MS)`
  * (not `AbortSignal.timeout`, which the iOS WebView floor lacks)
- * so a stalled/half-open socket can no longer hang the caller indefinitely -
- * previously an un-timed-out `fetch` here could block `auth.start()` (and, through
- * it, the renderer's "Loading Traycer…" gate) until the OS TCP timeout,
- * i.e. many minutes. A fired timeout rejects the `fetch`, which the surrounding
- * `catch` already collapses to `network-error`; that outcome (plus a 5xx or a 409
- * refresh-grace race) is the only one re-driven. A terminal `rejected`/`valid`
- * returns on the first attempt.
+ * so a stalled socket cannot block auth.start() until the OS timeout.
+ * Timeouts and server failures count as network errors. Refresh also
+ * treats 409 as transient, but spends only one attempt per lock hold.
  *
- * Total wall-clock is bounded to `AUTH_FETCH_MAX_ATTEMPTS` attempts spaced by an
+ * fetchUserResponse retries network errors up to
+ * `AUTH_FETCH_MAX_ATTEMPTS` total attempts spaced by an
  * exponential backoff capped at `AUTH_FETCH_RETRY_MAX_DELAY_MS`.
  */
 export const AUTH_FETCH_MAX_ATTEMPTS = 3;
@@ -438,9 +435,8 @@ type UserRouteAttempt =
  *
  * The recovery is ENDPOINT SELECTION, not a retry. That is why it lives
  * inside the unit `withAuthNetworkRetry` re-drives rather than beside it, and
- * why both requests share one abort and one deadline - a fallback that
- * multiplied with the retry ceiling would turn a 3-request budget into 6 on
- * every validation. Exactly two answers reach it:
+ * why both requests share one abort and one deadline. An attempt makes
+ * a second request only for these two answers:
  *
  * - **a 404.** It may mean the negotiated route does not exist on this
  *   deployment. It may equally mean a deleted user or a missing subscription:
@@ -562,12 +558,8 @@ async function fetchUserRouteOnce(
   // gets back.
   const serverTime = readServerTimeObservation(response);
 
-  // 403 joins 401/404 here, closing an asymmetry that predates this ticket and
-  // was invisible because the two halves are read separately: the REFRESH path
-  // has always treated 403 as a rejection, while this one let it fall through
-  // to `network-error` below - so a forbidden identity lookup was retried into
-  // the recovery backoff FOREVER, never settling and never reaching the rotate
-  // that would classify it. A 403 is a verdict, not an outage.
+  // Treat 403 as a rejection so a forbidden lookup reaches rotation
+  // instead of repeatedly entering network backoff.
   //
   // This function reads ONLY `response.status` - it parses no error body - so it
   // deliberately does not try to say WHAT kind of verdict. That discrimination

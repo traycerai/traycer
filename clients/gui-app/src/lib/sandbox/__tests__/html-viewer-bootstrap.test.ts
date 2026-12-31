@@ -16,9 +16,7 @@ interface Page {
   readonly posted: Posted[];
   /** The zoom messages the page told its host about, newest last. */
   readonly zoomReports: () => number[];
-  /** Delivers a message as if the given source posted it to the page. */
   readonly deliver: (data: unknown, source: unknown) => void;
-  /** Dispatches a wheel event on the page and returns it. */
   readonly wheel: (init: WheelEventInit) => WheelEvent;
   /** How many distinct listeners of this type the page holds on its window. */
   readonly listenerCount: (type: string) => number;
@@ -414,7 +412,6 @@ describe("the plain-page viewer prelude", () => {
     vi.advanceTimersByTime(150);
     expect(scrollReports()).toHaveLength(1);
 
-    // A scroll event that fires while collapsed schedules nothing.
     page.window.dispatchEvent(new page.window.Event("scroll"));
     vi.advanceTimersByTime(150);
     expect(scrollReports()).toHaveLength(1);
@@ -468,7 +465,6 @@ describe("the plain-page viewer prelude", () => {
     });
     scrollTo.mockClear();
 
-    // Non-collapsed viewport with live scroll > 0 skips onlyIfAtTop restore.
     Object.defineProperty(page.window, "scrollY", {
       value: 500,
       configurable: true,
@@ -476,7 +472,6 @@ describe("the plain-page viewer prelude", () => {
     sendRestore(true, 900);
     expect(scrollTo).not.toHaveBeenCalled();
 
-    // Non-collapsed viewport reset to (0, 0) applies onlyIfAtTop restore.
     Object.defineProperty(page.window, "scrollY", {
       value: 0,
       configurable: true,

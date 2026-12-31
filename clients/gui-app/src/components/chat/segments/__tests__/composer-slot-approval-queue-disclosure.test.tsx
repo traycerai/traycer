@@ -51,11 +51,9 @@ describe("<ComposerSlotApprovalQueue /> disclosure ladder", () => {
       />,
     );
 
-    // 14s elapsed: below the first rung, neither field renders.
     expect(screen.queryByTestId("approval-reviewing-elapsed")).toBeNull();
     expect(screen.queryByTestId("approval-reviewing-cap")).toBeNull();
 
-    // Advance to 16s elapsed: the counter appears, the cap does not.
     // Synchronous `act`: `advanceTimersByTime` fires the interval and its
     // `setState` synchronously, so there is nothing to await and an async
     // callback with no await in it is what `require-await` is for.
@@ -67,7 +65,6 @@ describe("<ComposerSlotApprovalQueue /> disclosure ladder", () => {
     );
     expect(screen.queryByTestId("approval-reviewing-cap")).toBeNull();
 
-    // Advance to 31s elapsed: the cap notice joins it.
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
@@ -124,9 +121,7 @@ describe("<ComposerSlotApprovalQueue /> disclosure ladder", () => {
   // `data-testid="approval-reviewing"` column. `role="status"` is implicitly
   // `aria-atomic`, so either regression re-announces the WHOLE subtree - stage
   // label and elapsed counter together - on every one-second tick, which is
-  // exactly the noisy re-announcement the split was meant to stop. Verified
-  // by temporarily re-nesting the elapsed span inside the stage span and
-  // confirming this test goes red, then restoring the production file.
+  // exactly the noisy re-announcement the split was meant to stop.
   it("keeps the elapsed counter outside every live region while the stage and cap notice stay inside their own", () => {
     const baseTime = 1_700_000_000_000;
     vi.useFakeTimers();

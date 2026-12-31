@@ -5,6 +5,7 @@ import {
   getNegotiatedHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  landingSaveDigest,
   installedLandingBase,
   supersededLandingView,
 } from "@/lib/drafts/landing-save-evidence";
@@ -31,6 +32,7 @@ import {
   landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
+  type LandingReturn,
   type SentLanding,
 } from "@traycer-clients/shared/landing-send-operations";
 import {
@@ -136,6 +138,8 @@ import {
   landingDraftMayRestore,
   landingDraftPresentation,
   listedDraftsAllowedToRestore,
+  readLandingAdmission,
+  readListedDraftsAllowedToRestore,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
   retirePhoneLandingSend,
@@ -415,7 +419,6 @@ export interface LandingDraftWorkspaceSnapshot {
  */
 export type LandingDraftDurability = "saved" | "in-memory";
 
-/** The row {@link LandingDraftStoreState.installLandingDraft} writes. */
 export interface InstallLandingDraftInput {
   readonly id: string;
   readonly runSettingsKey?: string;
@@ -1478,15 +1481,11 @@ function hydrateLandingDraftDesktopProjection(
   }
   if (!hasAppliedDesktopProjection) reconcileKeptLandingCopies();
   hasAppliedDesktopProjection = true;
-  // A draft MOVED here from another window arrives with hash-only content
-  // whose bytes live in the SOURCE window's partition; the source staged them
-  // in a per-draft handoff DB before the move. Adoption is self-gating (it
-  // only opens the handoff when a hash is actually missing locally), so this
-  // is a no-op for ordinary restores; the attempted-set just keeps it to one
-  // probe per draft per session. A FAILED probe releases its entry: an
-  // IndexedDB read that lost to a transient error must be retried on the next
-  // projection, otherwise a moved draft's images stay unavailable for the rest
-  // of the session even though the handoff is still sitting there.
+  // Moved drafts carry image hashes. Windows with separate IndexedDB
+  // stores need the source's handoff DB only for locally missing hashes.
+  // Shared desktop storage skips the handoff. Remember each draft until
+  // the bridge or account resets, but release failed probes so the next
+  // projection can retry a transient IndexedDB error.
   for (const draft of drafts) {
     adoptProjectedLandingImages(draft);
     const upgrade = snapshot.landingRecoveryUpgrades?.[draft.id];
@@ -1534,10 +1533,6 @@ function adoptProjectedLandingImages(draft: LandingDraftTab): void {
   );
 }
 
-/**
- * Drafts main let back into a window that already shows its own: they are
- * added, and what the window shows and edits stays as it is.
- */
 function confirmLandingRecovery(
   draftId: string,
   token: string,
@@ -2178,9 +2173,7 @@ function readProjectedDrafts(
     allowed?.has(draftId) ?? landingDraftMayRestore(draftId);
   return snapshot.landingDrafts.flatMap((draft) => {
     if (!mayRestore(draft.id)) return [];
-    // T6: the desktop payload now carries real rich content (hash-only image
-    // nodes, mentions, marks). A draft whose `content` fails the doc-shape
-    // guard is dropped - strict, no fallback (no back-compat; dev feature).
+    // Drop malformed documents without a legacy fallback.
     // A device-only draft's text and marker ride in `deviceOnly`, its
     // `content` null (`projectLandingDraftForDesktop`).
     const deviceOnly = isRecord(draft.deviceOnly) ? draft.deviceOnly : null;
@@ -2232,13 +2225,6 @@ function readProjectedDrafts(
   });
 }
 
-/**
- * Accept only doc-shaped editor JSON as restorable content. Implemented as a
- * type guard (param `unknown`, predicate `value is JsonContent`) so the inbound
- * `DesktopJsonValue` narrows to `JsonContent` losslessly - no `as`. Anything
- * that is not a `{ type: "doc", ... }` record (a legacy prompt-only entry, a
- * primitive, an array) is rejected.
- */
 function parseLandingDraftContent(value: DesktopJsonValue): JsonContent | null {
   return isLandingDraftDocContent(value) ? value : null;
 }
@@ -2292,9 +2278,7 @@ function readProjectedActiveDraftId(
  * `readProjectedDrafts` (the desktop-projection path): each draft is rebuilt
  * field-by-field, a draft whose `content` fails the doc-shape guard is dropped,
  * and a missing/invalid `workspace` becomes the empty snapshot (so
- * `draft.workspace.folders` is always readable). Without this, the persist
- * middleware rehydrated `drafts` verbatim, so a legacy tab (pre-`content`
- * retype, or pre-`workspace`) crashed the landing render on `draft.workspace`.
+ * `draft.workspace.folders` is always readable).
  */
 function parsePersistedLandingDrafts(
   value: unknown,
@@ -3197,11 +3181,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             drafts: [...uniqueLandingDrafts(state.drafts), next],
           }));
         } catch (error: unknown) {
-          // persist sets memory first, then writes storage, and a refused
-          // write throws out of `set` with the row already in memory. For a
-          // saved install, take it back out: a row only memory holds is gone
-          // on reload, and a caller that saw it would end the only copy that
-          // is saved.
+          // persist changes memory before writing storage. Roll back a failed
+          // saved install so the caller cannot discard the only durable copy
+          // based on a row that would vanish on reload.
           if (input.durability === "saved") {
             try {
               set({ drafts: before });
@@ -3403,15 +3385,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           retryFailedLandingDraftWrite(draft, content, selection, failedWrites);
           return;
         }
-        // The in-memory draft content is CANONICAL: it is both the source the
-        // serializers read AND the source `openDraft` re-seeds the keyed remount
-        // from, so it must keep a paste's still-pending b64 node verbatim — an
-        // in-session navigate-away-and-back re-ingests that node (mount-time
-        // re-entry in `landing-composer`). The "persisted landing drafts never
-        // carry base64" invariant [Mechanism A] is enforced at the two true
-        // serialization seams instead — the persist `partialize` and
-        // `projectLandingDraftForDesktop` — never here (a store that feeds a
-        // remount is not a serialization sink).
+        // Keep pending base64 images in memory so a remounted composer
+        // can ingest them. Strip only in partialize and the desktop projection.
         // Unchanged text leaves only a caret move, which is not an edit.
         if (sameJsonContent(draft.content, content)) {
           get().setDraftSelection(id, selection);
@@ -3826,20 +3801,10 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
     {
       ...basePersistOptions(landingDraftKey(browserOwner)),
       storage: createJSONStorage(() => landingDraftStorage),
-      // Serialization boundary [Mechanism A]: persisted landing drafts NEVER
-      // carry base64. The in-memory `drafts` array is canonical and DOES hold a
-      // paste's still-pending b64 node (so an in-session navigate-away-and-back
-      // re-ingests it — mount-time re-entry in `landing-composer`); the strip
-      // lives ONLY here, at the localStorage seam, and in
-      // `projectLandingDraftForDesktop` (the desktop seam). A hash-only node,
-      // whose bytes are durably stored, always survives.
-      // ACCEPTED IMPERFECTION: process exit (quit or crash) during the sub-second
-      // ingest window omits that paste's still-pending image from the serialized
-      // draft, because its b64 node has not yet converted to a hash.
-      // The caret goes with the strip: positions count nodes, so a draft
-      // persisted mid-ingest would otherwise restore its caret against a
-      // document one node shorter than the one those positions were measured
-      // in.
+      // Like the desktop projection, strip pending base64 images only when
+      // serializing. Hash-only images survive. Quitting or crashing during
+      // ingestion can lose a pending image. Strip the caret with the image
+      // because removing a node changes later positions.
       // With local persistence off (desktop, whose window file holds the
       // drafts) nothing is written, so nothing is serialized either.
       partialize: (state) => {
@@ -3867,11 +3832,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           severalDraftTabs: true,
         };
       },
-      // Sanitize the localStorage payload on rehydration the same way
-      // `readProjectedDrafts` sanitizes the desktop projection, so a legacy tab
-      // (pre-`content` retype / pre-`workspace`) can't rehydrate a shape whose
-      // `draft.workspace.folders` read throws. The default shallow merge took
-      // `drafts` verbatim.
+      // Parse as on desktop so missing workspace data in legacy tabs cannot
+      // break draft.workspace.folders reads.
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -3958,18 +3920,8 @@ registerLandingDraftRootSource({
   ],
 });
 /**
- * Render-stable projection of the active draft for the landing-page shell
- * (`HomePage`). Subscribes ONLY to the fields that affect layout/identity - the
- * draft `id`, its workspace folder list, and run settings - each of which keeps
- * a stable reference across a `setDraftContent` edit (the action spreads
- * `{ ...draft, content, selection, lastTouchedAt }`, leaving `workspace` and
- * `settings` references intact).
- *
- * The live `content` is deliberately excluded: it changes on every keystroke
- * and is only needed at composer mount time (`LandingComposer` reads it once,
- * keyed by draft id). Subscribing to it here would re-render the whole home
- * surface - hero, composer, toolbar, workspace row, epics list - per character,
- * which is exactly the flicker this selector removes.
+ * Leave content out of the shell selector so typing alone does not
+ * trigger a page render. The composer reads initial content on mount.
  */
 export function useActiveLandingDraftShell(): {
   readonly draftId: string | null;
@@ -4056,10 +4008,8 @@ function areLandingDraftsEqual(
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     if (left[index].id !== right[index].id) return false;
-    // [Rev2/H2] Compare content + selection BY VALUE, excluding `lastTouchedAt`.
-    // The inbound desktop projection rebuilds `content` (and stamps a fresh
-    // timestamp) every echo; reference/timestamp comparison would never
-    // short-circuit, so every echo would replace state and re-derive titles.
+    // Compare content and selection by value, ignoring lastTouchedAt.
+    // Desktop echoes can recreate objects and timestamps without edits.
     if (!sameJsonContent(left[index].content, right[index].content)) {
       return false;
     }
@@ -4459,14 +4409,9 @@ function projectDisplacedRecovery(
 export function projectLandingDraftForDesktop(
   draft: LandingDraftTab,
 ): DesktopPerWindowLandingDraft {
-  // T6: emit the real hash-only editor JSON, the cursor, and the edit time.
-  // Desktop serialization seam [Mechanism A]: strip a paste's still-pending b64
-  // node first so the projected draft is hash-only — this covers BOTH the store
-  // subscription and the [B1] empty-inbound guard re-projection (both route
-  // through here). Same narrowed accepted imperfection as the persist
-  // `partialize`, and the same caret rule: a strip that removes a node shifts
-  // every position after it, so the selection is taken from the stripped pair
-  // rather than from `draft` directly.
+  // Both local edits and empty-snapshot repairs use this projection.
+  // As in partialize, omit pending base64 images. Take the selection
+  // from the stripped pair because removing a node shifts later positions.
   const stripped = stripBase64ImageNodesWithSelection(
     draft.content,
     draft.selection,
@@ -4882,11 +4827,7 @@ export function removeLandingDraftWorkspaceFolder(
 }
 
 /**
- * Sets the explicit primary folder for a draft/modal workspace snapshot,
- * matching the `mergeLandingDraftWorkspaceFolders` / `removeLandingDraft-
- * WorkspaceFolder` pure-helper pattern so every action (draft store, modal
- * store) routes through one implementation. No-op (same reference) when
- * `folderPath` isn't a member of the snapshot, or is already primary.
+ * Return the same workspace if the folder is missing or already primary.
  */
 export function setLandingDraftWorkspacePrimary(
   workspace: LandingDraftWorkspaceSnapshot,
@@ -6190,7 +6131,6 @@ function importedLandingEditWins(
 type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }> &
   DraftNumbering & { readonly mirrorStoreId?: string | null | undefined };
 
-/** What a landing document does to the row it names. */
 type LandingHostDocumentPlan =
   | {
       readonly kind: "merge";
@@ -6311,10 +6251,38 @@ function planLandingHostDocument(
   };
 }
 
+// Decide before projecting a passive row. No asynchronous removal can
+// subsequently clear an editor that has opened or typed into that id.
+function alreadyReturned(
+  document: LandingHostDocument,
+  returns: readonly LandingReturn[],
+) {
+  if (
+    !returns.length ||
+    document.revision <= 0 ||
+    document.origin === "replica"
+  )
+    return false;
+  const storeId =
+    document.numberedBy === "cloud"
+      ? CLOUD_DRAFT_STORE_ID
+      : document.mirrorStoreId;
+  return returns.some(
+    (proof) =>
+      proof.draftId === document.draftId &&
+      proof.hostId === document.ownerHostId &&
+      proof.storeId === storeId &&
+      (document.revision <= proof.revision ||
+        (document.revision === proof.attempt?.revision &&
+          landingSaveDigest(document) === proof.attempt.digest)),
+  );
+}
+
 function landingHostDocumentIsStale(
   document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
+  batchReturns: LandingReturn[] | null,
 ): boolean {
   // A stream update or a queued listing must not replace the submitting
   // editor before its tab can become the task. After delivery a conflict
@@ -6324,13 +6292,28 @@ function landingHostDocumentIsStale(
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
     return true;
+  const returns = admitted === null ? [] : (batchReturns ?? []);
   if (!(
-    admitted?.has(document.draftId) ?? landingDraftMayRestore(document.draftId)
+    admitted?.has(document.draftId) ??
+    readLandingAdmission(document.draftId, existing ? null : returns) ===
+      "allowed"
   ))
     return true;
+  if (
+    !existing &&
+    alreadyReturned(document, returns) &&
+    !draftRuntimeRegistry.workInFlight(document.draftId)
+  )
+    return true;
+  return existing !== undefined && olderLandingRevision(document, existing);
+}
+
+function olderLandingRevision(
+  document: LandingHostDocument,
+  existing: LandingDraftTab,
+): boolean {
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
-    existing !== undefined &&
     existing.ownerHostId === document.ownerHostId &&
     sameDraftNumbering(existing, document) &&
     (!document.mirrorStoreId ||
@@ -6471,11 +6454,11 @@ function installLandingRow(
 ): boolean {
   let state = useLandingDraftStore.getState();
   let existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing, null)) return false;
+  if (landingHostDocumentIsStale(document, existing, null, null)) return false;
   draftRuntimeRegistry.prepareHostDocument(document.draftId);
   state = useLandingDraftStore.getState();
   existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing, null)) return false;
+  if (landingHostDocumentIsStale(document, existing, null, null)) return false;
   const plan = keepView
     ? planLandingViewConflict(document, content, existing)
     : planLandingHostDocument(
@@ -6539,8 +6522,10 @@ export function applyLandingHostDocuments(
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
   // One answer from main for the rows planned before the first write.
-  let admitted = listedDraftsAllowedToRestore(
+  const returns: LandingReturn[] = [];
+  let admitted = readListedDraftsAllowedToRestore(
     documents.map(({ draftId }) => draftId),
+    returns,
   );
   const write = (): void => {
     admitted = null;
@@ -6617,7 +6602,12 @@ export function applyLandingHostDocuments(
       const existing = useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === id);
-      results[index] = landingHostDocumentIsStale(document, existing, null)
+      results[index] = landingHostDocumentIsStale(
+        document,
+        existing,
+        null,
+        null,
+      )
         ? { taken: false }
         : { error: preflightErrors.get(id) };
       continue;
@@ -6632,7 +6622,7 @@ export function applyLandingHostDocuments(
     storedById ??= firstLandingDraftById(state.drafts);
     const existing = pendingById.get(id) ?? storedById.get(id);
     try {
-      if (landingHostDocumentIsStale(document, existing, admitted)) {
+      if (landingHostDocumentIsStale(document, existing, admitted, returns)) {
         results[index] = { taken: false };
         continue;
       }
@@ -6692,6 +6682,7 @@ function prepareLandingHostDocuments(
         !landingHostDocumentIsStale(
           document,
           currentById.get(document.draftId),
+          null,
           null,
         )
       )

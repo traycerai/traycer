@@ -317,7 +317,7 @@ describe("a webhook's text", () => {
       await leave(user, row);
 
       const question = await screen.findByTestId("confirm-destructive-dialog");
-      expect(within(question).getByText("Discard changes?")).not.toBeNull();
+      within(question).getByText("Discard changes?");
       await user.click(
         within(question).getByRole("button", { name: "Keep editing" }),
       );
@@ -615,7 +615,7 @@ describe("copying an example request", () => {
       open(serverWith([{ ...ALERTS, keyKind: "tool", keyHint: null }])),
     );
 
-    expect(screen.getByRole("menuitem", { name: "Key" })).toBeTruthy();
+    screen.getByRole("menuitem", { name: "Key" });
     expect(
       screen.queryByRole("menuitem", { name: "Copy example request" }),
     ).toBeNull();
@@ -633,8 +633,8 @@ describe("who sees what", () => {
     const row = await rowNamed("Alerts");
     await waitFor(() => expect(within(row).queryByRole("switch")).toBeNull());
     expect(row.textContent).toContain("No requests yet");
-    expect(within(row).getByText("What to do")).not.toBeNull();
-    expect(within(row).getByText(ALERTS.instruction)).not.toBeNull();
+    within(row).getByText("What to do");
+    within(row).getByText(ALERTS.instruction);
     expect(within(row).queryAllByRole("button")).toHaveLength(0);
     expect(within(row).queryAllByRole("textbox")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
@@ -651,7 +651,7 @@ describe("who sees what", () => {
     await waitFor(() =>
       expect(screen.queryByText("Couldn't load Triggers.")).toBeNull(),
     );
-    expect(await rowNamed("Alerts")).not.toBeNull();
+    await rowNamed("Alerts");
   });
 
   it("keeps the other services and offers no Webhook on a server without webhooks", async () => {
@@ -667,9 +667,7 @@ describe("who sees what", () => {
     );
 
     const list = screen.getByRole("list", { name: "Services" });
-    expect(
-      within(list).getByRole("button", { name: "GitHub (acme-org)" }),
-    ).not.toBeNull();
+    within(list).getByRole("button", { name: "GitHub (acme-org)" });
     expect(within(list).queryByText("Webhook")).toBeNull();
     await settled();
     expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
@@ -837,8 +835,6 @@ describe("opened at a webhook", () => {
       bindingId: ALERTS_ID,
     });
 
-    expect(
-      await screen.findByRole("region", { name: "Alerts: recent requests" }),
-    ).not.toBeNull();
+    await screen.findByRole("region", { name: "Alerts: recent requests" });
   });
 });

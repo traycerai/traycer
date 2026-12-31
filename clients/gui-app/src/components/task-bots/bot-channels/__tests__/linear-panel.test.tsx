@@ -151,9 +151,7 @@ describe("Linear's panel", () => {
     const panel = await openPanel(user);
 
     expect(rowsOf(panel)).toEqual(["Mentions and repliesReviewer"]);
-    expect(
-      within(panel).getByRole("button", { name: "Teams All teams" }),
-    ).not.toBeNull();
+    within(panel).getByRole("button", { name: "Teams All teams" });
     expect(within(panel).queryByRole("alert")).toBeNull();
   });
 
@@ -181,7 +179,7 @@ describe("Linear's panel", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Teams" })).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "Linear" })).not.toBeNull();
+    screen.getByRole("dialog", { name: "Linear" });
   });
 
   it("is open when the bot's settings were opened for Linear", async () => {

@@ -66,7 +66,6 @@ export function SelectionOutline(props: { readonly box: CanvasBox }) {
   );
 }
 
-/** A drawn item's outline: while its comment box is open here, or hovered. */
 export function CanvasNoteOutline({
   epicId,
   artifactId,

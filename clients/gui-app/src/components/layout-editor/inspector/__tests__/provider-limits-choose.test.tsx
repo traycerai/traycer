@@ -27,11 +27,8 @@ import {
  * reader's own passive read - mocked here to the two shapes that matter, a
  * provider with limits and a provider nobody has read yet.
  *
- * Mocked at `ProviderLimitWindowsReader` rather than at the `useProviderLimitWindows`
- * hook it used to be: the reader's OWN routing (credit-only bypass, an
- * unusable explicit pick) is proved for real against its real dependencies in
- * `provider-limit-windows.test.tsx` / `provider-limit-windows-scoped-cache.test.tsx` -
- * this mock always calls through to `children`, which is what lets the tests
+ * The provider-limit-windows and scoped-cache suites cover reader routing.
+ * This mock always calls through to `children`, which is what lets the tests
  * below prove `provider-limits.tsx`'s OWN independent guard (the credit-only
  * `isWindowedRateLimitProvider` check inside `ProviderLimitsPick`) holds even
  * when fed live windows, rather than only because the reader withheld them.

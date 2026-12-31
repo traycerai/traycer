@@ -31,7 +31,6 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ComposerAttachmentDropZone } from "@/components/chat/composer/composer-attachment-drop-zone";
 import {
@@ -338,7 +337,7 @@ function MessageBox(): ReactNode {
             editorRef.current = handle;
             mounted.editor = handle;
           }}
-          initialContent={emptyContent()}
+          initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
           initialSelection={null}
           pickerStore={pickerStore}
           placeholder="test"
@@ -707,10 +706,6 @@ function rect(left: number, top: number, right: number, bottom: number) {
     height: bottom - top,
     toJSON: () => ({}),
   };
-}
-
-function emptyContent(): JsonContent {
-  return { type: "doc", content: [{ type: "paragraph" }] };
 }
 
 const SESSION_HOST_ID = "session-host";

@@ -203,7 +203,6 @@ describe("readCloudKnownChatIds", () => {
 
     await mountList(harness);
 
-    // Not "a key of this shape exists" - THE entry, by reference.
     expect(
       harness.queryClient.getQueryData<CachedCloudChatList>(
         cloudChatListQueryKey({

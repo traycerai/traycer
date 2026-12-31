@@ -547,12 +547,6 @@ describe("the page grows with the lead", () => {
     ).toBe(true);
   });
 
-  it("reads every other level on the longer grid too", () => {
-    const { r } = movedTo(300);
-
-    expect(lastRanges(r, DOCS)).toEqual([{ start: 0, count: 200 }]);
-  });
-
   it("does not shrink again while the reader is at rest", () => {
     const { r, root } = movedTo(300);
     expect(

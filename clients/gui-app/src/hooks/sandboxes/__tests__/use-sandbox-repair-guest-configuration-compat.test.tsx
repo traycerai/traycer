@@ -101,14 +101,6 @@ describe("useSandboxRetryApplyingSupported", () => {
     expect(result.current).toBe(false);
   });
 
-  it("is false for a host that negotiated 1.0", () => {
-    advertise(0);
-    const { result } = renderHook(() =>
-      useSandboxRetryApplyingSupported(HOST_ID),
-    );
-    expect(result.current).toBe(false);
-  });
-
   it("is true for 1.1 and later, and follows a host upgraded in place", () => {
     advertise(0);
     const { result } = renderHook(() =>

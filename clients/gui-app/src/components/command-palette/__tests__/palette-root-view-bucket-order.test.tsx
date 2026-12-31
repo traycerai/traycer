@@ -7,7 +7,7 @@ import { paletteFilter } from "@/components/command-palette/palette-cmdk-control
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 
 /**
- * Item 5: with a non-empty query, `RootView` orders its buckets by their best
+ * With a non-empty query, `RootView` orders its buckets by their best
  * `paletteFilter` score ACROSS groups rather than by the fixed
  * "Tasks before Actions" default order - cmdk 1.1.1 never reorders groups
  * itself (it looks each one up by a generated id against a `data-value` that

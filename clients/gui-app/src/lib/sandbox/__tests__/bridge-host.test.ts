@@ -60,9 +60,7 @@ interface Harness {
   readonly onArtifactLink: Mock<(link: SandboxArtifactLink) => void>;
   readonly onPictureInPictureEntered: Mock<() => void>;
   readonly onPictureInPictureLeft: Mock<() => void>;
-  /** Everything posted with this method. */
   readonly all: (method: string) => Sent[];
-  /** The response posted for a request id. */
   readonly responseTo: (id: string | number) => Sent | undefined;
 }
 
@@ -71,7 +69,6 @@ type OpenLink = (url: string) => Promise<boolean>;
 /** Every host a test made; the link limiter is app-wide, so all are disposed. */
 const hosts: SandboxBridgeHost[] = [];
 
-/** The reader confirms every link. */
 const OPENS: OpenLink = () => Promise.resolve(true);
 
 function createHarness(options: {
@@ -1147,6 +1144,61 @@ function createServedHarness(options: {
 }
 
 describe("served document", () => {
+  it.each([
+    {
+      away: "off screen",
+      suspend: (host: SandboxBridgeHost) => host.setWaitingOffScreen(true),
+      resume: (host: SandboxBridgeHost) => host.setWaitingOffScreen(false),
+    },
+    {
+      away: "connection away",
+      suspend: (host: SandboxBridgeHost) => host.setConnectionAway(true),
+      resume: (host: SandboxBridgeHost) => host.setConnectionAway(false),
+    },
+  ])(
+    "resumes the load watchdog after more than five minutes $away",
+    ({ suspend, resume }) => {
+      const harness = createServedHarness({
+        nonce: NONCE,
+        appRequests: null,
+        pages: null,
+      });
+      suspend(harness.host);
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+
+      resume(harness.host);
+      expect(harness.host.status).toBe("loading");
+      vi.advanceTimersByTime(LOAD_TIMEOUT_MS - 1);
+      expect(harness.host.status).toBe("loading");
+      vi.advanceTimersByTime(1);
+      expect(harness.host.status).toBe("crashed");
+    },
+  );
+
+  it("counts overlapping pauses once and crashes after five active minutes despite repeated breaks", () => {
+    const { host } = createServedHarness({
+      nonce: NONCE,
+      appRequests: null,
+      pages: null,
+    });
+    // Interrupt each 15 s check after 10 s, leaving 10 s of the document's
+    // allowance for the last check.
+    for (let i = 0; i < 29; i += 1) {
+      vi.advanceTimersByTime(10_000);
+      host.setConnectionAway(true);
+      vi.advanceTimersByTime(1_000);
+      host.setWaitingOffScreen(true);
+      vi.advanceTimersByTime(1_000);
+      host.setConnectionAway(false);
+      vi.advanceTimersByTime(1_000);
+      host.setWaitingOffScreen(false);
+    }
+    vi.advanceTimersByTime(9_999);
+    expect(host.status).toBe("loading");
+    vi.advanceTimersByTime(1);
+    expect(host.status).toBe("crashed");
+  });
+
   it("needs no proxy handshake: the right nonce alone reaches ready", () => {
     const harness = createServedHarness({
       nonce: NONCE,
@@ -1476,13 +1528,9 @@ describe("served document: a folder of pages", () => {
   });
 
   /**
-   * Every artifact surface but the pages frame renders with no page navigation
-   * - a canvas board, an MCP App row, a wireframe - and a stand-in there has
-   * nobody to tell. It must not be left standing as a healthy load: it proves
-   * its nonce and reports ready like any document, so the load watchdog that
-   * used to catch an unreadable page has already been cleared by the time the
-   * report arrives. A document that draws nothing is a crash, and every one of
-   * those surfaces answers a crash with an affordance.
+   * Without page navigation, a stand-in has no listener for its report.
+   * Proving the nonce and reporting ready already cleared the watchdog.
+   * Report a crash so the surface offers recovery instead of a blank page.
    */
   it.each([
     "traycer/notifications/page-unreachable",

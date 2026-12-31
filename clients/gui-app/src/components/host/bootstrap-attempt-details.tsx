@@ -16,11 +16,6 @@ export interface BootstrapAttemptDetailsProps {
  * reads as "we ran `zsh -i -l -c …` and it crashed with code 1, full log at
  * …" rather than a blank wait.
  *
- * Lives here rather than beside its original consumer because that consumer
- * (the host-unavailable card) stopped rendering in production and was deleted
- * during the redesign; importing a live surface out of a file queued for deletion would
- * have re-anchored it. The window narrator draws it now.
- *
  * Deliberately NOT behind the "Show details" disclosure. The log PATH is the
  * one thing a user needs in order to take the problem somewhere else, and a
  * path they have to discover by expanding a toggle is a path most never find.

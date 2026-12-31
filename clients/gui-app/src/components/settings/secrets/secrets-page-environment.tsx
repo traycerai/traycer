@@ -468,7 +468,6 @@ export function EnvironmentSecretsPage(props: {
   const createValue = async (input: SecretCreateSubmission): Promise<void> => {
     const release = mayWriteNow() ? write.take("create") : null;
     if (release === null) return;
-    // The next answer is the form's only result.
     setResult(null);
     const life = addLife.current;
     submittedValue.set(input.value);

@@ -1,8 +1,6 @@
 // The runtime binding the Settings tests stand in for `@/lib/host/runtime`.
-// Kept apart from the fixture and import-free at runtime: the `vi.mock`
-// factories load this module while `@/lib/host` itself is still loading, and
-// a factory that waited on the fixture (which imports `@/lib/host`) would
-// never finish.
+// Keep the fixture out of these mock factories. It imports @/lib/host while
+// that module is still loading, creating a cycle.
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";

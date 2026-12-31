@@ -82,8 +82,8 @@ interface Window {
   __followStep?: string;
   __followWheelAcc?: number;
   __followStop?: () => void;
-  /** Mounts of the queue block a MutationObserver has seen. */
-  __queueBlockAppearances?: number;
+  /** Mounts of queue parts a MutationObserver has seen. */
+  __queueMounts?: number;
   /** `?waiting`: the queue items the steer dialog's answers sent. */
   __waitingDialog?: {
     readonly steered: string[];

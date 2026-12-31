@@ -5,15 +5,10 @@
  * the version menu unmounts it, and TanStack drops every callback passed to
  * `mutate` along with the observer. Thrown transport failures already survive
  * that, because they toast from the hooks. Typed refusals (`ok: false`) and
- * success confirmations do not: both arrive on the SUCCESS path, and both were
- * handled per call. Close the menu while an RPC is in flight and the outcome
- * was delivered to a component that no longer existed.
- *
- * Moving them into the hooks fixes the lifetime but creates a second problem:
- * the panel renders a refusal INLINE, anchored to the row or the header the
- * refusal is about, which is strictly better context than a toast whenever the
- * user is still looking at it. Two owners would either both fire or both stay
- * silent.
+ * success confirmations arrive on the success path and need the hook to
+ * preserve them after unmount. While the panel is visible, show refusals
+ * inline by the affected row or header to retain context without a second
+ * notification.
  *
  * So the surface is chosen by one fact - can the panel that asked still render
  * the answer - and this module is the only place that answers. Registered: that

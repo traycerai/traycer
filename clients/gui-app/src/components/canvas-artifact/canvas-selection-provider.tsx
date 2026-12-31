@@ -88,11 +88,9 @@ import {
 } from "./canvas-annotation-action";
 
 /**
- * The selection owners whose pane has focus, each with the tile it is in. Every
- * one of them hears each Escape, and of those it is for, the one that made the
- * window's selection is the one to clear it. Each owner is in it only while its
- * Escape listener is attached with its pane focused: the listener's effect
- * removes it when the pane loses focus and when the provider unmounts.
+ * When several views in a focused pane hear Escape, defer to the eligible
+ * selection owner unless a raised surface owns the key. Track each tile
+ * while its pane is focused and its listener is attached.
  */
 const focusedSelectionOwners = new Map<symbol, string | null>();
 
@@ -641,7 +639,6 @@ export function CanvasSelectionProvider(
             ? current
             : null;
         if (!yieldOpenDraft(epicId, kept !== null)) return;
-        // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         const rect = { ...point.canvas, width: 0, height: 0 };
@@ -836,7 +833,13 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        registry.setCrashed(path, status === "crashed");
+        // A board without its page can't carry a failed comment's pin.
+        if (
+          status === "ready" ||
+          status === "unavailable" ||
+          status === "crashed"
+        )
+          registry.setCrashed(path, status !== "ready");
         const bridge = registry.get(path).bridge;
         registry.update(path, {
           readyDocument:

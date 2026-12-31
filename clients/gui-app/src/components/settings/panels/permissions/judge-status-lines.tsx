@@ -38,7 +38,6 @@ const COPILOT_HARNESS_ID = providerIdToGuiHarnessId("copilot");
 
 type StatusTone = "success" | "info" | "warning";
 
-/** One status sentence, led by a dot in its role's colour. */
 function StatusLine(props: {
   readonly tone: StatusTone;
   readonly testId: string;
@@ -93,22 +92,17 @@ export function JudgeSavingLine(): ReactNode {
 }
 
 /**
- * What Automatic resolves to right now, from the host's `effective`. Silent
- * for a host too old to report it, and for a verdict that is not current.
- *
- * `effective === null` is the one line for "nothing can run": whatever the
- * blocked reason, Automatic has no judge and Auto mode asks the user.
+ * Show only a current verdict. Omit the line if effective is missing.
+ * Render null as a warning that Auto mode asks the user. The 1.0
+ * projection can also encode a working fallback as null.
  */
 export function AutomaticStatus(props: {
-  /** The CURRENT verdict about Automatic. */
   readonly record: AutoJudgeGetResponse;
   readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
   readonly copilotEnabled: boolean;
   /**
-   * Whether this host runs the judge at an effort of its own (its
-   * `autoJudge.get` line is `1.3` or later, `autoJudgeGetKnowsReasoningEffort`).
-   * Below it the host runs the model's default and the line must not name an
-   * effort the host does not apply - the composer's rule too.
+   * Before autoJudge.get 1.3 the host runs the model default, so omit effort
+   * here and in the composer.
    */
   readonly hostRunsEffort: boolean;
 }): ReactNode {
@@ -169,13 +163,8 @@ export function AutomaticStatus(props: {
 }
 
 /**
- * Automatic's model label, with the effort the host runs it at in parentheses
- * - "Grok 4.7 Build Fast (Low)". Automatic has no stored selection, so there
- * is no picked effort: the host runs its default for the model, the lowest it
- * advertises (`effectiveJudgeReasoningEffort` with `null` requested), and the
- * label resolves through that same rule so the two cannot disagree. Silent
- * about effort when there is none to name: the model advertises none, its
- * catalog has not answered, or the host predates judge efforts.
+ * Automatic stores no selection. Use the host's lowest advertised effort when
+ * supported and omit it until the catalog provides one.
  */
 function EffectiveModelLabel(props: {
   readonly row: GuiHarnessOption;
@@ -197,9 +186,8 @@ function EffectiveModelLabel(props: {
 }
 
 /**
- * The line under a picked judge that can run: who is billed, naming the
- * account only when its provider has more than one on this machine. Copilot
- * adds its measured rate.
+ * Name the billed account only for a provider with multiple accounts on this
+ * machine. Copilot also shows the measured rate.
  */
 export function PickedStatus(props: {
   readonly selection: AutoJudgeSelection;
@@ -230,10 +218,8 @@ export function PickedStatus(props: {
 }
 
 /**
- * A provider switch waiting for its models, reported on the second tile
- * whichever tile is selected, because the pending pick belongs to it: a
- * spinner while they load, and one amber line once they have answered with
- * nothing or failed. Nothing is saved until a model is known.
+ * The pending pick belongs to the second tile even when Automatic is selected.
+ * Save only once the model is known.
  */
 export function PendingSwitchLine(props: {
   readonly pending: JudgePendingSwitch;
@@ -270,10 +256,8 @@ export function PendingSwitchLine(props: {
 }
 
 /**
- * The line a provider switch dropped for having no models, or failing to load
- * them, leaves on the second tile: the same sentence the waiting switch
- * showed, kept until the picker next opens or a tile is chosen, so the tile
- * still says why nothing was saved. The switch itself is gone.
+ * Keep the empty or failed model read visible after dropping the
+ * switch, until the picker reopens or a tile is chosen.
  */
 export function DroppedSwitchLine(props: {
   readonly dropped: JudgeDroppedSwitch;
@@ -293,10 +277,9 @@ export function DroppedSwitchLine(props: {
 }
 
 /**
- * The one amber line about the stored pick: the first thing wrong with it, in
- * one sentence with one fix. `judgeWarningCause` decides; this only chooses
- * the sentence. A provider that cannot run adds that Auto mode asks until it
- * can, since those are the causes whose fix is elsewhere.
+ * Explain the first blocker. For provider and provider-disabled
+ * warnings, suggest a fix or another pick and say that Auto mode
+ * asks in the meantime.
  */
 export function JudgeWarning(props: {
   readonly cause: JudgeWarningCause;

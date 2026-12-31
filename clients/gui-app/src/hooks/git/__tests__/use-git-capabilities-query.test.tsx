@@ -15,7 +15,6 @@ const mockHostClient = {
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => mockHostClient,
 }));
 // `useGitCapabilitiesQuery` resolves its client from the `hostId` it is HANDED,

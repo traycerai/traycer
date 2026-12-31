@@ -67,11 +67,9 @@ afterEach(() => {
 });
 
 /**
- * Real-editor integration coverage for the fix round on paste/drop
- * path insertion. Mounts the actual `ComposerPromptEditor` wired to the
- * actual `useComposerHashPaste` handlers - the seam the prior pass
- * called out as untested (plain div / mocked handle would hide ProseMirror
- * ownership races, position mapping, undo grouping, and unmount liveness).
+ * Mounts the real `ComposerPromptEditor` with `useComposerHashPaste` so
+ * ProseMirror ownership, position mapping, undo grouping, and unmount
+ * liveness are exercised rather than hidden behind a mocked handle.
  */
 describe("composer path paste/drop integration (real editor)", () => {
   describe("dropped-path computer identity", () => {
@@ -982,12 +980,8 @@ function Harness({
     createComposerPickerStore(),
   );
   const editorRef = useRef<ComposerPasteEditorHandle | null>(null);
-  // The hook the chat family actually runs. Every pin in this file is about
-  // the FILE-PATH half of paste/drop - resolution, display paths, the
-  // insertion commit, ProseMirror ownership - which lives in the shared base
-  // (`useComposerPasteEvents` + `filePaths`) and is identical under either
-  // ingest. It is wired through this hook rather than the deleted base64
-  // adapter so the coverage sits on the code that ships.
+  // File-path paste/drop lives in the shared `useComposerPasteEvents` base;
+  // wiring `useComposerHashPaste` exercises it through the live chat hook.
   const paste = useComposerHashPaste(editorRef, {
     fileDrops,
     mentionRoots,

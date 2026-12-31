@@ -246,7 +246,7 @@ function SummaryEmptyState(props: {
         testId={undefined}
         variant="dots"
       />
-      <span className="text-current/70">Linking folder…</span>
+      <span className="truncate text-current/70">Linking folder…</span>
     </>
   );
 }

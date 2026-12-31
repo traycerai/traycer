@@ -6,9 +6,6 @@
  * sender's transfer list, so what these tests exercise is the production
  * correlation, the production validators and the production failure paths
  * against a real serialization boundary.
- *
- * A suite that stubbed `createMainBridgeEndpoint` would relocate every
- * invariant below into the stub.
  */
 import { stubMainCallHandlers } from "../test-support/stub-main-call-handlers";
 import { describe, expect, it, vi } from "vitest";
@@ -44,7 +41,6 @@ const DEMOTE_REQUEST = {
   update: Uint8Array.from([1]),
 };
 
-/** A materialized body whose bytes are `update`. */
 function bodyWith(
   update: Uint8Array | null,
 ): RuntimeWorkerCallResponse<"body/materialize"> {
@@ -286,10 +282,6 @@ describe("the body calls, with nothing behind them", () => {
         },
         NO_TRANSFER,
       ),
-      // `reason` is a REQUIRED field of the demote response and the stub has
-      // answered `"not-held"` since the pinned-refusal ruling; this assertion
-      // was never moved with it. `toEqual` is exact on extra keys, so the pin
-      // has been red since that commit - production was right the whole time.
     ).resolves.toEqual({
       accepted: false,
       settledBytes: 0,
@@ -314,10 +306,7 @@ describe("the body calls, with nothing behind them", () => {
       docGuid: null,
       seedMode: "full",
       hostStateVector: null,
-      // Same staleness as the demote pin above: peer presence started riding
-      // the materialize response in `f49810ed` and the stub carries it, so the
-      // not-held arm answers an empty list rather than omitting the field.
-      // Empty, not absent - there is no body here, so there is nobody in it.
+      // No body means no peers, so the required list is empty.
       awarenessFrames: [],
     });
   });
@@ -377,8 +366,6 @@ describe("bridge lifecycle", () => {
     const seen = vi.fn();
     main.onEvent(seen);
 
-    // Something else posting on the same port - the shape check is what stops
-    // it from being read as a frame.
     pair.worker.post({ hello: "world" }, NO_TRANSFER);
     pair.worker.post(null, NO_TRANSFER);
 
@@ -422,9 +409,7 @@ describe("bridge lifecycle", () => {
     });
     main.onEvent(second);
 
-    expect(() => {
-      worker.emit({ kind: "ready", protocolVersion: 1 }, NO_TRANSFER);
-    }).not.toThrow();
+    worker.emit({ kind: "ready", protocolVersion: 1 }, NO_TRANSFER);
     // The set was mutated mid-dispatch; the other listener still ran.
     expect(second).toHaveBeenCalledTimes(1);
   });

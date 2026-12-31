@@ -46,9 +46,7 @@ async function freshHome(): Promise<string> {
   return join(root, "host-home");
 }
 
-// Explicit rather than defaulted: the repo's type-safety rules ban default
-// parameters so a caller cannot silently inherit a bound it never chose - a
-// wait budget is exactly the kind of value a reader should see at the call.
+// Keep the wait budget explicit at each call site.
 async function waitForFile(path: string, maxWaitMs: number): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
@@ -451,21 +449,9 @@ describe("withUpdateContenderAdoption - structural: no record write, no handle",
     await expect(stat(updateAttemptRecordPath(hostHomeDir))).rejects.toThrow();
   });
 
-  // Finding 3 (revalidation round): the acquiring path loses authority when
-  // its lock handle releases in its own `finally`; the adopted path had no
-  // equivalent boundary, so `capabilityStates`/`issuedCapabilities` kept the
-  // capability live past the segment that issued it. A callback that
-  // captured the capability and scheduled work outliving the segment could
-  // re-verify `live` - the parent's lock is still held, which is exactly
-  // what the adopted verdict checks - and enter an actuator OUTSIDE the
-  // segment, without the inner CLI lock meant to serialize it. The fix is a
-  // `finally` that deletes both map entries on every exit path.
-  //
-  // Both tests below capture the capability from inside `run`, hold the
-  // reference past the point `withUpdateContenderAdoption` has already
-  // returned/thrown, and re-verify it against the SAME still-live parent
-  // segment - the reviewer's probe inverted: prove the escaped reference is
-  // dead, not just that a fresh capability would be.
+  // Invalidate captured capabilities on both return and throw. The parent
+  // lock stays live, so checking it alone would let delayed work mutate
+  // outside the adopted segment.
   it("an escaped capability captured on successful completion verifies dead once the segment has returned, even though the parent lock is still live", async () => {
     const hostHomeDir = await freshHome();
     let escaped: UpdateMutationCapability | undefined;
@@ -499,11 +485,6 @@ describe("withUpdateContenderAdoption - structural: no record write, no handle",
         );
         expect(adopted).toEqual({ kind: "ran", result: "adopted-ok" });
 
-        // The segment has returned. The PARENT lock (`capability`, from the
-        // outer `withUpdateContender`) is still genuinely live - only the
-        // CHILD segment ended. A callback that squirreled `escaped` away
-        // (e.g. into a timer or a detached promise chain) must find it dead
-        // here, not live.
         expect(escaped).toBeDefined();
         if (escaped !== undefined) {
           const verdict = await verifyUpdateMutationCapability(

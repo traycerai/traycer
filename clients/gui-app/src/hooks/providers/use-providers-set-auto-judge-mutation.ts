@@ -25,16 +25,9 @@ const AUTO_JUDGE_INVALIDATIONS: ReadonlyArray<keyof HostRpcRegistry & string> =
  * Chooses which classifier decides this provider's `auto`-mode approvals.
  *
  * An OPTIONAL host capability: a host that predates auto mode advertises no
- * `providers.setAutoJudge` at all. **The row that calls this gates on that
- * exact method**, and the note that used to sit here - that `nativeAutoJudge`
- * rides the same catalog minor, so the flag alone proves the write exists -
- * was a cross-method inference the registry contradicts: the setter is
- * registered `degrade: { kind: "unsupported" }`, so a host can answer the
- * catalog and not the write. `ProviderAutoJudgeSection` now reads
- * `useHostMethodSupport(hostId, "providers.setAutoJudge")` and draws a
- * read-only panel for that host instead. Scoped like every other provider
- * mutation: it writes to the host the Providers panel is showing, never the
- * app-wide one.
+ * `providers.setAutoJudge` at all. Check setter support separately because
+ * catalog support alone permits a read-only panel. Direct writes to the
+ * host shown in the Providers panel.
  *
  * Takes the `harnessId` it will write rather than reading it off each
  * `mutate()`, because a TanStack `MutationScope` is a property of the OBSERVER

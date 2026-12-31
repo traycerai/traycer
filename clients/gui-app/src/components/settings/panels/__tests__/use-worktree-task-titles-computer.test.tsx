@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => mocks.client,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => mocks.client,
 }));
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({

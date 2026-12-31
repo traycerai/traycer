@@ -339,7 +339,6 @@ function ItemCell(props: {
   }
 }
 
-/** A count that recedes at zero. */
 function Count(props: { readonly value: number }): ReactNode {
   return (
     <span className={cn(props.value === 0 && "text-muted-foreground")}>

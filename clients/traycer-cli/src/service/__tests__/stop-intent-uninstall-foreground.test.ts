@@ -15,11 +15,6 @@ import type { ForegroundHostRun } from "../../host/foreground-host-run";
 // "there's a foreground run to leave alone", null means the ordinary case
 // (unchanged behavior - the intent is written before the inner call runs, as
 // today).
-//
-// This file is RED against the CURRENT `withStopIntent.uninstall`, which does
-// not read `leaveForegroundRun` at all: it unconditionally writes the intent
-// before calling inner, and unconditionally retires it based on inner's
-// outcome via `retireIntentIfHostSurvived`.
 
 const mocks = vi.hoisted(() => ({
   writes: [] as string[],

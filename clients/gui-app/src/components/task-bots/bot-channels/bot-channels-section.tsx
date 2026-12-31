@@ -558,7 +558,6 @@ interface ChannelSectionProps {
   readonly slack: SlackRow;
   readonly github: GithubInChannels;
   readonly gitlab: GitlabChannel;
-  /** The bot in its Discord servers. */
   readonly discord: DiscordRows;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
@@ -1171,7 +1170,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
   }
   function mentionRow(
     service: MentionService,
-    /** Stands beside its switch. */
     offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;

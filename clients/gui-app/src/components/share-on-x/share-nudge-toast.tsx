@@ -8,7 +8,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { XLogo } from "@/components/share-on-x/x-logo";
 
-/** How long the toast waits on "Remind me later" before it goes by itself. */
 const SHARE_NUDGE_COUNTDOWN_MS = 10_000;
 const TICK_MS = 200;
 

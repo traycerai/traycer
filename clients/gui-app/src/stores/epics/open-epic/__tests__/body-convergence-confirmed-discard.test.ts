@@ -23,7 +23,6 @@ const USER_ID = "body-convergence-user";
 const ARTIFACT_ID = "artifact-body-convergence-discard";
 
 interface PlaceCall {
-  readonly proof: BodyTarget;
   readonly cuts: readonly RendererBodyCutRef[];
   readonly origins: readonly (OpenEpicStoreHandle | undefined)[];
   readonly signal: AbortSignal;
@@ -47,16 +46,13 @@ class FakeDestination implements BodyProgressDestination<
   private readonly demand = {};
 
   subscribe(wake: (producer: BodyProgressProducer) => void): () => void {
-    this.events.push("subscribe");
     this.listeners.add(wake);
     return () => {
-      this.events.push("unsubscribe");
       this.listeners.delete(wake);
     };
   }
 
   read(): { readonly demand: object; readonly proof: BodyTarget } {
-    this.events.push("read");
     return { demand: this.demand, proof: this.proof };
   }
 
@@ -72,7 +68,6 @@ class FakeDestination implements BodyProgressDestination<
       if (released) return;
       released = true;
       this.releases.push(lease);
-      this.events.push(`release:${lease}`);
     };
   }
 
@@ -80,10 +75,8 @@ class FakeDestination implements BodyProgressDestination<
     RendererBodyCutRef,
     BodyTarget,
     OpenEpicStoreHandle
-  >["place"] = (...[proof, cuts, signal, , getOrigin]) => {
-    this.events.push("place");
+  >["place"] = (...[, cuts, signal, , getOrigin]) => {
     this.placeCalls.push({
-      proof,
       cuts: [...cuts],
       origins: cuts.map(getOrigin),
       signal,
@@ -91,10 +84,6 @@ class FakeDestination implements BodyProgressDestination<
     // Keep the stage in flight until the registry's authorized fence aborts it.
     return new Promise<BodyProgressResult>(() => {});
   };
-
-  emit(producer: BodyProgressProducer): void {
-    for (const wake of [...this.listeners]) wake(producer);
-  }
 }
 
 function makeCut(

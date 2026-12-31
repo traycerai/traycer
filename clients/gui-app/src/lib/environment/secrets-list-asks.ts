@@ -33,7 +33,6 @@ export async function askSecretsList(
   return list;
 }
 
-/** How many times the list has been asked so far. */
 export function secretsListAsks(): number {
   return asks;
 }

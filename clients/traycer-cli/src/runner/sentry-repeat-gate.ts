@@ -5,30 +5,17 @@ import { cliHomeDir } from "../store/paths";
 import type { Environment } from "./environment";
 import { isErrnoException } from "./errors";
 
-// Per-machine repeat gate for the runner's Sentry reports.
-//
-// Every CLI invocation is a fresh process, so nothing in memory can tell a
-// repeat from a first occurrence. A command that an agent or the update path
-// re-runs on one broken machine therefore reported on every run: on 1.4.x four
-// machines sent about 560 events a day between them, each one failure.
-//
-// The first failure of a kind is reported in full. Repeats inside the window
-// are counted in a small file under the CLI home, and the count rides on the
-// next report of that kind once the window has passed.
-//
-// Fail-open by construction: a ledger that cannot be read or cannot be written
-// reports, exactly as the runner did before the gate existed. A machine whose
-// ledger stops being writable (a full disk, a home made read-only) therefore
-// has the gate off until it is writable again: every run reports, even inside
-// a window the file recorded earlier, and the counts on those reports are not
-// reliable. Concurrent invocations race on the file; the race costs at most an
-// extra report or a lost count, never a missed first report.
+// Each CLI invocation starts a fresh process. A per-machine ledger lets us
+// report the first failure of each kind, suppress repeats for an hour and
+// include the retained count in the next report. Concurrent runs can race,
+// losing counts or duplicating reports, but still report the first failure.
+// Ledger I/O failures allow reporting
+// even inside the window, so repeat counts may be unreliable.
 
 export const CLI_SENTRY_REPEAT_WINDOW_MS = 60 * 60 * 1000;
 // Dropped on write whatever their count, so a failure that stopped leaves no
 // state behind for long.
 const LEDGER_RETENTION_MS = 24 * 60 * 60 * 1000;
-// Bounds the file on a machine that fails in many different ways.
 const LEDGER_MAX_ENTRIES = 100;
 const LEDGER_FILE_NAME = "sentry-repeats.json";
 const LEDGER_VERSION = 1;
@@ -70,17 +57,8 @@ export function cliSentryRepeatLedgerPath(environment: Environment): string {
   return join(cliHomeDir(environment), LEDGER_FILE_NAME);
 }
 
-// What makes two failures "the same": the CLI code, the thrown value's name,
-// where it was thrown, and the message with its per-event values replaced.
-//
-// The code alone is too coarse: every wrapped failure is UNEXPECTED, and one
-// service code covers launchctl, systemd and schtasks. The raw message is too
-// fine: it carries ids, paths and exit codes, so every event would be its own
-// key and nothing would ever repeat. The template keeps the text a code path
-// wrote and replaces each value, so it changes only when the failure does. The
-// throw site keeps apart two different failures whose templates happen to
-// match (`Cannot read properties of undefined (reading '<q>')` from two
-// places), so one looping failure cannot hide another.
+// A code can cover many failures. Normalize event-specific values to group
+// repeats, then use the throw site to distinguish identical templates.
 export function cliSentryRepeatKey(
   code: string,
   error: unknown,
@@ -90,14 +68,9 @@ export function cliSentryRepeatKey(
   return `${code}|${name}|${stackSite(error)}|${messageTemplate(message)}`;
 }
 
-// The first stack positions of a thrown Error, `line:col` without their paths.
-// Node's own frames (`node:internal/...`) are skipped: whether the event-loop
-// frame appears depends on what else happened to be queued, child-process
-// internals end on one of two paths by timing, and their positions move with
-// the Node version. Measured, keeping them split one failure over two keys.
-// What remains is the CLI's own code, fixed for a build: a new CLI build is a
-// new key and one fresh report. Frames with no position (`<anonymous>`,
-// `Promise.all (index N)`) are skipped too. "-" when there is no stack to read.
+// Node frames vary with timing and Node version, splitting one failure across
+// keys. Keep line and column without paths. A rebuild may move those positions
+// and start a fresh window. Use "-" when no usable positions remain.
 export function stackSite(error: unknown): string {
   if (!(error instanceof Error) || typeof error.stack !== "string") return "-";
   const positions: string[] = [];
@@ -133,8 +106,6 @@ export function messageTemplate(message: string): string {
     .slice(0, MAX_TEMPLATE_LENGTH);
 }
 
-// The decision, and the ledger to write back. Pure, so the window arithmetic
-// is testable without a clock or a file.
 export function decideRepeat(
   ledger: ReadonlyMap<string, RepeatLedgerEntry>,
   key: string,
@@ -214,7 +185,7 @@ export function parseLedger(text: string): Map<string, RepeatLedgerEntry> {
   return ledger;
 }
 
-// Reads the ledger, decides, and writes it back. Never throws.
+// Report on ledger read or write errors.
 export async function recordCliFailureForSentry(
   environment: Environment,
   key: string,

@@ -68,35 +68,35 @@ import { readInstalledFloorOperands } from "../host/installed-store-formats";
 import { holdVersionOnSwapCommitted } from "../host/held-host-version";
 import { assertFreshWindowsInstallSlot } from "../installer/fresh-windows-slot";
 
-// `traycer host install [--release <version>]` - registry path (NP-4) /
-// `--from <path>` local-file path (NP-2). There is NO positional argument:
+// `traycer host install [--release <version>]` uses the registry.
+// `--from <path>` uses a local file. There is no positional argument:
 // bare `install` means latest, and a pin is spelled `--release <version>`
 // (the root `--version` collision is why it isn't `--version`). Recovery
 // text elsewhere in the CLI must use those two spellings - `host install
 // latest` is rejected by Commander as an excess argument.
 //
-// Lifecycle ordering (Tech Plan, Decision 3): stage + verify + extract
+// Staging, verification and extraction
 // happen before we touch the OS service. Only once the new bytes are
 // proven good do we stop the running host, swap the install dir, and
 // start/restart the service. If the post-swap start fails the new
 // host stays installed (no rollback) - Doctor surfaces the
 // non-readiness to the operator.
 //
-// `cli-lock` scope (Tech Plan, "Lock-scope restructure"): download,
+// To keep `cli-lock` short, download,
 // verify, and extract happen into an owner-tokened temp dir OUTSIDE the
 // lock (`stageHostInstallSource`), so a parallel Desktop window or
 // terminal can't be blocked behind a potentially-long download. Only
 // the commit (reconcile -> stop -> swap -> start -> re-reconcile,
 // `commitHostInstallSource`) runs inside the lock.
 //
-// Clean-machine bootstrap (Core Flow 1 / Flow 7): when no OS service is
+// On a clean machine, when no OS service is
 // registered yet (`priorState === "not-installed"`), the lifecycle
 // registers + starts the service post-swap so a single
 // `traycer host install` end-to-end stands up the host without
 // needing Desktop or a separate `traycer host service install` step. The
 // `--allow-self-invocation` flag is forwarded to
 // `resolveServiceCliInvocation` so dev / local-file installs that pre-
-// date the packaged CLI (NP-3) can still register a working service.
+// date the packaged CLI can still register a working service.
 //
 // Sign-in pre-flight (client/host token split): the started host reads its
 // owner from the shared credentials file, so installing while signed out
@@ -150,8 +150,7 @@ export interface HostInstallArgs {
   // service lifecycle so the pre-swap stop skips the cooperative
   // shutdown claim and kills the host process, exactly like
   // `host stop --force`. Without it a busy host denies the claim and
-  // the install aborts with `E_HOST_BUSY` - which used to have no
-  // supported escape short of `host stop --force` + reinstall.
+  // the install aborts with `E_HOST_BUSY`.
   // Mutually exclusive with `ifIdle` (one refuses on busy work, the
   // other kills it). Inert on the bytes-only path (`noServiceRegister`):
   // that path performs no stop for force to escalate.
@@ -177,11 +176,9 @@ export interface HostInstallArgs {
 /**
  * The store-format floor, BEFORE staging.
  *
- * This command is the arm the reported live downgrade took, and it has no
- * verify leg at all (`admission: "legacy-update-shadow"`, no attempt record),
- * so nothing downstream of the swap can notice that the landed host cannot
- * open this machine's chat stores. It reports `ok` over a host that then
- * crash-loops.
+ * This path has no post-swap store check or update attempt record.
+ * An incompatible host can crash on opening the stores after install
+ * reports success.
  *
  * Only an explicit `--release <semver>` can be gated here. `--from` and an
  * implicit `latest` have no version until the archive is staged or the
@@ -297,13 +294,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           args.acceptStoreFormatLoss,
         );
 
-        // `--no-service-register` must be truly bytes-only: no stop, no
-        // register/rewrite, no start - even when a service is already
-        // registered. `createServiceInstallLifecycle`'s `bootstrap: null`
-        // does not satisfy that (it still rewrites and re-loads an EXISTING
-        // registration post-swap), so this skips the service lifecycle
-        // entirely and uses the same bytes-only shape `host ensure` uses
-        // for `registerService: false`.
+        // Skip the whole lifecycle for bytes-only installs. See
+        // `noServiceRegister`.
         const handle: ServiceInstallLifecycleHandle | null =
           args.noServiceRegister
             ? null
@@ -596,14 +588,11 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             teamRecoveryPending: teamPending !== null,
           },
           human,
-          // A post-swap start that failed is a failed install to a shell: the
-          // bytes are committed but nothing is serving them, and a script that
-          // gates on the exit status (the dev-desktop loops) used to go on to
-          // report "service registered". The payload is unchanged - Desktop
-          // trusts a terminal `ok` line over a non-zero exit on both of its
-          // runners and reads `serviceLifecycle.postSwapError` exactly as before.
-          // Not `host apply`'s contract: that primitive's exit 0 answers "did the
-          // swap commit?" by design (see host-apply.ts).
+          // A failed start after the swap exits nonzero for shell callers.
+          // Desktop trusts the terminal `ok` even on a nonzero exit and
+          // reads `serviceLifecycle.postSwapError`.
+          // After a committed swap, `host apply` can still exit 0 on a
+          // failed service start (see host-apply.ts).
           exitCode:
             (handle !== null && handle.state.postSwapError !== null) ||
             (args.team !== null &&

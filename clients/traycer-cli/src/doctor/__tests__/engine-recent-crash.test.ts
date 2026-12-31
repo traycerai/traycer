@@ -271,12 +271,8 @@ describe("runDoctor RECENT_CRASH_MARKERS recovery", () => {
     expect(crash).toBeUndefined();
   });
 
-  // On Windows, a requested stop is recorded as `killed` with the
-  // handle-bound kill's exit CODE and no signal - the same shape `persistChildExit`
-  // now writes for the arm this doctor rule must not flag. `isFatalSignal`
-  // (which `lastCrashMarker` gates on) is false for an undefined signal, so
-  // this marker never becomes a crash to begin with; this pins that the doctor
-  // rule agrees.
+  // A requested Windows stop records a killed exit code without a signal.
+  // The missing signal cannot satisfy the fatal-signal check.
   it("does not treat a Windows requested-kill (killed+code, no signal) as a crash marker", async () => {
     stageQuietHost([
       {

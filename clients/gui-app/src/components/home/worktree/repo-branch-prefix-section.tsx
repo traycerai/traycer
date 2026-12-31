@@ -27,8 +27,7 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 const SET_REPO_BRANCH_PREFIX_METHOD = "worktree.setRepoBranchPrefix";
 
 /**
- * The "Branch prefix" section of the Environment dialog - the layered-setting
- * redesign of the old unlabeled-switch card.
+ * Branch prefix settings in the Environment dialog.
  * Users configure a PREFIX only; the full worktree branch
  * is always `prefix + generated name`, shown as a compact preview (prefix
  * emphasized, tail muted). Always targets `workspacePath` - the exact source
@@ -199,10 +198,8 @@ export function RepoBranchPrefixSection(props: {
     setSaveFailedNote(null);
   }, [saveMutation.isPending]);
 
-  // Registers/unregisters `cancelEditing` with the containing dialog so its
-  // `onEscapeKeyDown` can reach it - see the `onEditingCancelAvailable` doc
-  // comment above. Destructured to a local so the effect's dependency array
-  // can name it directly instead of deep-reading `props.x`.
+  // Register cancelEditing for the dialog's Escape handler while editing. Track
+  // the callback directly in the effect dependencies.
   const { onEditingCancelAvailable } = props;
   useEffect(() => {
     onEditingCancelAvailable(mode === "editing" ? cancelEditing : null);
@@ -317,12 +314,6 @@ export function RepoBranchPrefixSection(props: {
   );
 }
 
-/**
- * The priority-ordered body selection documented on {@link
- * RepoBranchPrefixSection} above, split out purely to keep that component's
- * own cyclomatic complexity down - every input here is already resolved by
- * the caller, so this is a straight dispatch with no independent state.
- */
 function selectBranchNamingBody(input: {
   readonly supported: boolean;
   readonly repoState: RepoBranchPrefixState;

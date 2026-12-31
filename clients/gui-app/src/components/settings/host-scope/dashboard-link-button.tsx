@@ -3,10 +3,6 @@ import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDashboardPageOpener } from "@/components/settings/host-scope/use-dashboard-page-opener";
 
-/**
- * A button that opens one of the account's dashboard pages
- * (`useDashboardPageOpener`); nothing is offered with no shell.
- */
 export function DashboardLinkButton(props: {
   readonly page: (signInUrl: string) => string;
   readonly label: string;

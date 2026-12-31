@@ -908,7 +908,6 @@ describe("ArtifactPanelSearchShell", () => {
       tabId: DEFAULT_TAB_ID,
       epicId: DEFAULT_EPIC_ID,
     });
-    // The whole point of the rework: browse mode spends zero rows on search.
     expect(screen.queryByLabelText("Search artifacts")).toBeNull();
     expect(screen.getByTestId("tree-stub")).toBeTruthy();
   });

@@ -110,9 +110,6 @@ export const UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY = "unary.hostIdempotencyKey";
  * its own bearer. A host advertises the name on `openAck`; a client opts in
  * by listing the same name on `open`. Either side omitting it keeps the
  * one-request socket.
- *
- * Capability names are semantic versions. A different session rule needs a
- * new name; this string must never be redefined in place.
  */
 export const UNARY_CAPABILITY_PERSISTENT_SESSION = "unary.persistentSession";
 export const UNARY_CAPABILITY_SHUTDOWN_REFUSAL = "unary.shutdownRefusal";
@@ -128,9 +125,7 @@ export const UNARY_CAPABILITY_GRACEFUL_SHUTDOWN = "unary.gracefulShutdown.v1";
  * ONE DEFINITION, imported by both sides. The host builds its message from
  * this constant; the renderer's `isIdempotencyKeyReuseConflict` matches it
  * case-insensitively, by substring, so a reworded prefix or a wrapped message
- * still lands. It used to be a string literal written out twice in two repos
- * with a docblock on each pointing at the other - a coupling nothing could
- * fail on when one side was reworded.
+ * still lands.
  *
  * THIS IS NOW THE FALLBACK, not the contract. The wire answer is the
  * `IDEMPOTENCY_KEY_REUSE` error code; this fragment only recognises hosts that
@@ -148,8 +143,7 @@ export const IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT =
  * Client-to-host capability for the first write-path command contract.
  *
  * A host may emit write-path-specific typed errors only after the caller
- * advertises this name. As with every capability name, changed semantics get
- * a new name instead of silently widening this contract.
+ * advertises this name. Give changed semantics a new capability name.
  */
 export const CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1 = "epic.writePath/1";
 
@@ -633,30 +627,17 @@ export const fatalErrorDetailsSchema = z.object({
   reason: z.string(),
   incompatibleMethods: z.array(incompatibleMethodDetailsSchema).nullable(),
   upgradeGuidance: incompatibilityUpgradeGuidanceSchema.nullable(),
-  // Additive/optional: an older host omits it, so a newer client parsing an
-  // older host's frame reads `undefined` (not retryable). Set `true` only for
-  // transient host-side rejections (e.g. a JWKS fetch or post-open frame
-  // timeout) that the client recovers from with plain reconnect backoff, not
-  // credential revalidation.
   retryable: z.boolean().optional(),
   localStoreRemedy: z.string().min(1).optional(),
-  // Additive/optional, same rule as `retryable`: absent from every host that
-  // predates the restart tombstone, and stripped by every client that does.
   restartIntent: hostRestartIntentSchema.optional(),
   finalStop: z
     .object({ hostInstanceId: hostInstanceIdSchema })
     .optional()
     .catch(undefined),
-  // Additive/optional, same rule again: absent from every host that predates
-  // the compatibility-epoch gate, and stripped by every client that does -
-  // which is exactly the population this rejection is aimed at, so the
-  // envelope's `reason` carries the whole remedy on its own.
+  // Older clients strip this field, so `reason` must give the full remedy.
   clientCompatibilityRequirement:
     clientCompatibilityRequirementSchema.optional(),
   doorReason: doorReasonWireFieldSchema,
-  // Additive/optional, same rule as `retryable`: why Traycer cloud could not
-  // open a task on an `EPIC_NOT_FOUND`. An older pool omits it and an older
-  // client strips it, and both read as today's refusal.
   taskUnavailable: z
     .enum(["not-in-cloud", "old-format", "capacity", "needs-newer-app"])
     .optional(),
@@ -756,10 +737,6 @@ export const hostResponseErrorSchema = z.object({
   holdersRevision: holdersRevisionWireFieldSchema,
   // `ENVIRONMENT_WRITE_STALE`'s detail; sanitized to absent like `holders`.
   staleWrite: staleWriteWireFieldSchema,
-  // A persistent-session request whose bearer check failed transiently
-  // (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`
-  // carries on the open frame). Absent on every other envelope, including
-  // a permanent `UNAUTHORIZED` and any host that predates the field.
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
   restartIntent: z

@@ -164,7 +164,6 @@ export function readSearchPathsResponseForSource(
 ): WorkspaceSearchPathsView | null {
   if (response === undefined || response.epicId !== epicId) return null;
   if ("kind" in source) {
-    // The artifact response branch is the one carrying `source` (vs `root`).
     if (!("source" in response)) return null;
   } else if (!("root" in response) || response.root !== source.root) {
     return null;

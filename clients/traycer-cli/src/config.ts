@@ -4,14 +4,9 @@
  * Flat config object: source always holds the DEV values; the deploy script
  * (scripts/set-deploy-target.cjs) rewrites the `environment` field + the
  * literal values in place for staging/production builds, then reverts.
- * The registry and trust root are never read from `process.env`. The two
- * backend base URLs have ONE dev-gated env override (`TRAYCER_DEV_*_BASE_URL`,
- * validated loopback-only in `@traycer-clients/shared/platform/dev-backend-urls`)
- * so the internal `make dev-desktop` orchestrator can point a source run at
- * its per-slot local backend without mutating this file. Shipped builds bake
- * a non-`"dev"` environment, which makes that lookup dead code - a hostile
- * or stray runtime environment cannot repoint them, and even a dev build can
- * only be pointed at the local machine.
+ * Environment variables cannot override the registry or trust root. Backend
+ * overrides require a dev build and default to loopback for per-slot stacks.
+ * HTTP origins allow explicit private LAN opt-in. Relay stays loopback-only.
  */
 
 import {
@@ -77,8 +72,7 @@ const bakedConfig = {
   hostTrustedMldsaPubkeys: [] as readonly string[],
 };
 
-// The dev-gated backend URL overrides resolve once, at module init, so every
-// command in this process sees one consistent value.
+// Server and relay read overrides on access. Authn and cloud UI read at load.
 export const config = {
   ...bakedConfig,
   get serverBaseUrl(): string {

@@ -4,7 +4,6 @@ import type { ExternalToast } from "sonner";
 import type { BatchDeleteItemResult } from "@traycer/protocol/host/epic/unary-schemas";
 
 interface CapturedToast {
-  readonly message: ReactNode;
   readonly description: unknown;
 }
 
@@ -17,8 +16,8 @@ const toastCalls = vi.hoisted(() => ({
 vi.mock("sonner", () => {
   const capture =
     (bucket: CapturedToast[]) =>
-    (message: ReactNode, options: ExternalToast | undefined): string => {
-      bucket.push({ message, description: options?.description });
+    (_message: ReactNode, options: ExternalToast | undefined): string => {
+      bucket.push({ description: options?.description });
       return "toast";
     };
   return {
@@ -37,25 +36,9 @@ import {
   withSkippedWorktreeCleanup,
 } from "@/hooks/epic/use-epic-batch-delete-mutation";
 
-/**
- * The delete toast's DESCRIPTION - the host's own reason for the rows it
- * refused.
- *
- * Counting the failures and dropping `errorMessage` was the gap this pins: a
- * batch the host refuses because its local store will not open is exactly the
- * case where the reason is the whole message, and it rendered as a bare
- * "Couldn't delete task." with nothing to act on. Three of the host's four
- * local-store refusal paths already carry their remedy as data; this is the one
- * that carries it per ROW, in `results[].errorMessage`.
- *
- * Asserted through `epicDeleteToastParts` and `emitTaskDeleteSummaryToast`
- * rather than through the mutation. The mutation needs a host client, a router
- * and a worktree-cleanup stream transport, and a scaffold that large between
- * the assertion and the copy would be asserting the scaffold. Both functions
- * are pure in their inputs; the second reaches the real `joinToastDetails` and
- * the real `emitEpicDeleteToast`, so the sonner calls below are the ones
- * production makes.
- */
+// For batch deletion, local-store refusals carry the remedy in each row's
+// errorMessage. Exercise the real toast emitter directly to check the
+// description without setting up host, router and worktree transports.
 
 const REFUSAL =
   "Traycer can't open this device's local store, so nothing was deleted. Quit the other Traycer on this machine, then rebind.";
@@ -121,9 +104,6 @@ describe("the delete toast's description carries the host's reason", () => {
   });
 
   it("shows no reason at all beyond two distinct ones", () => {
-    // The cap is against the DISTINCT count, which is the number a reader
-    // actually sees - so it only bites on a genuinely heterogeneous batch, and
-    // never on the whole-batch refusal above however many rows it refused.
     const parts = partsFor(
       [
         failure("epic-1", "One."),
@@ -134,8 +114,6 @@ describe("the delete toast's description carries the host's reason", () => {
     );
 
     expect(parts.detail).toBeNull();
-    // The count line still explains that something failed; it is the REASON
-    // that is withheld, not the failure.
     expect(parts.message).toBe("Couldn't delete 3 tasks.");
   });
 
@@ -157,8 +135,6 @@ describe("the delete toast's description carries the host's reason", () => {
   });
 
   it("keeps the reason on a PARTIAL batch, where the message is a tally", () => {
-    // The warning arm. Its message counts, so without the detail the toast
-    // says "1 failed" and never says why.
     const parts = partsFor([failure("epic-2", REFUSAL)], [success("epic-1")]);
 
     expect(parts.level).toBe("warning");

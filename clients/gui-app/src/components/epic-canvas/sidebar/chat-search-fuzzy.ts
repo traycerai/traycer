@@ -1,21 +1,5 @@
 /**
- * Fuzzy title matching for the Epic sidebar's agent (chat) panel search, and
- * for the titles the task panel's Bots search matches.
- *
- * Deliberately UNLIKE artifact search, which is a host RPC that greps the
- * on-disk artifact mirror and returns ranked hits with content snippets. An
- * agent's searchable text is its title and nothing else - the sidebar already
- * holds every title it renders - so this is a local Fuse pass with no request,
- * no loading state, and no way to fail.
- *
- * The output is a visible-id SET, not a result list: matches feed the same
- * visible-id plumbing the interface/ownership filters use, so the
- * tree itself narrows and every row keeps its live chrome (progress icon,
- * notification indicators, archive/share menus, drag-drop). See
- * `epic-sidebar-filter.ts` for that plumbing.
- *
- * Lives apart from `epic-sidebar-chat-search.tsx` so the component file keeps
- * exporting only components (Fast Refresh).
+ * Match Bots titles locally with Fuse, using titles already held in memory.
  */
 import Fuse, { type IFuseOptions } from "fuse.js";
 

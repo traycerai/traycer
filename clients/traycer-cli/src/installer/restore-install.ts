@@ -10,11 +10,14 @@ import {
   type HostInstallRecord,
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
-import { hostInstallDir } from "../store/paths";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { hostInstallDir, hostInstallRecordPath } from "../store/paths";
 import { listAsideDirsNewestFirst } from "./aside-dirs";
 import { currentInstallArch, currentInstallPlatform } from "./install";
 import { renameWithRetry } from "./rename-retry";
 import { flushRename } from "./flush-tree";
+
+export type InstallRecoveryPolicy = "preserve" | "newest-whole";
 
 export type InstallRestoreOutcome =
   /** No earlier install lies beside `install/`. */
@@ -53,18 +56,34 @@ export type InstallRestoreOutcome =
 export async function restoreInstallFromAside(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<InstallRestoreOutcome> {
   const installDir = hostInstallDir(environment);
   const asides = await listAsideDirsNewestFirst(installDir, "old-");
   if (asides.length === 0) return { kind: "no-aside" };
-  const placed = await inspectInstall(installDir, installDir);
+  const placed = await inspectInstall(installDir, installDir, policy);
   if (placed.state === "whole") return { kind: "intact" };
-  if (placed.state === "unread") return { kind: "unread" };
+  if (placed.state === "unread") {
+    if (policy === "preserve") return refuseInstallRecovery(environment);
+    return { kind: "unread" };
+  }
   let unreadAside = false;
   for (const aside of asides) {
-    const candidate = await inspectInstall(aside, installDir);
-    if (candidate.state === "unread") unreadAside = true;
+    const candidate = await inspectInstall(aside, installDir, policy);
+    if (candidate.state === "unread") {
+      if (policy === "preserve") return refuseInstallRecovery(environment);
+      unreadAside = true;
+    }
     if (candidate.state !== "whole") continue;
+    // A later refusal cannot undo a rename: the next pass would accept
+    // the promoted version as the installed one.
+    if (
+      policy === "preserve" &&
+      placed.version !== null &&
+      placed.version !== candidate.version
+    ) {
+      return refuseInstallRecovery(environment);
+    }
     if (await pathExists(installDir)) {
       await renameWithRetry(
         installDir,
@@ -81,7 +100,18 @@ export async function restoreInstallFromAside(
       unreadAside,
     };
   }
+  if (policy === "preserve") return refuseInstallRecovery(environment);
   return { kind: unreadAside ? "unread" : "none-usable" };
+}
+
+export function refuseInstallRecovery(environment: Environment): never {
+  const path = hostInstallRecordPath(environment);
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message: `host install record ${path} is invalid; refusing to overwrite`,
+    details: { path },
+    exitCode: 1,
+  });
 }
 
 type InspectedInstall =
@@ -96,15 +126,15 @@ type InspectedInstall =
 async function inspectInstall(
   dir: string,
   installDir: string,
+  policy: InstallRecoveryPolicy,
 ): Promise<InspectedInstall> {
   let record: HostInstallRecord | null;
   try {
     record = await readHostInstallRecordAtPath(join(dir, "install.json"));
   } catch (cause) {
-    // Half a file is damage, and so is no file where one belongs. A record
-    // this version cannot make sense of may come from a newer one, and is no
-    // more damage than a refused read.
-    return cause instanceof SyntaxError || isNoFileError(cause)
+    // A partial record can hide a version that must be preserved.
+    return (cause instanceof SyntaxError && policy === "newest-whole") ||
+      isNoFileError(cause)
       ? { state: "damaged", version: null }
       : { state: "unread" };
   }
@@ -113,11 +143,11 @@ async function inspectInstall(
     record.platform !== currentInstallPlatform() ||
     record.arch !== currentInstallArch()
   ) {
-    return { state: "damaged", version: null };
+    return { state: "damaged", version: record?.version ?? null };
   }
   const executable = relative(installDir, record.executablePath);
   if (executable.startsWith("..") || isAbsolute(executable)) {
-    return { state: "damaged", version: null };
+    return { state: "damaged", version: record.version };
   }
   const state = await executableState(
     join(dir, executable),

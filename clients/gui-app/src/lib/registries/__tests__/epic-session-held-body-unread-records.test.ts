@@ -110,10 +110,7 @@ async function pauseEnds(opened: Opened): Promise<void> {
 
 function isHeldForRecords(epicId: string, artifactId: string): boolean {
   const state = __getOpenEpicRegistryForTests().peek(epicId)?.store.getState();
-  if (state === undefined) return false;
-  const map: unknown = Reflect.get(state, "heldForRecordsByArtifactId");
-  if (typeof map !== "object" || map === null) return false;
-  return Reflect.get(map, artifactId) === true;
+  return state?.heldForRecordsByArtifactId[artifactId] === true;
 }
 
 /** Whether the person may type in the document they see. */

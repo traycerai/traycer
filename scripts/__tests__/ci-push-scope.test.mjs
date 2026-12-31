@@ -14,7 +14,6 @@
 import { spawnSync } from "node:child_process";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -390,14 +389,9 @@ it("compares a pull request against the merge base, not the base branch's tip", 
 
 // ONE `[[ ]]` test of `$1` against a pattern, and nothing else on the line.
 //
-// The whole form is whitelisted, not a list of banned openers, because the
-// banned list kept being one shape short: first `$(cmd)`; then
-// `[[ a ]] || cmd || [[ b ]]`, which ends in `]]` like a single test; then
-// `[[ -e <(cmd) ]]`, where process substitution runs a command with no `$(` in
-// sight; then `[[ $1 -eq 0 ]]`, where an arithmetic comparison evaluates its
-// operand recursively, so the path `a[$(cmd)]` runs `cmd` with nothing
-// suspicious in the source line at all. Each of those was a real execution
-// under bash 3.2.
+// Validate the entire form. In Bash 3.2 a second test, process substitution
+// or recursive arithmetic evaluation of a path can run commands even when
+// a check for command substitution passes.
 //
 // So the operator must be `=~` or `==` - a pattern match, which evaluates
 // nothing - the left side must be `$1` or `! $1`, and the pattern itself may
@@ -461,9 +455,7 @@ it("decides every path by pattern alone, with nothing in it that can fail", () =
   }
 });
 
-// The guard above is only worth having if it rejects the shapes that would run
-// something. Each of these was found to execute under bash 3.2 while passing an
-// earlier version of it.
+// These forms can execute commands under Bash 3.2.
 it("rejects every bracket-test line that would run a command", () => {
   for (const line of [
     "[[ $(printf '%s' \"$1\") =~ ^protocol/ ]]",
@@ -513,7 +505,6 @@ describe("usage", () => {
   });
 
   it("is executable, so a workflow step can run it by path", () => {
-    expect(existsSync(SCRIPT)).toBe(true);
     expect(spawnSync("test", ["-x", SCRIPT]).status).toBe(0);
   });
 });

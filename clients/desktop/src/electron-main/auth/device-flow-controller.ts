@@ -16,30 +16,17 @@ import {
 import { log } from "../app/logger";
 
 /**
- * Main-process owner of the OAuth 2.0 Device Authorization Grant (RFC 8628)
- * attempt: it runs `/device/authorize` AND the `/device/token` poll loop here,
- * NOT in the renderer. Two reasons (Findings 7 & 9):
+ * Main runs RFC 8628 authorization and polling because CORS blocks the renderer
+ * origin. After sleep, the poll loop checks expiry before sending another
+ * request.
  *
- *   1. CORS-safe - the authn endpoints don't allow the renderer origin, so a
- *      renderer fetch would be blocked; running in main sidesteps that.
- *   2. The loop survives renderer window close / sleep. The whole machine
- *      sleeping just pauses main with everything else; on resume the loop
- *      continues. A window that *closes* is handled by the IPC layer cancelling
- *      the attempt (it watches the owner `webContents`), so no 10-minute poll
- *      ever leaks.
- *
- * The renderer only observes the terminal `DeviceFlowResultPayload`. Cancellation
- * (supersede / sign-out / dispose / window-close) aborts the attempt; an aborted
- * attempt delivers NOTHING - the renderer has already moved on.
- *
- * Cancellation reaches the wire (Finding 7): the attempt's `AbortSignal` is
- * threaded into `pollDeviceToken`, so aborting an attempt (supersede / sign-out
- * / dispose / window-close) cancels the in-flight `/device/token` request, not
- * just our await of it. Each poll also carries a per-request timeout so a
- * black-holed connection can't outlive the interval. The window where the
- * server still mints an unused refresh token after a redirect won locally - if
- * the socket-cancel races the server's commit - is therefore minimized but not
- * fully eliminable until the deferred per-credential (`jti`) revocation phase.
+ * After authorization the renderer receives only the terminal poll result.
+ * Explicit cancellation, owner close or IPC disposal stops polling without
+ * delivering a result.
+ * The attempt signal aborts the in-flight `/device/token` request, though
+ * the server can still mint an unused refresh token if its commit races
+ * cancellation. Each token poll times out after the longer of the current
+ * poll interval and the shared default (30 seconds).
  */
 export interface DeviceFlowAuthorizationPayload {
   readonly userCode: string;
@@ -195,11 +182,9 @@ export class DeviceFlowController {
   }
 
   /**
-   * Nudges the named attempt's loop to poll `/device/token` immediately,
-   * collapsing the remaining interval wait. Idempotent and best-effort: a no-op
-   * for an unknown/settled attempt, or when a poll is already on the wire (the
-   * next interval sleep is simply skipped). Driven by the browser-return deep
-   * link so an approval is picked up at once instead of waiting out `interval`.
+   * Browser return wakes the poll immediately to pick up approval. If a
+   * request is in flight, the nudge skips the next sleep instead. Unknown
+   * or settled attempts are ignored.
    */
   pollNow(attemptId: string): void {
     this.attempts.get(attemptId)?.waker.wake();
@@ -275,12 +260,8 @@ async function runDevicePollLoop(
     if (isDeviceExpired(schedule, Date.now())) {
       return { kind: "expired" };
     }
-    // Re-check currency immediately before dispatching, and stop waiting for an
-    // in-flight poll the moment the attempt is superseded. The attempt `signal`
-    // is threaded into the request so an abort/supersede actually cancels the
-    // in-flight `/device/token` socket (not just stops awaiting it), and a
-    // per-request timeout bounds a stalled connection so it can't outlive the
-    // interval.
+    // Check cancellation and expiry before dispatch. Abort the request and
+    // stop waiting even if fetch has yet to settle.
     const poll = await raceAbort(
       pollDeviceToken(authnBaseUrl, authorization.deviceCode, "desktop", {
         signal,
@@ -292,9 +273,8 @@ async function runDevicePollLoop(
       return "aborted";
     }
     if (poll.kind === "network-error") {
-      // The poll loop retries these silently, so a sign-in that never
-      // completes said nothing about why. Same rendering as the authorize
-      // line: fixed words and a status number only.
+      // Retries are silent in the UI. Log the failure category and applicable
+      // status or transport code once per run of identical failures.
       const failure = describeDeviceRequestFailure(poll.cause);
       if (failure !== lastLoggedFailure) {
         log.warn(`[device-flow] poll failed cause=${failure}`);
@@ -392,7 +372,6 @@ function sleep(
     const onAbort = (): void => settle(false);
     const timer = setTimeout(() => settle(true), ms);
     signal.addEventListener("abort", onAbort, { once: true });
-    // A browser-return nudge collapses the remaining wait into an immediate poll.
     waker.arm(() => settle(true));
   });
 }

@@ -663,10 +663,8 @@ describe("accumulatedSummarySetComplete", () => {
       }),
     ).toBe(false);
 
-    // The other direction, so this cannot pass by calling everything
-    // incomplete: a chat with genuinely no accumulated changes assembles
-    // nothing and IS complete, unseated and zero-count though it looks
-    // identical in every other field.
+    // A truly empty chat sends no chunks. Waiting for one would block
+    // consumers forever, so zero counts can be complete without assembly.
     expect(
       accumulatedSummarySetComplete({
         windowed: true,
@@ -700,21 +698,6 @@ describe("accumulatedSummarySetComplete", () => {
         assemblyStarted: false,
       }),
     ).toBe(false);
-  });
-
-  it("is complete on an EMPTY set even before a chunk arrives", () => {
-    // The bound. A host with nothing accumulated streams no chunks at all, so
-    // gating on a chunk that will never come would hold every consumer of an
-    // empty set open forever.
-    expect(
-      accumulatedSummarySetComplete({
-        windowed: true,
-        hostChangeCount: 0,
-        deliveredSummaryCount: 0,
-        generationSeated: false,
-        assemblyStarted: false,
-      }),
-    ).toBe(true);
   });
 
   it("is complete on the legacy line, which has no stream", () => {

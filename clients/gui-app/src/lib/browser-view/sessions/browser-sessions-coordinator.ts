@@ -198,9 +198,7 @@ export interface BrowserSessionsState {
    * `actionAck` and rejects on a refusal (the tab is bound in another window,
    * the session is closing) or on {@link ATTACH_TAB_TIMEOUT_MS}.
    *
-   * Nothing calls it yet; the tile does in the multi-window states step. It
-   * lives here rather than on the stream client because the correlation - a
-   * request id, a pending entry, a timeout - is the coordinator's job.
+   * The coordinator tracks the pending request by ID and handles its timeout.
    */
   readonly attachTab: (tabId: string) => Promise<void>;
   /**
@@ -227,11 +225,8 @@ export interface BrowserSessionsState {
  * into a single coordinator. Two scopes on one host and identity are two
  * inventories and therefore two streams; that is the point of the key.
  *
- * On the desktop the SOCKET is not here: main owns it, and this coordinator
- * holds the UX projection of it (browser-security-hardening H10). What the
- * coordinator kept is exactly what it is for - which streams should exist, the
- * session inventory it renders, and the user-initiated tab requests with the
- * request correlation they need.
+ * On desktop, main owns the socket. The renderer manages stream demand,
+ * displays the inventory and correlates tab requests with their replies.
  */
 export interface BrowserSessionsOwner {
   readonly hostId: string;
@@ -304,8 +299,7 @@ function selectBrowserSessionsPresenters(
       viewTabId: presentation.viewTabId,
       navigateNested: candidate.navigateNested,
     };
-    // Focused beats merely visible beats hidden - as a chain, because a
-    // nested ternary is the one shape the lint config refuses.
+    // Prefer focused, then visible, then hidden. Lint forbids nested ternaries.
     let priority = 2;
     if (presentation.focused) priority = 0;
     else if (presentation.visible) priority = 1;
@@ -322,12 +316,8 @@ function selectBrowserSessionsPresenters(
 /**
  * Can this client materialize an Electron tab on `hostId`?
  *
- * The client half of the host's `isCoLocatedLifecycleCandidate`: a native
- * `browserView` bridge to place the tab in, and a host that is THIS machine's
- * own - the host refuses the lifecycle election otherwise, and the transport
- * vantage it actually decides on (`local-ws`) is exactly the one a client in
- * that position reaches it over. A GUI attached to a remote host is a pure
- * viewer, however capable its own shell is.
+ * Placement requires a native browserView and either our own host or an
+ * accepted remote desktop. The host separately elects a lifecycle owner.
  *
  * Deliberately NOT gated on the stream handshake having completed:
  * `electronTabLifecycleReady` is per connection, and a surface asking whether
@@ -466,12 +456,8 @@ const browserSessionsRegistryListeners = new Set<() => void>();
  * The registry key every consumer acquires by: the stream key's own encoding,
  * computed BY that encoder rather than re-spelled here.
  *
- * `browserSessionsStreamKeyId` exists because main and the renderer used to
- * spell this separately, and a third spelling would reopen exactly the drift
- * it closed - a coordinator and the main-process stream it drives have to be
- * named identically on both sides of the desktop's IPC, and the encoding is
- * load-bearing (it flattens the scope, because `JSON.stringify` would
- * otherwise let two orderings of one scope literal become two keys).
+ * Main and renderer must use the same key across IPC. The encoder flattens
+ * scope so property order cannot change the JSON key.
  */
 export function browserSessionsCoordinatorKey(
   scope: HostResourceScope,
@@ -567,10 +553,7 @@ export function acquireBrowserSessionsCoordinator(args: {
  * Every failed coordinator is re-asked here, not only the cap-refused ones,
  * because a release genuinely frees a slot and any of them may now fit.
  *
- * This used to rest on "a release is a discrete gesture in the UI rather than
- * something a retry can produce, so the sweep cannot re-trigger itself however
- * the retries land". That is no longer true, in two ways that compose:
- *
+ * Two paths can lead back to release during a retry sweep.
  *   - The always-mounted tombstone recovery bridge reaches this edge on its
  *     own. `LANDING_BROWSER_RECOVERY_HOST_CAP`'s docblock says so outright: a
  *     release happens "when its tombstones drain, and, since the rotation
@@ -586,11 +569,8 @@ export function acquireBrowserSessionsCoordinator(args: {
  * So the sweep can feed itself: exactly the failure
  * {@link retryCapRefusedCoordinators} refuses to risk - "two undialable hosts
  * would each free a slot the other's failure swept on, forever" - reached from
- * the other edge. Unbounded nested updates surface as React error #185
- * ("maximum update depth exceeded"), which takes the window down to the crash
- * card. A staging machine with three undialable remote devices hit #185
- * repeatedly and stopped once they were dialable again; that is the
- * correlation this was derived from, not an observed loop.
+ * the other edge. Unbounded nested updates can crash the window with React
+ * error #185 (maximum update depth exceeded).
  *
  * `sweptSinceFailure` restores a bound without narrowing what a release may
  * revive: each coordinator is re-asked at most ONCE per failure episode, so a
@@ -770,6 +750,20 @@ export function browserSessionAcrossCoordinators(
     if (coordinator.scope.kind !== "epic") continue;
     const session = coordinator.state.items.find(
       (item) => item.sessionId === sessionId,
+    );
+    if (session !== undefined) return session;
+  }
+  return null;
+}
+
+/** As {@link browserSessionAcrossCoordinators}, for the session holding `tabId`. */
+export function browserSessionOfTabAcrossCoordinators(
+  tabId: string,
+): BrowserSessionInfo | null {
+  for (const coordinator of browserSessionsCoordinators.values()) {
+    if (coordinator.scope.kind !== "epic") continue;
+    const session = coordinator.state.items.find((item) =>
+      item.tabs.some((tab) => tab.tabId === tabId),
     );
     if (session !== undefined) return session;
   }
@@ -1433,7 +1427,6 @@ function createBrowserSessionsCoordinator(args: {
     scope: args.scope,
     captureTabPreview,
     askMainAgain: () => session?.askMainAgain(),
-    // Starts connecting, so there is no failure episode to have swept yet.
     sweptSinceFailure: false,
     state: {
       hostId: args.owner.hostId,

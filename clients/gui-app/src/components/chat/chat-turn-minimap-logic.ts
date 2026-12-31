@@ -1,9 +1,4 @@
 import {
-  isWrittenByPerson,
-  outsideCategory,
-} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
-import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import {
   isPersonReactionEntry,
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
@@ -14,6 +9,7 @@ import {
   resolveMinimapTrackTopStyle,
 } from "@/components/minimap/minimap-track-geometry";
 import type { MinimapListEntry } from "@/components/minimap/minimap-list-card";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { CHAT_TRANSCRIPT_RAIL_ROOM_REM } from "@/components/chat/chat-transcript-column";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -21,15 +17,11 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 /**
  * Whether the turn minimap mounts at all.
  *
- * A hidden minimap unmounts on a desktop viewport, exactly as before the phone
- * tile bar existed - the rail is the only consumer there, so nothing is left
- * to publish an outline for. On a phone viewport it stays mounted and
- * suppresses only its own rail, because the tile bar's button reads the
- * outline it registers and that button deliberately ignores the region's
- * `shown` value.
+ * A hidden desktop rail can unmount. On phones the tile bar still reads
+ * the outline regardless of `shown`, so keep publishing it.
  *
- * A bot's channel and its threads mount it under the same rule: there the rail
- * lists the members' messages, the same human rows it lists in an agent chat.
+ * A bot's channel and its threads mount it under the same rule, and list the
+ * same rows an agent chat does (`isViewerTypedRow`).
  */
 export function shouldMountChatTurnMinimap(input: {
   readonly hasContent: boolean;
@@ -385,7 +377,7 @@ export function compactChatTurnMinimapPreview(
 }
 
 /**
- * One rail entry: a human-sent turn, and the row span it covers.
+ * One rail entry: a message the viewer typed, and the row span it covers.
  *
  * `rowIndex` / `endRowIndex` are LIST indexes - what `positionAtIndex` takes -
  * and not transcript ordinals, which on the windowed line differ wherever a
@@ -398,81 +390,70 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
 }
 
 /**
- * Whether the index says an unloaded user row is a service's event. Its `end`
- * can be a service's notice, an answer to a request or a person's message the
- * agent never got, and an older host says nothing: those rows are known once
- * they load.
+ * Whether a person typed this message in Traycer: not another agent, not a
+ * connected service (nor a person writing in one), and not a reaction, which
+ * is a mark under a bot's message.
  */
-function isServiceEventEntry({ outside }: RowSkeletonEntry): boolean {
-  return outside?.kind === "arrival" && !isWrittenByPerson(outside.category);
-}
-
-/**
- * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
- * person's reaction is no turn of theirs: it is a mark under a bot's message.
- * Nor is an event a connected service sent, though its row has the user role.
- * Answerable for unhydrated rows too: the skeleton carries `role`,
- * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
- * body has not arrived (see `row-skeleton.ts`).
- */
-function isHumanUserRow(row: TranscriptListRow): boolean {
-  if (row.kind === "hydrated") {
-    const { role, agentSenderInfo, externalMessage } = row.model;
-    return (
-      role === "user" &&
-      agentSenderInfo === null &&
-      (externalMessage === undefined ||
-        isWrittenByPerson(outsideCategory(externalMessage))) &&
-      personReactionOfRow(row.model) === null
-    );
-  }
-  if (row.kind === "fold") return false;
+function isTypedInTraycer(model: ChatMessageModel): boolean {
   return (
-    row.entry !== null &&
-    row.entry.role === "user" &&
-    row.entry.sentByAgent !== true &&
-    !isServiceEventEntry(row.entry) &&
-    !isPersonReactionEntry(row.entry)
+    model.role === "user" &&
+    model.agentSenderInfo === null &&
+    model.externalMessage === undefined &&
+    model.slackMessage === undefined &&
+    personReactionOfRow(model) === null
   );
 }
 
 /**
- * What a row's rail label is made of. With `senderFirst` (a bot's channel or
- * thread, where several people post) a hydrated row leads with its sender's
- * name; a cold row keeps the preview alone, because the skeleton carries no
- * sender.
+ * Whether the rail lists a row: only the messages the viewer typed in Traycer.
+ *
+ * A loaded row says who wrote it (`senderUserId` is set only for another
+ * person). An unloaded one says where it came from (`outside`), not who typed
+ * it. It counts as the viewer's, except in a teammate's own chat, where it
+ * counts as theirs, until it loads.
  */
+function isViewerTypedRow(
+  row: TranscriptListRow,
+  teammateChat: boolean,
+): boolean {
+  if (row.kind === "fold") return false;
+  if (row.kind === "hydrated") {
+    return isTypedInTraycer(row.model) && row.model.senderUserId === undefined;
+  }
+  return (
+    !teammateChat &&
+    row.entry !== null &&
+    row.entry.role === "user" &&
+    row.entry.sentByAgent !== true &&
+    row.entry.outside === undefined &&
+    !isPersonReactionEntry(row.entry)
+  );
+}
+
 function chatTurnMinimapLabelText(row: TranscriptListRow): string {
   if (row.kind === "hydrated") return row.model.content;
   if (row.kind === "placeholder") return row.entry?.preview ?? "";
   return "";
 }
 
-function chatTurnMinimapLabelSender(
-  row: TranscriptListRow,
-  senderFirst: boolean,
-): string | null {
-  return senderFirst && row.kind === "hydrated" ? row.model.senderLabel : null;
-}
-
-function chatTurnMinimapLabel(text: string, sender: string | null): string {
-  const preview = compactChatTurnMinimapPreview(text) ?? "Untitled message";
-  return sender === null ? preview : `${sender}: ${preview}`;
+function chatTurnMinimapLabel(text: string): string {
+  return compactChatTurnMinimapPreview(text) ?? "Untitled message";
 }
 
 /**
- * The sender each hydrated item was labelled with, when the labels lead with
- * one. Cold items carry none: their label is the skeleton's preview alone, and
- * a cold row hydrates only in a range response, which rebuilds the window.
+ * Where each loaded typed message stood and who wrote it, listed or not. Cold
+ * rows are left out: one loads only in a range response, which rebuilds the
+ * window.
  */
-type ChatTurnMinimapSenders = ReadonlyArray<{
+type ChatTurnMinimapWriters = ReadonlyArray<{
   readonly rowIndex: number;
-  readonly sender: string | null;
+  readonly key: string;
+  readonly senderUserId: string | undefined;
 }>;
 
 interface ChatTurnMinimapDerive {
   readonly items: ReadonlyArray<ChatTurnMinimapItem>;
-  readonly senders: ChatTurnMinimapSenders;
+  readonly writers: ChatTurnMinimapWriters;
 }
 
 /**
@@ -482,15 +463,14 @@ interface ChatTurnMinimapDerive {
  */
 interface ChatTurnMinimapTurnMemo {
   text: string;
-  sender: string | null;
   item: ChatTurnMinimapItem;
   seen: number;
 }
 
 /**
- * What one rail remembers between derives, per label mode. A new window
- * re-runs the derive, but most turns in it are the ones the last window had:
- * the same text, the same sender, often the same list indexes. A label costs
+ * What one rail remembers between derives. A new window re-runs the derive,
+ * but most turns in it are the ones the last window had: the same text, often
+ * the same list indexes. A label costs
  * a whitespace-collapsing pass and a new string per turn, so rebuilding every
  * label for every window made each range answer and each version of a
  * streamed reply cost the whole history. Here an unchanged turn keeps its
@@ -498,25 +478,15 @@ interface ChatTurnMinimapTurnMemo {
  * keeps its array.
  */
 interface ChatTurnMinimapTurnMemory {
-  /** The label mode this memory serves: each mode keeps its own. */
-  readonly senderFirst: boolean;
   readonly turns: Map<string, ChatTurnMinimapTurnMemo>;
   items: ReadonlyArray<ChatTurnMinimapItem>;
   derives: number;
 }
 
-/** Navigation follows the original turn order. Several entries can share
- * one on-screen position while a line or a conversation is closed. */
-export interface MinimapActivity {
-  readonly source: readonly TranscriptListRow[];
-  readonly opened: readonly string[];
-  readonly targets: ReadonlyMap<string, { readonly line: string }>;
-}
-
 function deriveChatTurnMinimapItems(
   rows: ReadonlyArray<TranscriptListRow>,
   memory: ChatTurnMinimapTurnMemory,
-  activity: MinimapActivity | undefined,
+  teammateChat: boolean,
 ): ChatTurnMinimapDerive {
   memory.derives += 1;
   const derive = memory.derives;
@@ -525,39 +495,31 @@ function deriveChatTurnMinimapItems(
   // same position, so an unchanged list allocates no array.
   let items: ChatTurnMinimapItem[] | null = null;
   let count = 0;
-  const senders: Array<{ rowIndex: number; sender: string | null }> = [];
+  const writers: Array<ChatTurnMinimapWriters[number]> = [];
 
-  // A turn's span ends where the next one starts.
-  const source = activity?.source ?? rows;
-  const positions = activity && {
-    targets: activity.targets,
-    byKey: new Map(rows.map((row, index) => [row.key, index])),
-  };
-  const position = (at: number): number => {
-    if (at === -1) return rows.length;
-    if (!positions) return at;
-    const key = source[at].key;
-    const line = positions.targets.get(key)?.line;
-    return positions.byKey.get(key) ?? positions.byKey.get(line ?? key) ?? at;
-  };
-  let at = nextHumanRowIndex(source, 0);
-  while (at !== -1) {
-    const next = nextHumanRowIndex(source, at + 1);
-    const row = source[at];
-    const rowIndex = position(at);
-    const endRowIndex = Math.max(rowIndex, position(next) - 1);
-    // Positional, not an options object: this runs once per turn per window,
-    // and the point of it is to allocate nothing for a turn that held still.
-    const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
-    if (memory.senderFirst && row.kind === "hydrated") {
-      senders.push({ rowIndex: at, sender: row.model.senderLabel });
+  // A turn's span ends where the next one starts, or with the rows: the pass
+  // one past the last row closes the last turn.
+  let open = -1;
+  for (let index = 0; index <= rows.length; index += 1) {
+    if (index < rows.length) {
+      const row = rows[index];
+      if (row.kind === "hydrated" && isTypedInTraycer(row.model)) {
+        const { senderUserId } = row.model;
+        writers.push({ rowIndex: index, key: row.key, senderUserId });
+      }
+      if (!isViewerTypedRow(row, teammateChat)) continue;
     }
-    if (items === null && previous[count] !== item) {
-      items = previous.slice(0, count);
+    if (open !== -1) {
+      // Positional, not an options object: this runs once per turn per window,
+      // and the point of it is to allocate nothing for a turn that held still.
+      const item = rememberedTurnItem(memory, rows[open], open, index - 1);
+      if (items === null && previous[count] !== item) {
+        items = previous.slice(0, count);
+      }
+      items?.push(item);
+      count += 1;
     }
-    items?.push(item);
-    count += 1;
-    at = next;
+    open = index;
   }
 
   if (memory.turns.size > count) {
@@ -568,22 +530,12 @@ function deriveChatTurnMinimapItems(
   const result: ReadonlyArray<ChatTurnMinimapItem> =
     items ?? (count === previous.length ? previous : previous.slice(0, count));
   memory.items = result;
-  return { items: result, senders };
-}
-
-function nextHumanRowIndex(
-  rows: ReadonlyArray<TranscriptListRow>,
-  from: number,
-): number {
-  for (let index = from; index < rows.length; index += 1) {
-    if (isHumanUserRow(rows[index])) return index;
-  }
-  return -1;
+  return { items: result, writers };
 }
 
 /**
  * A turn's item, built only when what it shows moved: a new label only when
- * its text or sender changed, a new item only when the label or its row span
+ * its text changed, a new item only when the label or its row span
  * did. Marks the turn as listed by this derive.
  */
 function rememberedTurnItem(
@@ -593,24 +545,22 @@ function rememberedTurnItem(
   endRowIndex: number,
 ): ChatTurnMinimapItem {
   const text = chatTurnMinimapLabelText(row);
-  const sender = chatTurnMinimapLabelSender(row, memory.senderFirst);
   const memo = memory.turns.get(row.key);
   if (memo === undefined) {
     const item = turnItem(
       row.key,
-      chatTurnMinimapLabel(text, sender),
+      chatTurnMinimapLabel(text),
       rowIndex,
       endRowIndex,
     );
-    memory.turns.set(row.key, { text, sender, item, seen: memory.derives });
+    memory.turns.set(row.key, { text, item, seen: memory.derives });
     return item;
   }
-  if (memo.text !== text || memo.sender !== sender) {
+  if (memo.text !== text) {
     // A text that compacts to the same label (a whitespace-only edit, or a
     // loaded body whose preview matches its cold row's) keeps the item.
-    const label = chatTurnMinimapLabel(text, sender);
+    const label = chatTurnMinimapLabel(text);
     memo.text = text;
-    memo.sender = sender;
     if (label !== memo.item.label) {
       memo.item = turnItem(row.key, label, rowIndex, endRowIndex);
     }
@@ -635,18 +585,23 @@ function turnItem(
 }
 
 /**
- * Whether a hydrated item's sender changed since the derive: a bot resolves a
- * member's name after the row first rendered, and that refresh re-renders
- * `messages` while the window keeps its identity. Bounded by the hydrated
- * member posts, and allocation-free, so it can run per token.
+ * Whether a loaded typed message moved or changed writer since the derive.
+ * The viewer's own messages name them as another person until their profile
+ * loads, and that refresh re-renders `messages` while the window keeps its
+ * identity. Bounded by the loaded typed messages, and allocation-free, so it
+ * can run per token.
  */
-function sendersMoved(
+function writersMoved(
   rows: ReadonlyArray<TranscriptListRow>,
-  senders: ChatTurnMinimapSenders,
+  writers: ChatTurnMinimapWriters,
 ): boolean {
-  for (const { rowIndex, sender } of senders) {
-    const row = rows[rowIndex];
-    if (row.kind !== "hydrated" || row.model.senderLabel !== sender) {
+  for (const { rowIndex, key, senderUserId } of writers) {
+    const row = rows.at(rowIndex);
+    if (
+      row?.kind !== "hydrated" ||
+      row.key !== key ||
+      row.model.senderUserId !== senderUserId
+    ) {
       return true;
     }
   }
@@ -708,19 +663,21 @@ function unplacedRowKeys(rows: ReadonlyArray<TranscriptListRow>): string {
  * `WeakMap`s, and one slot inside the windowed one, for the same reason
  * `transcript-list-rows.ts` caches placeholders per skeleton: the value is a
  * pure function of the key, it dies with the object it describes, and it needs
- * no invalidation beyond the senders `sendersMoved` re-checks. One slot rather than a map because the key it guards moves
+ * no invalidation beyond the writers `writersMoved` re-checks. One slot rather
+ * than a map because the key it guards moves
  * only when an unplaced row is added or removed, which is not a churn pattern
  * worth retaining alternatives for.
  *
- * One pair per label mode: the same rail can be asked for either label, and a
- * shared slot would make each evict the other on every token.
+ * One rail's, owned by each mounted rail and never shared: the bots view and
+ * the Detailed view read the same window through different projections, so
+ * their rows differ under one window, and a cache shared across them hands one
+ * view the other's turns and list indexes.
  */
-interface ChatTurnMinimapDeriveCaches {
+export interface ChatTurnMinimapItemsCache {
   readonly byWindow: WeakMap<
     object,
     {
       readonly key: string;
-      readonly opened: readonly string[] | undefined;
       readonly derive: ChatTurnMinimapDerive;
     }
   >;
@@ -729,24 +686,12 @@ interface ChatTurnMinimapDeriveCaches {
   readonly memory: ChatTurnMinimapTurnMemory;
 }
 
-/**
- * One rail's derive memory. Owned by each mounted rail, never shared: the bots
- * view and the Detailed view read the same window through different
- * projections, so their rows differ under one window, and a cache shared
- * across them hands one view the other's turns and list indexes.
- */
-export interface ChatTurnMinimapItemsCache {
-  readonly preview: ChatTurnMinimapDeriveCaches;
-  readonly senderFirst: ChatTurnMinimapDeriveCaches;
-}
-
 export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
-  const caches = (senderFirst: boolean): ChatTurnMinimapDeriveCaches => ({
+  return {
     byWindow: new WeakMap(),
     byRows: new WeakMap(),
-    memory: { senderFirst, turns: new Map(), items: [], derives: 0 },
-  });
-  return { preview: caches(false), senderFirst: caches(true) };
+    memory: { turns: new Map(), items: [], derives: 0 },
+  };
 }
 
 /**
@@ -754,14 +699,8 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  *
  * ## Why this is not `useMemo(..., [rows])`
  *
- * `rows` is rebuilt on every streaming token - `transcriptListRows` is memoized
- * on `[transcriptWindow, messages]` and `messages` moves per token - so keying
- * on it ran a whole-transcript scan, a per-turn object allocation and a
- * per-turn preview compaction dozens of times a second. On a 20k-row chat that
- * is O(history) work on the hottest path in the app, inside the structure
- * introduced to make long chats cheap. It was harmless while the rail listed
- * only hydrated messages, because that set was bounded; teaching it to list
- * COLD turns is exactly what widened the scan to the whole history.
+ * Streaming can replace `rows` frequently. Rescanning cold history on
+ * each update would make streaming cost grow with the whole transcript.
  *
  * ## What the answer actually depends on
  *
@@ -771,7 +710,7 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  * the churn this is avoiding, while every input that CAN change a rail entry
  * moves it:
  *
- * - a row's label, and whether it is a human turn at all, comes from the
+ * - a row's label, and whether it was typed in Traycer, comes from the
  *   skeleton entry for a cold row and from the model for a hydrated one - and a
  *   user row's body changes only by an edit, which arrives as an index
  *   `updated` and rebuilds the window;
@@ -787,10 +726,9 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  * state. Which view projected the rows is not in the key: `cache` belongs to
  * one mounted rail, and a view switch mounts a new one.
  *
- * A third escapes it in a bot's channel and threads only: the sender a label
- * leads with is resolved from the bot's member directory as `messages` render,
- * so a name that resolves late re-labels a row the window still holds.
- * `sendersMoved` re-checks the hydrated items' senders on every hit.
+ * A third is who wrote a loaded message, resolved against the viewer's profile
+ * as `messages` render, so a profile that loads late changes whose message a
+ * row the window still holds is. `writersMoved` re-checks it on every hit.
  *
  * The legacy line has no window and no ordinals, so it keys on the `rows` array
  * itself - which is exactly the memo this replaced, and bounded there because
@@ -801,42 +739,36 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  * Each range answer makes a new window, and so can each version of a reply
  * while it streams, so a re-derive is frequent too. It walks the rows without
  * allocating and rebuilds only what moved, against the rail's
- * `ChatTurnMinimapTurnMemory`: a label when its turn's text or sender changed,
+ * `ChatTurnMinimapTurnMemory`: a label when its turn's text changed,
  * an item when its label or row span did, the array when an item did. A
  * window that changed one turn costs one label, not one per turn in the chat.
- *
- * `senderFirst` labels each item `<sender>: <preview>` (see
- * `chatTurnMinimapLabel`).
  */
 export function chatTurnMinimapItems(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly window: TranscriptWindow | null;
-  readonly senderFirst: boolean;
+  /** Whether another person owns the chat (`isViewerTypedRow`). */
+  readonly teammateChat: boolean;
   readonly cache: ChatTurnMinimapItemsCache;
-  readonly activity?: MinimapActivity;
 }): ReadonlyArray<ChatTurnMinimapItem> {
-  const { rows, window, senderFirst, cache, activity } = input;
-  const caches = senderFirst ? cache.senderFirst : cache.preview;
+  const { rows, window, teammateChat, cache } = input;
   if (window === null) {
-    const cached = caches.byRows.get(rows);
+    // Every row is loaded here, so `teammateChat` decides nothing.
+    const cached = cache.byRows.get(rows);
     if (cached !== undefined) return cached;
-    const { items } = deriveChatTurnMinimapItems(rows, caches.memory, activity);
-    caches.byRows.set(rows, items);
+    const { items } = deriveChatTurnMinimapItems(
+      rows,
+      cache.memory,
+      teammateChat,
+    );
+    cache.byRows.set(rows, items);
     return items;
   }
-  const key = activity
-    ? `${deriveCacheKey(activity.source)}:${String(rows.length)}:${String(activity.targets.size)}`
-    : deriveCacheKey(rows);
-  const cached = caches.byWindow.get(window);
-  if (
-    cached !== undefined &&
-    cached.key === key &&
-    cached.opened === activity?.opened &&
-    !sendersMoved(activity?.source ?? rows, cached.derive.senders)
-  ) {
+  const key = `${teammateChat ? "teammate" : "own"}:${deriveCacheKey(rows)}`;
+  const cached = cache.byWindow.get(window);
+  if (cached?.key === key && !writersMoved(rows, cached.derive.writers)) {
     return cached.derive.items;
   }
-  const derive = deriveChatTurnMinimapItems(rows, caches.memory, activity);
-  caches.byWindow.set(window, { key, derive, opened: activity?.opened });
+  const derive = deriveChatTurnMinimapItems(rows, cache.memory, teammateChat);
+  cache.byWindow.set(window, { key, derive });
   return derive.items;
 }

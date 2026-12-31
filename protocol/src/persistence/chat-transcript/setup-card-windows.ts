@@ -21,10 +21,6 @@ import { readMetadataString } from "@traycer/protocol/persistence/chat-transcrip
  * state, and whether a failure is still unsettled, which the focused view's row
  * class reads too (`focused-classes.ts`). Splitting on that line is what lets
  * this be pure protocol code.
- *
- * A cold review found the host's enumeration missing these rows entirely: a
- * chat with a historical re-bind renders a setup card in legacy mode and could
- * neither reserve nor hydrate it on the windowed path.
  */
 
 const SETUP_EVENT_TYPES: ReadonlySet<ChatEvent["type"]> = new Set([
@@ -126,11 +122,7 @@ export function partitionSetupCardWindows<E extends SetupWindowEvent>(
   events: readonly E[],
 ): readonly SetupCardWindow<E>[] {
   const windows: E[][] = [];
-  // The stamp of the event that CLOSED each window, by window index. The
-  // boundary is not part of the window it ends - it is either not a setup event
-  // at all (`worktree.missing`) or the first event of the NEXT lifecycle - so a
-  // client re-partitioning a slice can never derive it. See `closedAt` on the
-  // wire identity for what it settles.
+  // Closing timestamps align with windows by index. See `closedAt`.
   const closedAt: (number | null)[] = [];
   let current: E[] | null = null;
   const closeCurrent = (at: number): void => {

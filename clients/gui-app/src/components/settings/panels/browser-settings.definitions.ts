@@ -14,8 +14,6 @@ export const BROWSER = defineSettingsSection("browser", {
       "website sessions",
     ],
   },
-  // Where a search goes and where a tab lands: the two choices about the
-  // person's own browsing. Each used to be a heading over one row.
   browsing: {
     kind: "group",
     search: { anchor: "browser-browsing" },

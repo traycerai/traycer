@@ -20,7 +20,6 @@ import {
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
 
-/** A `todo` block of `texts`; none of them is the empty list. */
 function list(blockId: string, texts: readonly string[]): ContentBlock {
   return todoBlockSchema.parse({
     type: "todo",
@@ -153,7 +152,6 @@ function rowsOf(messages: readonly Message[]) {
   });
 }
 
-/** The fold over every row of `messages`, from the start. */
 function folded(messages: readonly Message[]): PinnedTodoFoldState {
   return foldTurnTodoRows(
     startPinnedTodoFold(),

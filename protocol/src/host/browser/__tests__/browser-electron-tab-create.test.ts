@@ -67,9 +67,9 @@ const ACCEPTED = {
 
 describe("browser.sessions Electron tab birth", () => {
   it("requires the complete host-owned birth identity", () => {
-    const parsed = browserSessionsServerFrameSchema.safeParse(CREATE_REQUEST);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data).toEqual(CREATE_REQUEST);
+    expect(browserSessionsServerFrameSchema.parse(CREATE_REQUEST)).toEqual(
+      CREATE_REQUEST,
+    );
 
     for (const key of [
       "tabId",
@@ -87,9 +87,9 @@ describe("browser.sessions Electron tab birth", () => {
   });
 
   it("carries the jar the guest must be born into", () => {
-    const parsed = browserSessionsServerFrameSchema.safeParse(CREATE_ISOLATED);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data).toEqual(CREATE_ISOLATED);
+    expect(browserSessionsServerFrameSchema.parse(CREATE_ISOLATED)).toEqual(
+      CREATE_ISOLATED,
+    );
 
     expect(
       browserSessionsServerFrameSchema.safeParse({
@@ -106,9 +106,9 @@ describe("browser.sessions Electron tab birth", () => {
   });
 
   it("requires the native incarnation on release", () => {
-    const parsed = browserSessionsServerFrameSchema.safeParse(RELEASE_REQUEST);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parsed.data).toEqual(RELEASE_REQUEST);
+    expect(browserSessionsServerFrameSchema.parse(RELEASE_REQUEST)).toEqual(
+      RELEASE_REQUEST,
+    );
 
     const { registrationId: _registrationId, ...incomplete } = RELEASE_REQUEST;
     expect(browserSessionsServerFrameSchema.safeParse(incomplete).success).toBe(

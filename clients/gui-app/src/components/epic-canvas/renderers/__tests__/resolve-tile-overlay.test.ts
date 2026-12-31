@@ -5,13 +5,8 @@ import {
 } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { BrowserViewStatus } from "@traycer-clients/shared/platform/browser-view";
 
-/**
- * Load-bearing invariant: pointer blocking is gated on the guest not yet
- * being interactive, never on the same flag that hides the overlay. A live,
- * presented guest must never be click-blocked by a stale loader, and a
- * terminal surface (dead / stalled) blocks WHILE PAINTED, so its Retry stays
- * clickable whenever the surface is shown.
- */
+// Loaders let interactive guests receive clicks even while visible.
+// Dead and stalled overlays block while visible so Retry stays clickable.
 describe("resolveTileOverlay", () => {
   it("hides the overlay and never blocks once the tile is ready, regardless of guest interactivity or document commit", () => {
     for (const guestInteractive of [true, false]) {
@@ -80,14 +75,6 @@ describe("resolveTileOverlay", () => {
     }
   });
 
-  it("never paints the stalled surface over a committed, interactive page", () => {
-    expect(resolveTileOverlay("loading", true, true, true)).toEqual({
-      visible: false,
-      blocking: false,
-      surface: "stalled",
-    });
-  });
-
   it("does not block a live, interactive guest behind a stale loader", () => {
     expect(resolveTileOverlay("loading", true, false, true)).toEqual({
       visible: false,
@@ -112,14 +99,6 @@ describe("resolveTileOverlay", () => {
   it("still paints the loader over an interactive guest that has not committed a document yet", () => {
     expect(resolveTileOverlay("loading", true, false, false)).toEqual({
       visible: true,
-      blocking: false,
-      surface: "loading",
-    });
-  });
-
-  it("hides the loader once an interactive guest has committed a document", () => {
-    expect(resolveTileOverlay("loading", true, false, true)).toEqual({
-      visible: false,
       blocking: false,
       surface: "loading",
     });

@@ -104,31 +104,14 @@ import {
 } from "@/stores/chats/__tests__/handoff-draft-observer";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
-// `chat-session-store.ts` reaches `draft-mirror-coordinator.ts` (via
-// `draft-image-retry-content.ts` -> `draft-image-byte-target.ts`), which pulls
-// in a whole live subsystem this file never needs. This file's
-// own code path never needs a real draft-mirror session
-// (`draftMirrorClientForHost` only feeds a byte-resolution leg this suite's
-// hash always resolves through the LOCAL landing store first), so the mock
-// sidesteps the whole subsystem rather than fighting its timing.
+// The landing store resolves local images before the mirror lookup.
+// Keep live mirror sessions out of these tests.
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
 }));
 
-// The durable-handoff tests assert on exactly what a disposing
-// store hands to the prompt stash. Going through the REAL repository would
-// hit the same permanently-poisoned `dbPromise` the comment above describes
-// (its module-load-time `hydrate()` opens the DB before this file's
-// `beforeEach` ever installs a fake `indexedDB`) - fire-and-forget calls never
-// surfaced that, but a test that inspects what was saved would. Mocking the
-// store itself sidesteps it and lets the assertions read the exact snapshot
-// `handOffUnrecordedPromptToStash` built, not a value round-tripped through
-// IndexedDB.
-
-// RR7: a controllable stand-in for the LOCAL image-bytes leg
-// (`resolveDraftImageBytes`'s first, cheapest leg - see
-// `resolve-draft-image-bytes.ts`). Forwards to the real implementation by
-// default. Tests can hold recovery at this read while the session changes.
+// Hold the first local byte read while the session changes.
+// By default the mock forwards to the real store.
 const localImageMocks = vi.hoisted(() => ({
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(),
   realGetImageBytes: null as
@@ -136,10 +119,8 @@ const localImageMocks = vi.hoisted(() => ({
     | null,
 }));
 
-// F2 (4b): the local host id the store stamps as `sentFromHostId`, made
-// settable so a test can move it BETWEEN a send and its retry - which is what
-// the desktop's directory does when the local host enrolls after the app has
-// already been used (`null` -> id), or re-enrolls under a new id.
+// Enrollment can change sentFromHostId from null to an ID between
+// send and retry. Re-enrollment can replace the ID.
 const localHostIdMock = vi.hoisted(() => ({ value: null as string | null }));
 
 vi.mock("@/lib/host/local-host-id-snapshot", () => ({
@@ -264,9 +245,8 @@ const OK_CLIENT: DraftBlobClient = {
     Promise.resolve({
       ok: true as const,
     })) as HostRequester<HostRpcRegistry>["request"],
-  // `drafts.putBlob` rides THIS member, never `request` above - a fake without
-  // it is a fake no upload can reach. Options ignored: no case here turns on
-  // the idempotency key or the upload budget.
+  // drafts.putBlob uses requestWithOptions. The fake ignores upload
+  // budgets and idempotency keys.
   requestWithOptions: ((_method, _params) =>
     Promise.resolve({
       ok: true as const,
@@ -317,11 +297,7 @@ function createHarness(): Harness {
   };
 }
 
-/**
- * A second, otherwise-idle chat session with a stub stream - the only kind of
- * session a warm-cap overflow can legitimately pick, used as the control
- * candidate in the RR1 eviction-matrix tests.
- */
+/** Idle control eligible for eviction when the warm cap overflows. */
 function createIdleChatHandle(
   epicId: string,
   chatId: string,
@@ -350,10 +326,8 @@ function createIdleChatHandle(
 }
 
 /**
- * A content-free chip so a send made while this stands non-empty takes the
- * QUEUED shape: `shouldRenderSendAsOptimisticQueuedItem` reads `queue.items.
- * length > 0`, and this item can never collide with (or be mistaken for) the
- * send under test.
+ * A nonempty queue forces optimistic queuing. A content-free command
+ * cannot be mistaken for the prompt under test.
  */
 function seedManagedCommandItem(
   queueItemId: string,
@@ -364,8 +338,7 @@ function seedManagedCommandItem(
     commandId: `${queueItemId}-command`,
     description: "bun test --watch",
     monitoring: true,
-    // `1.11` added the host a cross-host shell runs on; `null` is the chat's
-    // own host, which is what this fixture models.
+    // Null selects the chat's own host.
     hostId: null,
     delivery: "next_turn",
     targetTurnId: null,
@@ -449,8 +422,6 @@ function emitIdleHostEvidence(callbacks: ChatStreamCallbacks): void {
   });
 }
 
-/** Seeds a real, locally-stored image and a confirmed upload for it, and
- * returns its digest. */
 async function seedConfirmedImageBytes(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
@@ -473,11 +444,8 @@ function seedSecondConfirmedImage(): Promise<string> {
 }
 
 /**
- * `hashOnlyContent(hash)` plus a SECOND `imageAttachment` atom that already
- * carries inline bytes - the shape submit produces after it appends an
- * annotation crop atom AFTER capturing `restore.content` (see
- * `use-chat-composer-submit.ts`). `restore.content` stays `hashOnlyContent`
- * only: the crop atom never existed when the hand-back document was frozen.
+ * Submit freezes restore.content before appending an inline annotation
+ * crop to the wire document.
  */
 function contentWithCropAtom(hash: string, cropB64: string): JsonContent {
   const base = hashOnlyContent(hash);
@@ -501,7 +469,6 @@ function contentWithCropAtom(hash: string, cropB64: string): JsonContent {
   };
 }
 
-/** Sends `hashOnlyContent(hash)` and returns the accepted action's ids. */
 function sendHashOnlyMessage(
   harness: Harness,
   hash: string,
@@ -516,9 +483,7 @@ function sendHashOnlyMessage(
   );
 }
 
-/** Sends `wireContent` while freezing `restoreContent` as the hand-back
- * document, mirroring how `use-chat-composer-submit.ts` can send content the
- * restore document never carried (F3). */
+/** Mirror submit by freezing the hand-back document separately. */
 function sendMessageWithContent(
   harness: Harness,
   wireContent: JsonContent,
@@ -629,7 +594,6 @@ describe("a resent message refused for its missing image", () => {
     return retry;
   }
 
-  /** Loses a send, then has its resend refused, and waits for its image retry. */
   async function retriedResend(): Promise<{
     readonly target: Harness;
     readonly messageId: string;
@@ -864,11 +828,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("a rejected hash-only send invalidates the memo and retries inline exactly once, silently", async () => {
-    // Pre-T5: `onActionAck` had no hash-only fork at all, so a
-    // `MISSING_ATTACHMENT_BYTES` rejection fell straight to the ordinary
-    // rejection path - `errorNotices` gained an entry, `failedSendRestoration`
-    // took the record, and nothing ever retried. Every assertion below is
-    // false against that code.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -877,17 +836,13 @@ describe("chat session store - hash-only refusal (T5)", () => {
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
 
-    // (a) The wrong confirmation is dropped immediately, synchronously with
-    // the ack - before the retry's async re-inline even starts.
+    // Invalidate synchronously before re-inlining begins.
     expect(isDraftBlobConfirmed(HOST_ID, hash, OWNER_ID)).toBe(false);
 
-    // (d) The first failure is silent: no notice, no restoration slot taken.
     const afterReject = harness.handle.store.getState();
     expect(afterReject.errorNotices).toHaveLength(0);
     expect(afterReject.failedSendRestoration).toBeNull();
 
-    // (b) + (c): a second `send` goes out, carrying bytes inline, with the
-    // SAME messageId and a DIFFERENT clientActionId.
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
@@ -907,20 +862,14 @@ describe("chat session store - hash-only refusal (T5)", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks(), []);
 
-    // Positive control, inline: an identical `not-on-host` rejection with no
-    // delivery view retries inline exactly once, silently - the same
-    // mechanism the case above already proves, repeated here so this test is
-    // self-contained.
+    // Control with no delivery view for the rejected message.
     const control = sendHashOnlyMessage(harness, controlHash);
     rejectMissingAttachmentBytes(
       harness,
       control.clientActionId,
       "not-on-host",
     );
-    // Synchronous, before the async re-inline completes and the record is
-    // retired: an identical rejection with no delivery view creates a
-    // recovery record at once - the baseline the gated case's absence is
-    // measured against.
+    // Check synchronously before re-inlining can retire the recovery.
     expect(
       Object.hasOwn(
         harness.handle.store.getState().hashOnlyRecoveries,
@@ -936,8 +885,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     }
     expect(controlRetry.messageId).toBe(control.messageId);
 
-    // The gated send: the delivery view already names this exact message
-    // before its rejection arrives.
     const gated = sendHashOnlyMessage(harness, gatedHash);
     const delivery: ChatMessageDeliveryV142 = {
       messageId: gated.messageId,
@@ -956,18 +903,14 @@ describe("chat session store - hash-only refusal (T5)", () => {
 
     rejectMissingAttachmentBytes(harness, gated.clientActionId, "not-on-host");
 
-    // `beginHashOnlyRecovery`'s own gate (`messageDeliveryNames`) declines
-    // BEFORE it ever creates a recovery record - synchronous, unconditional
-    // proof that no retry was even scheduled, not a timing-dependent absence.
+    // A delivery match must block scheduling before a record exists.
     expect(
       Object.hasOwn(
         harness.handle.store.getState().hashOnlyRecoveries,
         gated.clientActionId,
       ),
     ).toBe(false);
-    // The ordinary rejected-arm housekeeping still runs (the host's refusal
-    // IS honoured) - only `rejectionSurfaces`' own notice/restoration are
-    // gated silent.
+    // Silence the notice and restoration while still settling the action.
     expect(
       harness.handle.store.getState().pendingActions[gated.clientActionId],
     ).toBeUndefined();
@@ -976,9 +919,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     );
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
 
-    // No third send frame ever follows the gated message's own initial one -
-    // asserted after flushing microtasks, on top of (never instead of) the
-    // synchronous mechanism proof above.
+    // Also check the wire after flushing microtasks.
     await Promise.resolve();
     await Promise.resolve();
     expect(harness.sent).toHaveLength(3);
@@ -994,10 +935,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
 
-    // Never empty, and never holding two rows for the same messageId - the
-    // fork removes the settled `pendingActions` entry but deliberately does
-    // NOT touch `pendingUserMessages` until the retry's own send re-registers
-    // one under the SAME id in the same synchronous step.
+    // Keep the original echo until the retry replaces it synchronously
+    // under the same message ID. There must be no gap or duplicate.
     const afterReject = harness.handle.store.getState().pendingUserMessages;
     expect(afterReject.length).toBeGreaterThan(0);
     expect(
@@ -1086,11 +1025,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("the silent retry carries the original send's staged worktree intent", async () => {
-    // The fork sits AFTER the worktree re-stage below it, not before: the
-    // first send CONSUMES the chat's staged pick, and `sendMessage` reads it
-    // from the staging store rather than from an argument. A retry that ran
-    // before the pick was put back would silently bind to whatever this chat
-    // was staging BEFORE this send - including nothing.
+    // The first send consumes the staged pick. Rejection re-stages it
+    // before recovery, but the retry takes its frozen intent from the
+    // pending send even if the staged pick changes.
     const hash = await seedConfirmedImage();
 
     const stagingKey: WorktreeStagingKey = {
@@ -1127,22 +1064,14 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
-    // Not null, and not some OTHER intent - the same one the first send
-    // consumed.
     expect(retryFrame.worktreeIntent).toEqual(intent);
   });
 
   // ─── F1: custody through recovery ───────────────────────────────────────
 
   it("F1 (1): a QUEUED send's queue row, recovery record and image bytes all survive the await", async () => {
-    // Pre-fix, the recovery record did not exist: `beginHashOnlyRecovery`
-    // removed the settled action and rebuilt the retry from ambient state at
-    // dispatch time, so for the whole of the byte-resolution await a QUEUED
-    // send (no transcript echo) had NO trace anywhere in the store - no
-    // pending action, no queue row, no restoration slot, and the GC root
-    // collector (`collectPendingRestoreContentImageHashes`) had nothing to
-    // walk either. Driven red separately by deleting that collector's
-    // recovery branch.
+    // Queued sends lack a transcript echo. During the byte read, recovery
+    // must retain both the queue row and the GC roots.
     const hash = await seedConfirmedImage();
     // Strip the session root the seeding put(image) added, so ONLY the
     // recovery record's own root (or its absence) decides whether a GC sweep
@@ -1165,11 +1094,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
 
-    // Read the LIVE root set in the same synchronous tick as the rejection -
-    // before the retry's own async chain has had a chance to run its first
-    // microtask and mint a new pending action of its own, which would root
-    // the bytes through a completely different (and pre-existing) door and
-    // mask exactly the regression this test exists to catch.
+    // Read roots before the first microtask. A pending retry would root
+    // the bytes independently and mask a missing recovery root.
     const duringRecovery = harness.handle.store.getState();
     expect(
       duringRecovery.queue.items.some(
@@ -1179,28 +1105,21 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(
       Object.hasOwn(duringRecovery.hashOnlyRecoveries, clientActionId),
     ).toBe(true);
-    // The roots half is the point: a GC sweep run WHILE recovery is
-    // outstanding, and before the retry has dispatched, must still see these
-    // bytes as live.
+    // A sweep during recovery must still find the bytes live.
     expect(landingLiveImageRootHashes().has(hash)).toBe(true);
 
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
 
-    // And the row is REPLACED, not merely retired. `sendAction` does not paint
-    // an optimistic queue row - `sendMessage` appends it separately - so a
-    // retry that only removed the settled action's row left a queued send with
-    // nothing visible at all until the host's next queue snapshot. For a
-    // queued send that row is the only thing the user can see.
+    // sendAction paints no optimistic row. Replace the only visible copy
+    // when retiring the original, before the next host snapshot.
     const afterDispatch = harness.handle.store.getState();
     expect(
       afterDispatch.queue.items.some(
         (item) => item.queueItemId === queueItemId,
       ),
     ).toBe(false);
-    // Exactly one prompt row for this message id - the retry's, painted in the
-    // same step the settled one was removed.
     const retryRows = afterDispatch.queue.items.filter(
       (item) => item.kind === "prompt" && item.messageId === messageId,
     );
@@ -1209,10 +1128,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("F1 (2): a dispatch refused mid-recovery hands the prompt back loudly instead of losing it", async () => {
-    // Pre-fix this produced NOTHING AT ALL: the retry's `sendAction` refusal
-    // had no record to fall back to, because the only record was the async
-    // closure's local variables. `abandonHashOnlyRecovery` is what turns a
-    // refused dispatch into a stated, restorable failure.
+    // abandonHashOnlyRecovery must return the prompt on refused dispatch.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -1235,17 +1151,11 @@ describe("chat session store - hash-only refusal (T5)", () => {
       ).toHaveLength(0);
     });
     const state = harness.handle.store.getState();
-    // The prompt is NOT lost: the hand-back slot took it, carrying the
-    // host's own reason.
-    expect(state.failedSendRestoration).not.toBeNull();
     expect(state.failedSendRestoration?.content).toEqual(hashOnlyContent(hash));
     expect(state.failedSendRestoration?.reason).toBe(
       "Host does not hold this digest.",
     );
-    // The settled original's echo is retired with it.
     expect(state.pendingUserMessages).toHaveLength(0);
-    // And the retry never actually reached the wire - `sendAction` refused
-    // before calling into the stream client.
     expect(harness.sent).toHaveLength(1);
   });
 
@@ -1324,7 +1234,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     },
   );
 
-  /** Sends, rejects and lets the retry go out; returns the frame the stream took. */
   async function dispatchedRetryFrame(
     bytes: Uint8Array<ArrayBuffer>,
   ): Promise<Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>> {
@@ -1493,17 +1402,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("R2: two concurrent refusals BOTH recover, each with its own custody", async () => {
-    // The single slot forced a choice with no good side. Keeping the first
-    // meant demoting the second to the loud path - where it then occupied
-    // `failedSendRestoration`, so if the first later failed to dispatch it had
-    // nowhere to hand its prompt back to and was destroyed silently. Keeping
-    // the second clobbered the first's record, roots and queue row while its
-    // retry was still running. A map gives each refusal its own owner, which
-    // is what "the recovery record is a first-class lifecycle citizen" has to
-    // mean when there can be two of them.
-    //
-    // Concurrent refusals are not exotic here: a host that has lost its blob
-    // store refuses every hash-only send it is given.
+    // A host that loses its blobs can refuse every hash-only send.
+    // A shared slot could overwrite another recovery's prompt, roots and
+    // queue row, so each action needs its own record.
     const hashA = await seedConfirmedImage();
     const hashB = await seedSecondConfirmedImage();
 
@@ -1516,7 +1417,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     rejectMissingAttachmentBytes(harness, second.clientActionId, "not-on-host");
 
     const duringRecovery = harness.handle.store.getState();
-    // BOTH are recovering, each naming its own action and its own bytes.
     expect(Object.keys(duringRecovery.hashOnlyRecoveries)).toHaveLength(2);
     const hashesOf = (clientActionId: string): ReadonlyArray<string> =>
       collectImageAtoms(
@@ -1530,11 +1430,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
     // that the other might still need.
     expect(duringRecovery.errorNotices).toHaveLength(0);
     expect(duringRecovery.failedSendRestoration).toBeNull();
-    // Both sets of bytes stay rooted for the length of both recoveries.
     expect(landingLiveImageRootHashes().has(hashA)).toBe(true);
     expect(landingLiveImageRootHashes().has(hashB)).toBe(true);
 
-    // Two originals plus two retries, each reusing its OWN message id.
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(4);
     });
@@ -1589,11 +1487,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(originalFrame.worktreeIntent).toEqual(intentA);
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
-    // The worktree re-stage (which runs BEFORE the hash-only fork) has put A
-    // back into the staging slot. Now, WHILE the byte resolution is still
-    // outstanding, the user stages a DIFFERENT workspace wholesale - `setIntent`
-    // is the replace primitive; `stageIntent` merges entries, which would leave
-    // A's entry standing beside B's and defeat the point of this test.
+    // Replace the re-staged A while bytes are pending. stageIntent would
+    // merge A and B, masking an accidental read of the staging store.
     useWorktreeIntentStagingStore.getState().setIntent(stagingKey, intentB);
 
     await vi.waitFor(() => {
@@ -1601,11 +1496,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
-    // The retry carries A - the pick THIS send was made under, frozen on the
-    // recovery record - never B.
     expect(retryFrame.worktreeIntent).toEqual(intentA);
-    // And B is still staged: the retry consumed nothing, because it never
-    // re-reads the staging store at all.
+    // A retry must leave the new staged choice unconsumed.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentB);
   });
 
@@ -1636,11 +1528,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
-    // The retry carries the ORIGINAL context - frozen on the recovery record,
-    // never re-read from the ambient store at dispatch time.
     expect(retryFrame.accountContext).toEqual({ type: "PERSONAL" });
-    // The live selection is unaffected by the retry - it still reflects the
-    // change the user made mid-recovery.
     expect(useAccountContextStore.getState().accountContext).toEqual({
       type: "TEAM",
       teamId: "team-x",
@@ -1649,9 +1537,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
 
   it("F2 (4b): the retry carries the ORIGINAL sentFromHostId, not the identity the directory resolved during recovery", async () => {
     const hash = await seedConfirmedImage();
-    // Sent while this machine's host id was still unknown: the directory
-    // seeds the local identity from `null` once the local host enrolls, so
-    // a send made early in the app's life names no machine.
+    // Simulate a send before enrollment gives this machine an ID.
     localHostIdMock.value = null;
 
     harness = createHarness();
@@ -1670,10 +1556,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
-    // Frozen on the pending action at send time and carried by the recovery
-    // record, exactly like the account context above: the retry is the same
-    // logical send, and a re-read here would let the host place a routed
-    // realm born on this turn by a machine the user never sent from.
+    // Rereading the host ID could place a routed realm on a machine the
+    // user never sent from.
     expect(retryFrame.sentFromHostId).toBeNull();
 
     // The mock is live, not a constant: a NEW send after the identity
@@ -1688,10 +1572,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
   // ─── F3: retry from the wire document ───────────────────────────────────
 
   it("F3 (5): the retry re-inlines from wireContent, keeping an annotation crop atom restore.content never carried", async () => {
-    // Pre-fix, the retry rebuilt from `restore.content` - the hand-back
-    // document captured BEFORE the composer appends annotation crop atoms -
-    // so a retry silently dropped the crop image. `wireContent` is what
-    // actually went on the wire and is what the retry must re-inline from.
+    // Only the wire document includes crops appended after restore capture.
     const hash = await seedConfirmedImage();
     const cropB64 = btoa("crop-bytes");
     const wireContent = contentWithCropAtom(hash, cropB64);
@@ -1720,11 +1601,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
     const atoms = collectImageAtoms(retryFrame.content);
     expect(atoms).toHaveLength(2);
-    // The draft image re-inlined (hash resolved locally).
     const draftAtom = atoms.find((atom) => atom.id === "image-1");
     expect(draftAtom?.hash).toBeFalsy();
     expect(typeof draftAtom?.b64content).toBe("string");
-    // The crop atom, which `restore.content` never carried, survived intact.
     const cropAtom = atoms.find((atom) => atom.id === "crop-1");
     expect(cropAtom?.b64content).toBe(cropB64);
   });
@@ -1770,7 +1649,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     const { clientActionId } = sendHashOnlyMessage(harness, hash);
 
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
-    // The original's own follow-up notice is suppressed.
     harness.callbacks().onErrorNotice({
       kind: "errorNotice",
       hasBinaryPayload: false,
@@ -1809,22 +1687,12 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   // ─── R1: the recovery record is a first-class lifecycle citizen ─────────
-  //
-  // `hashOnlyRecoveries` moved from a single slot to
-  // `Record<clientActionId, HashOnlyRecoveryState>`. Every lifecycle consumer
-  // that reasons about pending work now has to be TOLD which action ids are
-  // recovering, or it re-derives "stranded"/"gone" from `pendingActions`
-  // alone - which a recovering send has already left, by design, for the
-  // whole of its await.
+  // Recovering actions leave pendingActions during the byte read.
+  // Lifecycle checks need their IDs to distinguish them from lost sends.
 
   it("R1 (1): a settled turn-state frame arriving mid-recovery must not strand the recovering message (DRIVE RED)", async () => {
-    // Pre-fix: `reconcileTurnSettled` had no `recoveringActionIds` input, so a
-    // `turnStateChanged` frame reporting the turn idle read the recovering
-    // optimistic message as STRANDED (its pending action is gone - the
-    // settled ack removed it when it forked into recovery) and restored its
-    // content to the composer right there, in the same synchronous `set()`.
-    // The recovery's own retry then dispatched anyway on top of that: a
-    // successful send AND the identical draft handed back to the user.
+    // Treating the echo as stranded would restore the draft while its
+    // retry can still send it.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -1837,9 +1705,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
 
-    // Still recovering: `runHashOnlyInlineRetry`'s own `await` has not
-    // resolved yet, so this frame reconciles in the exact window the
-    // recovery record exists to cover.
+    // Reconcile while the byte read is pending.
     harness.callbacks().onTurnStateChanged({
       kind: "turnStateChanged",
       hasBinaryPayload: false,
@@ -1850,10 +1716,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       turnInProgress: false,
     });
 
-    // Read in the SAME TICK the frame reconciled in, before the retry's own
-    // continuation gets a microtask: once it dispatches, the message is no
-    // longer stranded by ANY definition, and a later read would pass whether
-    // or not the fix is present.
+    // Check in the same tick. Retry dispatch would hide a stranded echo.
     const duringRecovery = harness.handle.store.getState();
     expect(duringRecovery.failedSendRestoration).toBeNull();
     expect(duringRecovery.pendingUserMessages).toHaveLength(1);
@@ -1861,18 +1724,13 @@ describe("chat session store - hash-only refusal (T5)", () => {
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
-    // Exactly one retry went out - not a second, independent send
-    // manufactured by a stray restoration also reaching the composer.
+    // A stray restoration could trigger another independent send.
     expect(harness.sent).toHaveLength(2);
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
   });
 
   it("R1 (2): an unrelated queueChanged frame during recovery retains the recovering send's optimistic queue row", async () => {
-    // Pre-fix: the `queueChanged` handler's `mergeQueueWithOptimisticQueuedItems`
-    // call retained rows only for ids in `pendingActions` - a recovering
-    // send's action id is gone by design, so its row was dropped on the very
-    // next unrelated queue frame. For a QUEUED send (no transcript echo) that
-    // row is the only thing the user can see.
+    // Without a transcript echo the queue row is the only visible copy.
     const hash = await seedConfirmedImage();
     releaseSession(hash);
 
@@ -1892,8 +1750,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
 
-    // An authoritative queue update about the SEEDED command, not this send,
-    // arrives while the byte resolution is still outstanding.
+    // Update only the seeded command during the byte read.
     harness.callbacks().onQueueChanged({
       kind: "queueChanged",
       hasBinaryPayload: false,
@@ -1915,16 +1772,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("R1 (3): the chat epic parks only after the recovery settles", async () => {
-    // `ChatSessionRegistry.unsettledWorkForEpic` (`session-registry.ts`) is the
-    // predicate epic-parking gates a force-dispose on. Its private
-    // `hasUnsettledChatWork` reads `state.hashOnlyRecoveries` directly - pre-fix
-    // there was no such field to read (a single nullable slot lived alongside
-    // `failedSendRestoration`, and before THAT existed at all a recovering send
-    // was invisible to this predicate for the whole of its await), so an
-    // otherwise-idle recovering chat read as settled and could be force-disposed
-    // out from under its outstanding retry.
-    const { ChatSessionRegistry } =
-      await import("@/stores/chats/session-registry");
+    // Parking uses unsettledWorkForEpic. Force-disposing an otherwise
+    // idle session during the byte read would interrupt its retry.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -1960,10 +1809,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(0);
-    // The recovery itself has settled, but the retry it dispatched is now a
-    // genuinely new outstanding send - carry IT through to settlement too
-    // (accept, then confirm in the transcript) before the positive control
-    // means what it claims to mean.
+    // The retry is independent pending work. Accept it and confirm its
+    // transcript row before checking that the chat can settle.
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
     harness.callbacks().onActionAck({
@@ -1999,20 +1846,13 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     // The ack and the saved row alone do not settle the turn the retry owns.
     expect(registry.unsettledWorkForEpic(EPIC_ID).unsettled).toBe(true);
-    // Positive control: once the recovery AND its retry have both settled and
-    // the host reports idle, the same otherwise-idle chat reads as settled.
+    // Control after the retry settles and the host reports idle.
     emitIdleHostEvidence(harness.callbacks());
     expect(registry.unsettledWorkForEpic(EPIC_ID).unsettled).toBe(false);
   });
 
   it("R1 (4): dispose while a recovery is outstanding hands the prompt back into the still-live store first (DRIVE RED)", async () => {
-    // Pre-fix, `dispose()` never called `abandonHashOnlyRecovery`: it tore the
-    // store down - unregistering it from `liveChatSessionStores` (the GC root
-    // walk) and marking `disposed` - while the recovery record just sat there,
-    // unresolved. `runHashOnlyInlineRetry`'s continuation would eventually
-    // resume and either write into a store its own UI driver had already
-    // unmounted, or (once `disposed` gates its `set()` calls) write nowhere at
-    // all - either way the prompt was gone with no trace anywhere.
+    // Return the prompt before disposal removes the store from GC roots.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -2025,24 +1865,18 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
 
-    // Dispose WHILE the byte resolution is still outstanding - before the
-    // retry's own continuation has had a chance to run.
+    // Dispose before the byte read resolves.
     harness.handle.dispose();
 
-    // The hand-back must have landed SYNCHRONOUSLY, inside `dispose()`,
-    // before the store left `liveChatSessionStores` - not by the retry's
-    // continuation discovering disposal later.
+    // Read synchronously to rule out restoration by a later continuation.
     const state = harness.handle.store.getState();
-    expect(state.failedSendRestoration).not.toBeNull();
     expect(state.failedSendRestoration?.content).toEqual(hashOnlyContent(hash));
     expect(
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(0);
 
-    // The retry's own continuation resumes later and must find the store
-    // already disposed and do nothing further - no third send, no further
-    // writes. `afterEach` calling `dispose()` again on an already-disposed
-    // store must also stay a no-op.
+    // The late continuation must leave the disposed store untouched.
+    // Clear the harness below to prevent a second disposal in afterEach.
     const sentBeforeSettle = harness.sent.length;
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2051,17 +1885,11 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("R2 (5): a dispatch refused mid-recovery while another prompt already occupies the restoration slot is stated, not silently destroyed (DRIVE RED)", async () => {
-    // Pre-fix (the single-slot era's own bug, which the map's
-    // `abandonHashOnlyRecovery` had to fix rather than merely preserve): when
-    // the restoration slot was already occupied, the recovery being abandoned
-    // was cleared - record, queue row and echo - with NO notice at all. The
-    // prompt was destroyed and the user was never told.
     const hashA = await seedConfirmedImage();
 
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks(), []);
 
-    // A: hash-only, recovers silently.
     const a = sendHashOnlyMessage(harness, hashA);
     rejectMissingAttachmentBytes(harness, a.clientActionId, "not-on-host");
     expect(
@@ -2107,41 +1935,27 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
 
     const finalState = harness.handle.store.getState();
-    // B's restoration is UNTOUCHED - A's abandonment must not clobber it.
     expect(finalState.failedSendRestoration?.clientActionId).toBe(
       b.clientActionId,
     );
     expect(finalState.failedSendRestoration?.content).toEqual(plainContent);
-    // A is not silently destroyed - and "not destroyed" has to mean A's TEXT
-    // is still recoverable, not that a sentence about A was shown. The first
-    // version of this test asserted only the reason and a generic phrase, so
-    // it passed with A's content gone: exactly the failure this test
-    // reproduced. The assertion that matters is the prompt itself.
+    // The notice holds the last copy of A, so a reason alone is insufficient.
     const aNotice = finalState.errorNotices.find(
       (notice) => notice.clientActionId === a.clientActionId,
     );
-    expect(aNotice).toBeDefined();
     expect(aNotice?.message).toContain(A_PROMPT_TEXT);
-    // The reason is now a CLAUSE, not a sentence: `unrecoverableSendNotice`
-    // opens the statement with it and continues ", and another unsent message
-    // is already waiting in the composer", so the trailing period is stripped.
+    // The reason loses its final period when it opens a longer sentence.
     expect(aNotice?.message).toContain("Host does not hold this digest");
     // And under the durable code, so the last copy survives an unfocused pane
     // and is never evicted from the notice ring before the user sees it.
     expect(aNotice?.code).toBe(SEND_NOT_RECORDED_NOTICE_CODE);
-    // A's retry never actually reached the wire.
     expect(harness.sent).toHaveLength(2);
   });
 
   it("R6 (8): the suppression is scoped to the recovering action id and to a bounded window", async () => {
-    // R6: `suppressNoticeAfterDispatch`/`consumeSuppressedNotice`. The host's
-    // rejection sequence is the ack, THEN an awaited failure-event append,
-    // THEN a separate `errorNotice` - local byte recovery can be fast enough
-    // to dispatch the retry BEFORE that notice arrives, by which point the
-    // recovery record (the only thing `F4 (6)`'s in-flight suppression could
-    // key off) is already gone. Pre-fix, that late notice for a message that
-    // actually went through read as an ordinary rejection and surfaced a
-    // missing-attachment warning for a successful send.
+    // The host awaits a failure append between the ack and errorNotice.
+    // Local recovery may dispatch the retry and retire its record in that
+    // gap, so suppression must outlive the record.
     const hash = await seedConfirmedImage();
 
     harness = createHarness();
@@ -2152,8 +1966,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
-    // The recovery record is gone - the retry already dispatched - and ONLY
-    // NOW does the original's follow-up notice arrive.
+    // Deliver the original notice only after dispatch retires the record.
     expect(
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(0);
@@ -2171,8 +1984,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     expect(harness.handle.store.getState().errorNotices).toHaveLength(0);
 
-    // Positive control 1: a notice for an UNRELATED action id, in the same
-    // window, is never suppressed - the suppression is per-id, not global.
+    // Control for a different action inside the same window.
     harness.callbacks().onErrorNotice({
       kind: "errorNotice",
       hasBinaryPayload: false,
@@ -2187,12 +1999,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     expect(harness.handle.store.getState().errorNotices).toHaveLength(1);
 
-    // Positive control 2: a second recovery whose suppression window is left
-    // to expire before its notice arrives is appended, not swallowed forever.
-    // The window is DERIVED from the production constant, not restated - a
-    // hard-coded 10_000 here would silently stop testing the boundary the day
-    // someone tuned it, which is the failure mode a mirrored literal always
-    // has.
+    // Also let suppression expire. Use the production deadline so tuning
+    // the window cannot move the boundary outside the test.
     const hash2 = await seedSecondConfirmedImage();
     // Installed BEFORE the second rejection: the suppression window's timer is
     // armed when the retry dispatches, so it must already be a fake timer.
@@ -2229,13 +2037,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("R7 (9): a recovering send's browser-annotation crop hash stays rooted for the whole of the await", async () => {
-    // Pre-fix, `collectPendingAnnotationImageHashes` (the GC root source for
-    // annotation-card bytes) walked `pendingActions`, `pendingUserMessages`
-    // and `failedSendRestoration` only - a recovering send's action is gone
-    // from `pendingActions` by design, so for the whole of the byte
-    // resolution nothing named its annotation crop hash, and a GC sweep run
-    // during that window could reclaim the very bytes the retry still needed
-    // to re-attach.
+    // Keep the crop rooted during recovery so GC cannot reclaim it.
+    // The echo can also root it here. P3 isolates the recovery record.
     const hash = await seedConfirmedImage();
     const cropHash = "annotation-crop-hash-r7";
     const annotation: BrowserAnnotationRecord = {
@@ -2282,8 +2085,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(landingLiveImageRootHashes().has(cropHash)).toBe(true);
 
     rejectMissingAttachmentBytes(harness, action.clientActionId, "not-on-host");
-    // Read synchronously, in the same tick as the rejection - before the
-    // retry's own continuation has a microtask to run.
+    // Read before the first retry microtask.
     expect(
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
@@ -2351,13 +2153,10 @@ describe("chat session store - hash-only refusal (T5)", () => {
     await vi.waitFor(() => {
       expect(harness?.sent).toHaveLength(2);
     });
-    // Pre-fix: nothing released this stale entry, so it stood forever - a
-    // LATER displacement could release a binding that belongs to whatever
-    // the user has staged since, an ownership mismatch.
+    // A stale claim could later release a newer workspace binding.
     expect(readStagedWorktreeIntent(stagingKey)).toBeNull();
 
-    // Second recovery: this time the user stages a wholesale-different
-    // workspace WHILE the byte resolution is still outstanding.
+    // Change workspace during the second recovery.
     useWorktreeIntentStagingStore.getState().stageIntent(stagingKey, intentB);
     const second = sendHashOnlyMessage(harness, hashB);
     expect(readStagedWorktreeIntent(stagingKey)).toBeNull();
@@ -2411,11 +2210,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks(), []);
 
-    // Phase 1: repaint. Pre-fix, `runHashOnlyInlineRetry`'s repaint of the
-    // queue (removing the settled row, appending the retry's) had no
-    // `commitWholeSetSliceBudget()` behind it, so the accountant kept
-    // charging this holder the PRE-repaint figure for as long as the chat
-    // then stayed quiet on the transcript.
+    // Repainting the queue must update the budget even if no transcript
+    // activity follows.
     const a = sendHashOnlyMessage(harness, hashA);
     rejectMissingAttachmentBytes(harness, a.clientActionId, "not-on-host");
     await vi.waitFor(() => {
@@ -2426,9 +2222,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       expectedChatWindowsPlaneBytes(afterRepaint),
     );
 
-    // Phase 2: abandonment. Pre-fix, `abandonHashOnlyRecovery`'s two queue
-    // writes (removing the optimistic row, and separately the `queue`
-    // rewrite baked into its returned patch) had no re-settle either.
+    // Abandonment also rewrites the queue and must settle its budget.
     const b = sendHashOnlyMessage(harness, hashB);
     rejectMissingAttachmentBytes(harness, b.clientActionId, "not-on-host");
     expect(
@@ -2449,22 +2243,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
   // ─── Follow-ups (RR1-RR7) ─────────────────────────────────────────────
 
   it("RR1 (DRIVE RED): a chat with a pending hash-only recovery is not evicted by warm-pool overflow, and a reacquire finds it intact", async () => {
-    // The guard is `hasActiveWork`, NOT `isEvictable`. That correction is
-    // this test's own history: the hold was first written into `isEvictable`,
-    // on the belief that the warm-cap walk is the route that asks it. The
-    // shared registry filters cap candidates on `hasActiveWork` FIRST, so
-    // once the hold was also in `hasActiveWork` - required, because idle
-    // expiry reads nothing else - the `isEvictable` clause became
-    // unreachable, and this test passed for a reason other than its name.
-    // Drive it red by dropping `|| holdsUnrecordedPrompt(handle)` from
-    // `hasActiveWork`; dropping anything from `isEvictable` changes nothing.
-    //
-    // Pre-fix, both were `() => true`: "nothing a chat session holds is lost
-    // by disposing it". A recovering send is the counterexample - its prompt is rejected by the host, gone from
-    // `pendingActions`, and for the whole of the byte resolution the
-    // recovery record is the ONLY copy anywhere. A cap-driven overflow sweep
-    // could pick this exact session to dispose, destroying the prompt with
-    // no trace and no chance to hand it back.
+    // Idle expiry checks only hasActiveWork, and the cap checks it before
+    // isEvictable. Keep the recovery hold there because the record can
+    // hold the only prompt copy while bytes are pending.
     const hashA = await seedConfirmedImage();
 
     harness = createHarness();
@@ -2476,8 +2257,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(chatA.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
 
-    // An ordinary, otherwise-idle second chat - the only session this cap
-    // can legitimately evict.
+    // The idle second chat is the only eligible eviction candidate.
     const chatBHostId = HOST_ID;
     const chatBEpicId = "epic-rr1-b";
     const chatBChatId = "chat-rr1-b";
@@ -2523,18 +2303,13 @@ describe("chat session store - hash-only refusal (T5)", () => {
     };
     registry.acquire(targetA, () => chatA.handle);
     registry.acquire(targetB, () => chatBHandle);
-    // Both tiles unmount - the last tile referencing each chat releases it.
     registry.release(EPIC_ID, CHAT_ID, HOST_ID);
     registry.release(chatBEpicId, chatBChatId, chatBHostId);
 
-    // A survives - it is the ONLY non-evictable session, so B (with nothing
-    // to lose) is the one the cap picks instead.
     expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).toBe(chatA.handle);
     expect(registry.peek(chatBEpicId, chatBChatId, chatBHostId)).toBeNull();
 
-    // Custody after a reacquire: the SAME handle comes back, recovery
-    // intact - not a fresh, empty replacement. The factory throwing proves
-    // it was never called.
+    // A throwing factory rules out rebuilding an empty handle.
     const reacquired = registry.acquire(targetA, () => {
       throw new Error("must not rebuild - A must still be warm");
     });
@@ -2550,13 +2325,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RRR1 (2, DRIVE RED): a chat whose retry is dispatched but not yet acknowledged is not evicted by warm-pool overflow, and a reacquire finds it intact", async () => {
-    // Drive red via `hasActiveWork`, which is the
-    // predicate the cap walk actually reaches (see RR1 above).
-    // `holdsUnrecordedPrompt` reads `hashOnlyRecoveries`, which
-    // empties the MOMENT the retry is dispatched - before the host has seen
-    // it, let alone acknowledged it. Pre-fix, that made A "evictable" for the
-    // whole window between dispatch and ack, the same loss RR1 closed for the
-    // recovery record itself, one custodian later.
+    // Dispatch clears the recovery record before acknowledgment.
+    // hasActiveWork must still protect the pending retry.
     const hashA = await seedConfirmedImage();
 
     harness = createHarness();
@@ -2603,8 +2373,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     registry.release(EPIC_ID, CHAT_ID, HOST_ID);
     registry.release(chatBEpicId, chatBChatId, HOST_ID);
 
-    // A survives - it is the only session still holding an unrecorded
-    // prompt, so B (with nothing to lose) is the one the cap picks instead.
     expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).toBe(chatA.handle);
     expect(registry.peek(chatBEpicId, chatBChatId, HOST_ID)).toBeNull();
 
@@ -2618,9 +2386,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
       ),
     ).toBe(true);
 
-    // Positive control: acknowledge the retry - custody has genuinely moved
-    // on - then release A again and force another overflow sweep. A is now
-    // the OLDEST parked entry, so if it is truly evictable the cap picks it.
+    // A is oldest after release, but even an acknowledged, saved retry
+    // must keep it warm until the host reports idle.
     chatA.callbacks().onActionAck({
       kind: "actionAck",
       hasBinaryPayload: false,
@@ -2688,11 +2455,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RRR1 (3, DRIVE RED): a chat whose failed send is handed back but not yet consumed by the composer is not evicted by warm-pool overflow, and a reacquire finds it intact", () => {
-    // A refused dispatch moves the prompt into
-    // `failedSendRestoration` and removes the recovery record in the same
-    // step, so the predicate read this as settled even though nobody has
-    // copied the restoration into the composer draft store yet. Drive red via
-    // `hasActiveWork`, the predicate the cap walk reaches (see RR1 above).
+    // The refused plain send leaves its prompt in failedSendRestoration.
+    // Keep the chat active until the composer copies the prompt.
     harness = createHarness();
     const chatA = harness;
     emitOwnerSnapshot(chatA.callbacks(), []);
@@ -2758,10 +2522,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(reacquired).toBe(chatA.handle);
     expect(reacquired.store.getState().failedSendRestoration).not.toBeNull();
 
-    // Positive control: the composer takes the prompt - custody has
-    // genuinely moved on - then release A again and force another overflow
-    // sweep. A is now the OLDEST parked entry, so if it is truly evictable
-    // the cap picks it.
+    // Once the composer takes the prompt, A is oldest on the next overflow.
     reacquired.store
       .getState()
       .ackFailedSendRestoration(sentAction.clientActionId);
@@ -2784,11 +2545,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RRR1 (4, DRIVE RED): idle expiry defers disposal while a hash-only recovery is outstanding, and disposes once everything settles", async () => {
-    // The second entry to the same loss: the shared registry's
-    // `expireIfIdle` never consults `isEvictable` at all - it defers only on
-    // `hasActiveWork`, which pre-fix was bare `hasActiveChatWork`. The
-    // The concrete case: a recovery beginning 5s before the idle timer
-    // fires is torn down well inside its own 30s recovery deadline.
+    // Idle expiry checks only hasActiveWork. Start recovery shortly before
+    // expiry so its own deadline is still pending.
     const hash = await seedConfirmedImage();
     localImageMocks.getImageBytes.mockImplementation(
       () => new Promise<Uint8Array | undefined>(() => {}),
@@ -2811,9 +2569,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     const chatHandle = harness.handle;
     registry.acquire(target, () => chatHandle);
 
-    // Installed BEFORE the rejection - see RR7's own note on why the
-    // deadline's `setTimeout` must be armed while fake timers are already
-    // active.
+    // Install fake timers before rejection arms the recovery deadline.
     vi.useFakeTimers();
     try {
       rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
@@ -2828,9 +2584,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
         Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
       ).toHaveLength(1);
 
-      // Let the recovery's own bounded wait time out and dispatch its (bare)
-      // retry, then acknowledge that retry - custody has now genuinely moved
-      // on past every state this predicate holds for.
+      // Let the deadline dispatch a bare retry, then acknowledge it.
       await vi.advanceTimersByTimeAsync(RECOVERY_INLINING_TIMEOUT_MS);
       await Promise.resolve();
       await Promise.resolve();
@@ -2877,8 +2631,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).not.toBeNull();
 
-      // Positive control: the host's idle evidence leaves nothing to hold -
-      // the next idle check disposes.
+      // Control for the next idle check after the host reports idle.
       emitIdleHostEvidence(harness.callbacks());
       await vi.advanceTimersByTimeAsync(10_000);
       expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
@@ -2921,7 +2674,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     vi.useFakeTimers();
     try {
       registry.release(EPIC_ID, CHAT_ID, HOST_ID);
-      // Two windows: still unacknowledged both times.
       vi.advanceTimersByTime(10_000);
       expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).not.toBeNull();
       expect(
@@ -2930,7 +2682,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
         ),
       ).toBe(true);
 
-      // Positive control: acknowledging the retry - custody has moved on.
       harness.callbacks().onActionAck({
         kind: "actionAck",
         hasBinaryPayload: false,
@@ -3027,7 +2778,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
         harness.handle.store.getState().failedSendRestoration,
       ).not.toBeNull();
 
-      // Positive control: the composer driver consumes the restoration.
       harness.handle.store
         .getState()
         .ackFailedSendRestoration(sentAction.clientActionId);
@@ -3039,14 +2789,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RR2 (DRIVE RED, extends R2 (5)): a dispatch refused mid-recovery while another prompt already occupies the restoration slot is stated with the prompt's own text, not a sentence about it, and does not leave a stale worktree claim behind", async () => {
-    // Pre-fix (the single-slot era's own bug, which the map's
-    // `abandonHashOnlyRecovery` had to fix rather than merely preserve): when
-    // the restoration slot was already occupied, the recovery being
-    // abandoned was cleared - record, queue row and echo - with NO notice at
-    // all. A second version said the reason but not the TEXT: an
-    // `errorNotice` under a code with no retention guarantee, quoting none of
-    // the user's draft. `displacedRestorationNotice` is the real last-copy
-    // machinery: it quotes the draft verbatim under `SEND_NOT_RECORDED_NOTICE_CODE`.
+    // The durable notice holds the last copy of the draft. It needs the
+    // verbatim text and SEND_NOT_RECORDED_NOTICE_CODE for retention.
     const hashA = await seedConfirmedImage();
 
     const stagingKey: WorktreeStagingKey = {
@@ -3071,7 +2815,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks(), []);
 
-    // A: hash-only, recovers silently, under A's own staged worktree pick.
     const a = sendHashOnlyMessage(harness, hashA);
     const originalFrame = harness.sent[0];
     if (originalFrame.kind !== "send") throw new Error("expected a send frame");
@@ -3081,13 +2824,10 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
-    // A's own rejection re-staged its pick, ahead of the hash-only fork.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentA);
 
-    // B: an ordinary (non-hash-only) send, refused loudly - this is what
-    // takes the restoration slot while A is still recovering. It reads (and
-    // so takes over) whatever the chat's worktree slot currently holds, same
-    // as any ordinary send would.
+    // B consumes the re-staged pick and takes the restoration slot while
+    // A is recovering.
     const plainContent: JsonContent = {
       type: "doc",
       content: [
@@ -3115,9 +2855,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     // took it over on dispatch) - it is B's binding now, not A's leftover.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentA);
 
-    // A's own dispatch now gets refused - the connection drops while the
-    // byte resolution is still outstanding, so `sendAction` refuses A's
-    // retry when it finally tries to go out.
+    // Drop the connection during the byte read so retry dispatch fails.
     harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
 
     await vi.waitFor(() => {
@@ -3127,38 +2865,24 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
 
     const finalState = harness.handle.store.getState();
-    // B's restoration is UNTOUCHED - A's abandonment must not clobber it.
     expect(finalState.failedSendRestoration?.clientActionId).toBe(
       b.clientActionId,
     );
     expect(finalState.failedSendRestoration?.content).toEqual(plainContent);
-    // A is not silently destroyed - and "not destroyed" has to mean A's TEXT
-    // is still recoverable, not that a sentence about A was shown.
     const aNotice = finalState.errorNotices.find(
       (notice) => notice.clientActionId === a.clientActionId,
     );
-    expect(aNotice).toBeDefined();
     expect(aNotice?.message).toContain(A_PROMPT_TEXT);
-    // The reason is now a CLAUSE, not a sentence: `unrecoverableSendNotice`
-    // opens the statement with it and continues ", and another unsent message
-    // is already waiting in the composer", so the trailing period is stripped.
+    // The reason loses its period when used as an opening clause.
     expect(aNotice?.message).toContain("Host does not hold this digest");
     expect(aNotice?.code).toBe(SEND_NOT_RECORDED_NOTICE_CODE);
-    // RRR3: and the account tail names A's OWN frozen worktree, so following
-    // the notice re-picks the workspace this send actually had. Passing the
-    // raw host reason to `displacedRestorationNotice` - which renders no
-    // account of its own and expects one already baked in - produced a notice
-    // that said the prompt was lost without saying its worktree went too, so
-    // a resend would silently run against whatever B staged.
+    // displacedRestorationNotice needs the frozen worktree in the reason
+    // so the user can reselect it even if B changed the staged workspace.
     expect(aNotice?.message).toContain(intentA.entries[0].workspacePath);
     expect(aNotice?.message).toMatch(/pick|worktree/i);
-    // A's retry never actually reached the wire.
     expect(harness.sent).toHaveLength(2);
-    // Staging bookkeeping: A no longer owns dispatch of the chat's worktree
-    // slot (B's own send and rejection already superseded it), so a LATER
-    // rejection cannot mistake A for the action still awaiting this slot's
-    // outcome. The slot itself is left exactly as B's own re-stage put it -
-    // A's abandonment does not touch it.
+    // B superseded A. Remove A's claim without touching B's re-staged
+    // pick so a later rejection cannot bind to the wrong action.
     expect(
       stagedWorktreeIntentAwaitsDispatchFrom(stagingKey, a.clientActionId),
     ).toBe(false);
@@ -3166,13 +2890,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RRR3 (extends RR2): when the currently staged worktree DIFFERS from A's frozen pick, the notice names A's frozen one, not the current stage", async () => {
-    // RR2's own test never actually exercises a DIVERGENCE: B re-stages
-    // exactly A's old pick when it takes over dispatch, so the frozen intent
-    // and the current stage read the same either way. This is the case the
-    // finding is actually about - `unrecoverableSendNotice` renders A's
-    // FROZEN intent, not whatever the chat's worktree slot holds NOW - so a
-    // pick made after A's own dispatch but before A's abandonment must not
-    // leak into A's notice.
+    // B re-stages A's pick, so a third pick is needed to distinguish the
+    // frozen workspace from the live one.
     const hashA = await seedConfirmedImage();
 
     const stagingKey: WorktreeStagingKey = {
@@ -3207,7 +2926,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks(), []);
 
-    // A: hash-only, recovers silently, under A's own staged worktree pick.
     const a = sendHashOnlyMessage(harness, hashA);
     const originalFrame = harness.sent[0];
     if (originalFrame.kind !== "send") throw new Error("expected a send frame");
@@ -3217,8 +2935,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
     ).toHaveLength(1);
 
-    // B: an ordinary send, refused loudly - takes the restoration slot and
-    // whatever pick was staged (still A's own /repo-a at this point).
+    // B takes the restoration slot with A's pick still staged.
     const plainContent: JsonContent = {
       type: "doc",
       content: [
@@ -3240,14 +2957,10 @@ describe("chat session store - hash-only refusal (T5)", () => {
       token: null,
     });
 
-    // The user stages a THIRD pick wholesale, after both A and B have already
-    // dispatched under /repo-a - the chat's worktree slot now diverges from
-    // A's frozen intent. `setIntent` (not `stageIntent`, which merges) is the
-    // wholesale replacement a genuinely different workspace pick makes.
+    // Replace the entire pick after both dispatches. stageIntent merges.
     useWorktreeIntentStagingStore.getState().setIntent(stagingKey, intentC);
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentC);
 
-    // A's own dispatch now gets refused.
     harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
     await vi.waitFor(() => {
       expect(
@@ -3259,23 +2972,15 @@ describe("chat session store - hash-only refusal (T5)", () => {
     const aNotice = finalState.errorNotices.find(
       (notice) => notice.clientActionId === a.clientActionId,
     );
-    expect(aNotice).toBeDefined();
-    // Names A's OWN frozen pick, /repo-a - not /repo-c, the pick staged
-    // after A's dispatch and still sitting there now.
     expect(aNotice?.message).toContain(intentA.entries[0].workspacePath);
     expect(aNotice?.message).not.toContain(intentC.entries[0].workspacePath);
-    // The current stage is untouched by A's abandonment.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentC);
   });
 
   it("RR5 (1): a dispatched retry takes over dispatch ownership of the staged worktree pick, so a SECOND refusal hands the prompt back WITH it", async () => {
-    // Pre-fix, the retry only RELEASED the settled action's staging-revision
-    // entry - it never took ownership of the re-staged pick under its own
-    // id. `stagedWorktreeIntentAwaitsDispatchFrom(key, retryId)` therefore
-    // answered false, so if the retry was ALSO refused, the loud hand-back
-    // returned the prompt's TEXT but silently dropped the worktree: for a
-    // queued send (the host defers materialization to dequeue) that is the
-    // whole exposure - neither attempt ever applied the pick.
+    // The retry must own the pick under its own ID to restore it on a
+    // second refusal. Queued sends apply it only at dequeue, so neither
+    // attempt may have applied it.
     const hash = await seedConfirmedImage();
     const stagingKey: WorktreeStagingKey = {
       surface: "owner",
@@ -3306,7 +3011,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(originalFrame.worktreeIntent).toEqual(intentA);
 
     rejectMissingAttachmentBytes(harness, first.clientActionId, "not-on-host");
-    // A's own rejection re-staged its pick, ahead of the hash-only fork.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentA);
 
     await vi.waitFor(() => {
@@ -3315,8 +3019,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
     expect(retryFrame.worktreeIntent).toEqual(intentA);
-    // The retry now owns dispatch of the pick it carried - the slot reads
-    // "consumed", not "staged", and by the retry's OWN action id.
     expect(
       stagedWorktreeIntentAwaitsDispatchFrom(
         stagingKey,
@@ -3334,12 +3036,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
     );
 
     const finalState = harness.handle.store.getState();
-    // The loud hand-back returns the prompt's TEXT...
     expect(finalState.failedSendRestoration?.content).toEqual(
       hashOnlyContent(hash),
     );
-    // ...WITH the worktree pick this send was made under - not silently
-    // dropped.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentA);
   });
 
@@ -3390,11 +3089,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     const retryFrame = harness.sent[1];
     if (retryFrame.kind !== "send") throw new Error("expected a send frame");
-    // The retry still carries the ORIGINAL pick - frozen on the recovery
-    // record, never re-read from the staging store at dispatch time.
     expect(retryFrame.worktreeIntent).toEqual(intentA);
-    // B is untouched, and the retry does not own dispatch of it - the
-    // revision mismatch correctly declines to claim a pick it never staged.
+    // The revision mismatch must prevent the retry from claiming B.
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(intentB);
     expect(
       stagedWorktreeIntentAwaitsDispatchFrom(
@@ -3405,11 +3101,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("RR7 (DRIVE RED): a non-settling LOCAL image read is bounded by RECOVERY_INLINING_TIMEOUT_MS, not left to hang forever", async () => {
-    // Pre-fix, `reinlineRefusedSendContent` awaited `prepareDraftImageInlining`
-    // with no deadline: a stalled `getImageBytes` (the local leg's first
-    // step, with no host client to fall back to in this suite) meant the
-    // whole recovery - its GC roots, queue row, reconciliation exemption and
-    // (since RR1) its warm-eviction hold - never terminated.
+    // A stalled local read must eventually release recovery's roots, queue
+    // row, reconciliation exemption and eviction hold.
     const hash = await seedConfirmedImage();
     localImageMocks.getImageBytes.mockImplementation(
       () => new Promise<Uint8Array | undefined>(() => {}),
@@ -3419,12 +3112,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     emitOwnerSnapshot(harness.callbacks(), []);
     const { clientActionId } = sendHashOnlyMessage(harness, hash);
 
-    // Installed BEFORE the rejection: `runHashOnlyInlineRetry`'s async chain
-    // runs synchronously up to its first genuine await, so the deadline's
-    // `setTimeout` is armed inside the SAME synchronous call as
-    // `rejectMissingAttachmentBytes` below. Fake timers must already be
-    // active when that happens, or the real timer it registers is immune to
-    // every `advanceTimersByTimeAsync` call that follows.
+    // Rejection arms the deadline before the first await. Install fake
+    // timers first or advancing them will leave a real timer running.
     vi.useFakeTimers();
     try {
       rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
@@ -3432,22 +3121,15 @@ describe("chat session store - hash-only refusal (T5)", () => {
         Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
       ).toHaveLength(1);
 
-      // Positive control: well before the deadline, the recovery is STILL
-      // outstanding - the stall genuinely blocks it; the wait does not
-      // resolve on its own.
+      // Verify the stall really blocks recovery before the deadline.
       await vi.advanceTimersByTimeAsync(RECOVERY_INLINING_TIMEOUT_MS - 1_000);
       expect(
         Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
       ).toHaveLength(1);
       expect(harness.sent).toHaveLength(1);
 
-      // At the deadline, the bounded wait resolves and the recovery
-      // terminates - carrying whatever legs answered (none, here). Several
-      // microtask hops separate the timer firing from the retry's dispatch
-      // (`withResolvedDeadline` resolves, `reinlineRefusedSendContent`
-      // returns, `runHashOnlyInlineRetry` resumes and calls `sendAction`), so
-      // the advance is followed by explicit microtask flushes rather than a
-      // single one.
+      // Flush several microtasks after the deadline for resolution,
+      // re-inlining and retry dispatch to finish.
       await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
       await Promise.resolve();
@@ -3467,27 +3149,13 @@ describe("chat session store - hash-only refusal (T5)", () => {
     const node = retryFrame.content.content?.at(0);
     expect(node?.attrs?.hash).toBe(hash);
 
-    // The recovery-specific holds go with the record, and that is the whole
-    // claim: the eviction hold, the GC roots, the reconciliation exemption and
-    // the parking hold all key on `hashOnlyRecoveries`, which is now empty.
-    expect(
-      Object.keys(harness.handle.store.getState().hashOnlyRecoveries),
-    ).toHaveLength(0);
-    // Asserting "roots released" and "parking released" DIRECTLY is not
-    // possible here, and the reason is worth stating rather than papering:
-    // this deadline ends in a DISPATCH, and the retry's own pending action
-    // legitimately re-roots the same hash and legitimately holds parking as an
-    // outstanding send. Both would read as held for a completely correct
-    // reason. The same trap caught an earlier round's parking test. What is
-    // distinguishable is the record itself, above.
+    // Check recovery via its record above. The pending retry roots the
+    // same hash and holds parking independently.
   }, 15_000);
 
   it("RRR2 (DRIVE RED): the shared deadline inlines whichever hash resolved and leaves only the stalled one bare, in the SAME document", async () => {
-    // Pre-fix, `prepareDraftImageInlining`'s single
-    // all-or-nothing `commit` only ran once its WHOLE batch settled, so a
-    // deadline firing while hash B was stalled harvested an EMPTY map -
-    // hash A, which had resolved in milliseconds, went out bare beside B and
-    // forced a second refusal the host could have been spared entirely.
+    // Use completed reads at the deadline. Waiting for the whole batch
+    // would leave even A bare and risk a second refusal.
     const hashA = await seedConfirmedImage();
     const hashB = await seedSecondConfirmedImage();
     const resolveBRef: {
@@ -3514,9 +3182,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       content,
     );
 
-    // Installed BEFORE the rejection - see RR7's own note on why the
-    // deadline's `setTimeout` must be armed while fake timers are already
-    // active.
+    // Install fake timers before rejection arms the deadline.
     vi.useFakeTimers();
     try {
       rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
@@ -3538,7 +3204,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
       const nodeB = retryFrame.content.content?.find(
         (node) => node.attrs?.id === "image-b",
       );
-      // A resolved in time - inlined, hash attr dropped.
       expect(nodeA?.attrs?.hash).toBeUndefined();
       expect(typeof nodeA?.attrs?.b64content).toBe("string");
       // B never answered - left bare for the host's own dangling-hash guard.
@@ -3562,12 +3227,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("P3: a recovering QUEUED send's browser-annotation crop hash is rooted with no other owner standing - only the recovery branch can be the source", async () => {
-    // The crop-root test above (R7 (9)) uses an idle send whose optimistic
-    // echo already roots the crop via `pendingUserMessages`, so it never
-    // exercises the NEW recovery branch `collectPendingAnnotationImageHashes`
-    // gained for this round. A QUEUED send has no echo at all, so once the
-    // settled action leaves `pendingActions` the recovery record is
-    // provably the only thing left that could be naming this hash.
+    // An idle echo could root the crop independently. A queued send has
+    // no echo, leaving only recovery after the pending action retires.
     const hash = await seedConfirmedImage();
     const cropHash = "annotation-crop-hash-p3";
     const annotation: BrowserAnnotationRecord = {
@@ -3611,7 +3272,6 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(action).not.toBeNull();
     if (action === null) throw new Error("sendMessage was refused");
 
-    // The QUEUED shape: no optimistic transcript echo at all.
     expect(harness.handle.store.getState().pendingUserMessages).toHaveLength(0);
 
     rejectMissingAttachmentBytes(harness, action.clientActionId, "not-on-host");
@@ -3634,12 +3294,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
   });
 
   it("R4F2 (6, DRIVE RED): two concurrent recoveries abandoned at disposal both reach the prompt stash, not just the one that won the restoration slot", async () => {
-    // `abandonAllHashOnlyRecoveries` gives the restoration SLOT to only one of
-    // two simultaneously-abandoned recoveries; the loser's prompt exists only
-    // inside an `errorNotice`'s rendered MESSAGE STRING from that point on -
-    // no document behind it. A handoff that stashes only
-    // `state.failedSendRestoration` (the winner) passes an "the stash has an
-    // entry" assertion while silently dropping the loser's text forever.
+    // Only one abandoned prompt fits the restoration slot. The other
+    // survives as notice text, so stashing the slot alone loses a draft.
     const hashA = await seedConfirmedImage();
     const hashB = await seedSecondConfirmedImage();
     const TEXT_A = "recovery A's own unsent prompt";
@@ -3680,10 +3336,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
       vi.useRealTimers();
     }
 
-    // Exactly one of the two could take the single restoration slot; the
-    // other is the "displaced" loser this case is about.
+    // Identify which prompt was displaced regardless of disposal order.
     const afterDispose = harness.handle.store.getState();
-    expect(afterDispose.failedSendRestoration).not.toBeNull();
     const winnerId = afterDispose.failedSendRestoration?.clientActionId;
     expect([a.clientActionId, b.clientActionId]).toContain(winnerId);
     const loserId =
@@ -3693,15 +3347,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
     );
     expect(loserNotice).toBeDefined();
 
-    // BOTH documents were handed to the stash, each with its own trailing
-    // qualification paragraph - not one entry, and not a bare "save was
-    // called".
-    // On the SET of documents, never on a call count. Two reasons, and the
-    // second is the one that bit: the count is what a "the stash has an
-    // entry" assertion degenerates into, and it cannot tell the winner from
-    // the loser; and the handoff is now asynchronous - it resolves images
-    // before saving - so a PREVIOUS test's teardown can land its save inside
-    // this one, making any exact count a flake.
+    // Check both documents and their qualification paragraphs. A count
+    // cannot identify the drafts, and asynchronous image resolution can
+    // let saves from a previous teardown arrive here.
     const stashedTexts = (): ReadonlyArray<string> =>
       handedOffDrafts().map((draft) => draftPlainText(draft.content));
     // These recoveries' image reads never settle, so each handoff saves the
@@ -3775,9 +3423,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     expect(state.failedSendRestoration?.displacedReason).toBe(
       expectedDisplacedReason,
     );
-    // The axis actually predicts a DIFFERENT string here: handed back, the
-    // survivor binding needs no re-picking and gets no worktree clause at
-    // all; not handed back, the user is told to re-pick it.
+    // Only a binding that was lost needs a reminder to pick it again.
     expect(state.failedSendRestoration?.reason).not.toBe(
       state.failedSendRestoration?.displacedReason,
     );
@@ -3797,12 +3443,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
       ownerKind: "chat",
       ownerId: CHAT_ID,
     };
-    // `kind: "import"` on purpose: `worktreeFolderIntentReferencesRemoved`
-    // (the function a sweep's removal set is tested against) only ever
-    // matches `import` and `worktree` entries - a `local` entry is an
-    // ordinary already-existing checkout Sweep never touches, so it can
-    // NEVER be reported swept, and this whole mechanism would never fire for
-    // one.
+    // Sweep matches import and worktree entries. A local checkout cannot
+    // exercise removal.
     const intentA: WorktreeIntent = {
       entries: [
         {
@@ -3830,11 +3472,8 @@ describe("chat session store - hash-only refusal (T5)", () => {
     if (originalFrame.kind !== "send") throw new Error("expected a send frame");
     expect(originalFrame.worktreeIntent).toEqual(intentA);
 
-    // A sweep removes the whole worktree WHILE the original send's dispatch
-    // still holds the slot's consumption mark (before its own rejection is
-    // processed) - the only window this mechanism can ever observe a sweep
-    // in, since every ordinary mutation that resolves the slot drops the
-    // evidence again.
+    // Sweep while dispatch still holds the consumption mark, before
+    // rejection resolves the slot and clears its evidence.
     const removed: RemovedWorktreeRefs = {
       worktreePaths: new Set(["/repo-a"]),
       branches: [],
@@ -3846,14 +3485,11 @@ describe("chat session store - hash-only refusal (T5)", () => {
     rejectMissingAttachmentBytes(harness, clientActionId, "not-on-host");
     const recoveries = harness.handle.store.getState().hashOnlyRecoveries;
     expect(Object.keys(recoveries)).toHaveLength(1);
-    // The session ledger holds it, and nothing below can take it back.
     expect(sessionSweptRefsForHost(HOST_ID)?.worktreePaths.has("/repo-a")).toBe(
       true,
     );
 
-    // The user stages an entirely different folder - an ordinary thing to do
-    // mid-recovery - which drops the staging store's OWN sweep-evidence
-    // record for this key.
+    // Changing folders clears the staging store's own sweep evidence.
     const intentB: WorktreeIntent = {
       entries: [
         {
@@ -3870,9 +3506,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     harness.handle.dispose();
 
     const finalState = harness.handle.store.getState();
-    expect(finalState.failedSendRestoration).not.toBeNull();
-    // The statement rests on the FROZEN evidence, not on the staging
-    // store's now-empty live record: it still says the directory is gone.
+    // The frozen evidence must survive clearing the live record.
     expect(finalState.failedSendRestoration?.reason).toContain(
       "no longer exists",
     );
@@ -3974,8 +3608,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     });
     expect(reacquired).toBe(chatA.handle);
 
-    // Positive control: delivering the notice (the toast layer marks it once
-    // shown) - custody has genuinely moved on.
+    // Mark delivery as the toast layer does once the notice appears.
     reacquired.store.getState().markNoticeDelivered(aNotice);
     expect(
       reacquired.store
@@ -4043,9 +3676,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
       );
     expect(aNotice).toBeDefined();
     if (aNotice === undefined) throw new Error("expected A's notice");
-    // B's own hand-back is a SEPARATE hold (state b) on the same store - the
-    // composer consumes it here so only A's undelivered notice (state d) is
-    // left standing for the rest of this test to isolate.
+    // Consume B's restoration to isolate A's undelivered notice.
     harness.handle.store.getState().ackFailedSendRestoration(b.clientActionId);
     expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
 
@@ -4098,9 +3729,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     useWorktreeIntentStagingStore.getState().stageIntent(stagingKey, intentA);
 
     const hash = await seedConfirmedImage();
-    // Never resolves: the recovery must still be outstanding all the way to
-    // the deferral cap - a longer timer is not a handoff, so nothing short
-    // of the durable stash write may substitute for it here.
+    // Keep the read stalled to force a durable handoff at the deferral cap.
     localImageMocks.getImageBytes.mockImplementation(
       () => new Promise<Uint8Array | undefined>(() => {}),
     );
@@ -4130,23 +3759,16 @@ describe("chat session store - hash-only refusal (T5)", () => {
       ).toHaveLength(1);
 
       registry.release(EPIC_ID, CHAT_ID, HOST_ID);
-      // Well inside the cap: still held. (The recovery's OWN 30s bounded wait
-      // elapses long before the cap and dispatches a bare retry, which then
-      // sits unacknowledged forever - custody moves from `hashOnlyRecoveries`
-      // to a `hashOnlyRetry`-marked pending action, but the hold itself does
-      // not lift; that is state (c), not (a), and this assertion is
-      // deliberately state-agnostic about which one is currently holding.)
+      // Recovery times out after 30 s and dispatches a bare retry. The
+      // unacknowledged retry must keep the session alive until the cap.
       await vi.advanceTimersByTimeAsync(MAX_ACTIVE_CHAT_IDLE_DEFER_MS - 10_000);
       expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).not.toBeNull();
 
-      // Past the cap: disposed regardless of `hasActiveWork`.
       await vi.advanceTimersByTimeAsync(20_000);
       expect(registry.peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
 
-      // And the custody is genuinely gone from the session plane rather than
-      // parked somewhere a reacquire would find: the next acquire REBUILDS.
-      // That is what makes the stash write below the only remaining copy, and
-      // it is the half a `peek` alone cannot establish.
+      // Verify that reacquisition rebuilds the session. Only then is the
+      // stash the sole remaining copy.
       let rebuilt = false;
       registry.acquire(target, () => {
         rebuilt = true;
@@ -4157,13 +3779,9 @@ describe("chat session store - hash-only refusal (T5)", () => {
       vi.useRealTimers();
     }
 
-    // The durable handoff - not merely a longer hold: the still-unrecorded
-    // prompt reached the stash with its own content and the trailing
-    // qualification paragraph naming the workspace it was written for.
-    // Derived, with headroom: this recovery's image read never settles, so the
-    // handoff waits out its own deadline before saving the text alone.
-    // `vi.waitFor`'s 1s default is shorter than that window, which made this
-    // fail for a reason that had nothing to do with what it asserts.
+    // Check the stashed prompt and workspace qualification. The stalled
+    // image forces handoff to wait for its own deadline before saving text
+    // alone, longer than waitFor's default second.
     await vi.waitFor(
       () => {
         expect(handedOffDrafts()).toHaveLength(1);

@@ -19,15 +19,9 @@ import { createPageQueryClient } from "./page-query-client";
 /**
  * A STATUS-BAR STYLE POPOVER BESIDE A REAL ARTIFACT EDITOR AND TWO GUEST
  * FRAMES.
- *
- * The real `PopoverContent` (Radix, which defers its outside-pointerdown
- * dismissal to the gesture's `click`) opens from a button at the foot of the
- * page, or on command through `window.__setUsageOpen`. Above it sit the
- * production collab editor hook over the artifact document bundle, a plain
- * paragraph, a bare sandboxed iframe (the premise: its presses reach nothing
- * here) and the production `SandboxFrame` serving an HTML page, as an HTML
- * artifact tile does. `browser-tests/popover-dismiss-over-editor.spec.ts`
- * opens the popover and presses into each with trusted input.
+ * Radix defers outside-pointer dismissal until click. Test trusted input
+ * over the editor, plain text and SandboxFrame against a bare sandboxed
+ * iframe whose presses do not reach the parent.
  */
 const DOCUMENT_HTML =
   "<h1>A design</h1><p>The team sandbox already holds a device credential, minted at enrol and renewed hourly.</p><p>A second paragraph of ordinary prose for a drag to cross.</p>";

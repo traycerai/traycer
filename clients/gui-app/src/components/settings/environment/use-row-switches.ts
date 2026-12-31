@@ -43,7 +43,6 @@ interface HeldRow<Left, Mark> {
   readonly mark: Mark | null;
 }
 
-/** The press kept so far, which leaves the run. */
 function takeWaiting<Left, Mark>(
   run: Run<Left, Mark>,
 ): RowSwitchPress<Left, Mark> | null {

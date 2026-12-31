@@ -2,10 +2,7 @@ import "./team-provider-profiles-test-support";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  PROVIDER_PROFILE_ACCENT_COLORS,
-  type ProviderProfileAccentColor,
-} from "@traycer/protocol/host/provider-schemas";
+import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
@@ -186,18 +183,12 @@ const SWITCHED = teamProfileRecord({
   kind: "oauth_code",
 });
 
-async function submitTeamSwitch(
-  color: ProviderProfileAccentColor | null,
-): Promise<void> {
+async function submitTeamSwitch(): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name: "Manage" }));
   await userEvent.click(
     await screen.findByRole("button", { name: "Switch account" }),
   );
   const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-  if (color !== null)
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: `Use color ${color}` }),
-    );
   await userEvent.click(
     within(dialog).getByRole("button", { name: "Sign in" }),
   );
@@ -216,7 +207,7 @@ async function startSwitchBeforeDestinationIsListed(
     answerAfterRequest: () =>
       teamAwaitLoginOutcomeAnswer({ kind, profileId: SWITCHED.profileId }),
   });
-  await submitTeamSwitch(null);
+  await submitTeamSwitch();
   return {
     harness,
     showDestination: async () => {

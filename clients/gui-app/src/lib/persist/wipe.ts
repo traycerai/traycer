@@ -10,10 +10,8 @@ import {
 } from "@/stores/epics/canvas/canvas-browser-storage";
 // Destructive "wipe all gui-app persisted state" utility.
 //
-// Bridge-agnostic by design: it takes the host `clear` RPC as a parameter so it
-// is unit-testable without React context. The caller (the settings panel / a
-// later ticket) resolves the desktop bridge, capability-probes the host `clear`
-// RPC, and passes it in. The util only orchestrates the destructive sequence:
+// Inject the window clear operation to test the sequence without React
+// context. The caller can supply a fallback or null.
 //
 //   1. Drain                   — drain any pending projection push (so the
 //      unload-time flush can't resurrect the snapshot we're about to clear).
@@ -28,12 +26,9 @@ import {
 //      keys identified by retiredMobilePreferredHostKeyPrefix. Auth and
 //      other unrelated keys survive. A content-free browser lifetime
 //      invalidates pre-Clear writers, including a tab that missed every event.
-//   5. Drop renderer dbs       — delete every per-window IndexedDB partition
-//      for pasted image bytes, their measured sizes and file-edit recovery
-//      drafts, the desktop main process's draft images, plus the
-//      app-global legacy stash database the drafts migration reads, so wiped
-//      state doesn't leak draft bytes. Enumeration is Chromium-only;
-//      absent → no-op.
+//   5. Drop renderer dbs       — remove discovered partitions and delete
+//      known databases directly, even without enumeration. Include draft
+//      images and the migration stash to avoid retaining draft bytes.
 //   6. Reload last            — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
@@ -116,7 +111,6 @@ function sweepStorage(storage: Storage): number {
   return keysToRemove.length;
 }
 
-// Wrap `indexedDB.deleteDatabase` (an async `IDBOpenDBRequest`) in a promise
 // A blocked request has not deleted anything. Shared databases must release
 // their connections on versionchange; a remaining blocker is a wipe failure.
 function deleteDatabaseAwaitable(
@@ -180,12 +174,8 @@ async function enumeratedRendererDatabaseNames(
     );
 }
 
-// Drop every landing-image and file-edit-recovery partition this run can
-// enumerate, plus the legacy stash database unconditionally by its exact,
-// fixed name (`STASH_DB_NAME`, owned by the drafts migration) - unlike the
-// per-window partitions, it has exactly one name known ahead of time, so its
-// deletion never depends on `databases()` support. `indexedDB` itself absent (e.g. a non-browser runtime) still
-// no-ops the whole thing so the wipe reaches the reload.
+// Delete known names even if enumeration is unavailable. Skip this step
+// only when IndexedDB itself is unavailable.
 async function deleteRendererDatabases(): Promise<void> {
   const factory = indexedDBFactory();
   if (factory === undefined) {
@@ -211,14 +201,9 @@ async function deleteRendererDatabases(): Promise<void> {
   // The retired browser catalog store has no reader left, so only this wipe
   // reclaims the URLs and titles an earlier build saved there.
   names.add(persistKey("browser-catalog-v1"));
-  // Canvas state and recovery history must be deleted before reload. Other partitions
-  // remain best-effort: a single db whose delete errors must not abort
-  // the rest of the wipe or - critically - the reload (step 4), which is the
-  // real recovery for this renderer. The bytes are
-  // re-pasteable (landing), recoverable from disk (file-edit), or already
-  // gone from the user's perspective (the legacy stash, whose entries the
-  // localStorage sweep never touched but whose db this same step is the only
-  // thing that reclaims).
+  // Canvas state and tab recovery history must be deleted before reload.
+  // Other failures must let the wipe and reload proceed. The localStorage
+  // sweep cannot reach the legacy stash, so try to reclaim it here.
   let failedCount = 0;
   await Promise.all(
     Array.from(names).map((name) =>
@@ -266,9 +251,6 @@ async function clearSharedStores(args: {
     // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
-  // 3. The authoritative host clear when the RPC exists. On a shell
-  //    without it (older preload) the drain above is the degraded
-  //    fallback; in web mode `hostClear` is null.
   if (args.hostClear !== null) {
     try {
       await args.hostClear();
@@ -375,7 +357,6 @@ export async function clearAllPersistedStores(args: {
   //    takes alone, so a sign-out never waits on a Clear's proof.
   await withDesktopClearLock(() => clearSharedStores(args));
 
-  // 6. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
   reloadRendererWindow();
 }

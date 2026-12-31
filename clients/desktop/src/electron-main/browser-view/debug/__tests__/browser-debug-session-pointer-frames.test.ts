@@ -146,9 +146,7 @@ class FrameTreeHarness {
   private onBeforeHitTest: (() => void) | null = null;
   private hitTestGate: Promise<void> | null = null;
   private onNextHoverMove: (() => Promise<void>) | null = null;
-  /** Whether the tab is on its way to another document. */
   private isPageChanging = false;
-  /** What the guest's preload was asked. */
   readonly asked: GuestEmbedQuestion[] = [];
   private unanswered: {
     readonly matches: (command: RecordedCommand) => boolean;
@@ -913,7 +911,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // First hit the transformed iframe on top at (transformedPoint).
     await harness.session.dispatch(
       ROOT_TARGET,
       mouseCommand("mousePressed", transformedPoint.x, transformedPoint.y),
@@ -1136,7 +1133,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const harness = simpleCrossOriginHarness();
     const releaseLease = await harness.ready();
 
-    // Press inside the OOPIF, drag outside to the parent at (140, 70), and release there.
     await harness.session.dispatch(
       ROOT_TARGET,
       mouseCommand("mousePressed", 210, 250),
@@ -1666,7 +1662,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Record the root frame tree (which includes `same-proc`).
     const tree = await harness.session.dispatch(ROOT_TARGET, {
       kind: "cdpGetFrameTree",
     });
@@ -1709,7 +1704,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const harness = simpleCrossOriginHarness();
     const releaseLease = await harness.ready();
 
-    // Left down in OOPIF, right down in OOPIF, right up outside, move outside, then left up outside.
     await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mousePressed", 210, 250, {
@@ -2040,7 +2034,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const harness = simpleCrossOriginHarness();
     const releaseLease = await harness.ready();
 
-    // Left down inside OOPIF A.
     await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mousePressed", 210, 250, {
@@ -2180,7 +2173,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Left down in frame A.
     await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mousePressed", 100, 250, {
@@ -2328,7 +2320,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Hover into sibling A first.
     await harness.session.dispatch(
       ROOT_TARGET,
       mouseCommand("mouseMoved", 100, 250),
@@ -2382,7 +2373,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     const harness = simpleCrossOriginHarness();
     const releaseLease = await harness.ready();
 
-    // Left down inside OOPIF A.
     await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mousePressed", 210, 250, {
@@ -2520,7 +2510,6 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
     ]);
     const releaseLease = await harness.ready();
 
-    // Left down in frame A.
     const leftDown = await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mousePressed", 100, 250, {
@@ -2723,7 +2712,7 @@ describe("BrowserDebugSession phone viewport density override", () => {
     await harness.session.setViewportDensityOverride(DENSITY_OVERRIDE);
     harness.webContents.debugger.commands.length = 0;
 
-    // Root move + press + release at CSS (10, 20).
+    // Root move at (10, 20) in CSS pixels.
     await harness.session.dispatch(
       ROOT_TARGET,
       pointerCommand("mouseMoved", 10, 20, {

@@ -305,7 +305,6 @@ export class FakeWebContents
     },
   };
   readonly navigationHistory = undefined;
-  /** Each `setIgnoreMenuShortcuts` value, in order. */
   readonly menuShortcutsIgnored: boolean[] = [];
   setIgnoreMenuShortcuts(ignore: boolean): void {
     this.menuShortcutsIgnored.push(ignore);
@@ -376,7 +375,6 @@ export class FakeWebContents
 
   close(): void {}
 
-  /** Each reload asked of the guest itself, in order. */
   readonly reloads: Array<"reload" | "reloadIgnoringCache"> = [];
 
   reload(): void {
@@ -403,7 +401,6 @@ export class FakeWebContents
 
   setZoomFactor(_factor: number): void {}
 
-  /** The mouse events sent to the page from here. */
   readonly sentMouseEvents: MouseInputEvent[] = [];
   sendInputEvent(mouse: MouseInputEvent): void {
     this.sentMouseEvents.push(mouse);

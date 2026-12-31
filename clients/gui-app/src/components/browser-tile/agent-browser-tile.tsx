@@ -649,8 +649,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         case "newTab":
           // The guest asked for a NEW TAB, not for a url. A host surface that
           // has its own answer to that (the Start Page's chooser) takes it;
-          // otherwise it degrades to opening a blank tab beside this one,
-          // which is what every caller did before the two were separated.
+          // otherwise ask the link handler, if present, for a blank tab.
           if (onRequestNewTab !== null) {
             onRequestNewTab();
             return;
@@ -1088,10 +1087,8 @@ export function settleMatchesLatch(
  * not a stale one - accept it and clear the latch. Only an echo-less `ready`
  * whose URL does NOT match the latch is still dropped as stale.
  *
- * That URL-match also closes the "Residual B" resubmit-same-URL cases:
- * resubmitting B when the manager skips navigate (requestedUrl already B)
- * emits no echo, but the eventual `ready` for B now matches the latch and
- * clears it instead of sitting inert.
+ * Resubmitting the requested URL may skip navigation and produce no echo. A
+ * matching ready still clears the latch.
  *
  * A submit whose URL equals the active latch is a no-op (echoSeen stays) -
  * see `latchAttemptedUrl`.

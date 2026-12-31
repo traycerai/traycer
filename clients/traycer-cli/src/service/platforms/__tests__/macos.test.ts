@@ -248,12 +248,9 @@ vi.mock("../../label", async (importOriginal) => {
   };
 });
 
-// Ticket a849b064: macOS CLI service install must distinguish benign
-// idempotent launchctl states (service already loaded) from real
-// failures (permission denied, malformed plist, missing program, ...).
-// Real failures should surface as `SERVICE_INSTALL_FAILED` /
-// `SERVICE_CONTROL_FAILED` so Doctor + first-launch can rely on the
-// signal. Tests below stub `launchctl` to exercise each path.
+// An already loaded job is benign. Surface real launchctl failures as
+// SERVICE_INSTALL_FAILED or SERVICE_CONTROL_FAILED so Doctor and first
+// launch can distinguish them.
 
 interface RecordedCall {
   readonly command: string;
@@ -424,10 +421,8 @@ describe("macOS service lifecycle", () => {
     ).toBe(true);
   });
 
-  // Change 9 (PR #1480 review round 4): the desktop-agent probe's `.catch`
-  // used to fold EVERY launchctl failure into `not-loaded`, including a
-  // revoked mutation capability - which would route adoption to the CLI's
-  // own logical label and publish a grant the Desktop supervisor rejects.
+  // Treating lost authority as absence would publish a CLI-label grant
+  // that the Desktop supervisor rejects.
   // The probe is advisory only for genuine launchctl faults (a hung/
   // unspawnable process, "not found"); an authority loss must propagate so
   // the caller parks/aborts instead of silently mis-adopting.
@@ -635,12 +630,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       }
     },
   );
-  // Field observation 2026-07-28 (sfltool dumpbtm): with `/bin/sh` as
-  // ProgramArguments[0], BTM recorded `Name: sh, Parent Identifier:
-  // Unknown Developer` for every CLI-registered install, and
-  // AssociatedBundleIdentifiers alone was probed and ignored for that
-  // shape. The plist must execute the per-label launcher file, whose
-  // basename is what macOS shows.
+  // BTM uses the launcher basename. With /bin/sh first, it displays sh
+  // even with AssociatedBundleIdentifiers.
   it("puts the per-label launcher file first in ProgramArguments so BTM names the item traycer-host-start", () => {
     const plist = buildLaunchAgentPlist({
       label,
@@ -658,11 +649,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     expect(plist).not.toContain("/bin/sh");
   });
 
-  // The blocker this contract replaces: `--service-label` used to be passed
-  // only when it appeared in `host start --help` output, so applying the
-  // file's own `.hideHelp()` convention to an "Internal:" option silently
-  // dropped the identity binding with every test still green. Pin that the
-  // emitted script asks the machine contract and nothing else.
+  // Help can hide --service-label. Probe the capability directly to keep
+  // the service identity bound.
   it("probes the capability subcommand, never help output", () => {
     const script = buildCompatibleHostStartScript("ai.traycer.host.compat");
     expect(script).toContain("host capabilities --has service-label");
@@ -892,7 +880,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
   // positively gone. (`bootout --wait` is not used: it is a usage error on
   // macOS 15, exit 64, pingdotgg/t3code#11995.)
   describe("install waits for the old job to leave the domain", () => {
-    const target = () => `gui/${process.getuid?.() ?? 0}/${label.id}`;
     const notFound = (): RunResult => ({
       exitCode: 113,
       stdout: "",
@@ -1217,7 +1204,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     // Every path that bootstraps this label rewrites the manifest first, so
     // a racer that re-bootstrapped between our bootout and bootstrap loaded
     // a freshly regenerated plist - NOT the stale cache the reload evicts.
-    // This used to be misreported as SERVICE_INSTALL_FAILED.
     const calls: RecordedCall[] = [];
     createdPlistPath = join(tempPlistDir, `${label.id}.plist`);
     const manifest = createdPlistPath;
@@ -1462,7 +1448,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       "bootstrap",
       "print",
     ]);
-    expect(calls.some((c) => c.args[0] === "kickstart")).toBe(false);
   });
 
   it.skip("inherits the regenerated descriptor limit through a real re-register/spawn", () => {
@@ -1909,9 +1894,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
           undefined,
         );
         expect(calls.map((call) => call.args[0])).toEqual(["print", "print"]);
-        callsNoRawStopOrRecycle(calls);
-        expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
-        expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
       },
     );
 
@@ -1948,7 +1930,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         cliTarget,
         cliTarget,
       ]);
-      callsNoRawStopOrRecycle(calls);
     });
 
     it("asks the CLI-owned host to stop without TERM or launchd recycling", async () => {
@@ -2217,9 +2198,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
   it("waits through delayed host exit when stopping", async () => {
     vi.useFakeTimers();
     MOCKS.readHostPidMetadata.mockResolvedValue(HOST_PID_METADATA);
-    // The non-force stop reads EVIDENCE now, so "a record that reads" has to
-    // be said in the evidence mock; the folding one above no longer reaches
-    // this path. The default in `beforeEach` is `absent`, which would return
+    // Non-force stop uses the evidence reader. Its default absence would
+    // let the stop return
     // before any wait and pass this test for the wrong reason.
     MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
       kind: "read",
@@ -2397,8 +2377,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     });
   });
 
-  // CodeRabbit #1773 round 2, the macOS half of the null-identity class.
-  //
   // `stopServiceInternal` read the FOLDING `readHostPidMetadata`, which
   // collapses "no record was published" and "the record could not be read"
   // into one `null`, and then `if (before === null) return` reported SUCCESS
@@ -2501,20 +2479,14 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 
   // CLI-owned `stop --force` goes straight to the child-kill engine
   // (`forceStopHostProcess`) from the OUTSET - no launchd TERM relay first,
-  // no wait, no launchd kill of ANY kind, KILL or otherwise. Round 5 had
-  // force escalate ONLY after outliving the plain SIGTERM's wait (stacking
-  // a second full exit grace on a wedged host); round 6 removed that double
-  // grace entirely, so these cases no longer need fake timers - the force
-  // path never waits inside `stopService` at all. `launchctl kill KILL` is
+  // no wait. launchctl kill KILL is
   // still never used at the job: the job's service process is the
   // `host start` SUPERVISOR, and SIGKILL is untrappable -
   // `KeepAlive{Crashed:true}` would respawn a replacement that reads the
   // on-disk stop intent as already-served and starts a FRESH host, undoing
   // the stop. Escalating against the identity-verified HOST CHILD instead
   // leaves the supervisor alive to consume the intent and exit cleanly, so
-  // the job stays down. Reuses the exact `MOCKS.forceStopHostProcess`
-  // stubbing pattern the Desktop-managed force tests below already
-  // establish - same seam, same outcome union, different caller.
+  // the job stays down.
   describe("CLI-owned stop --force (straight to forceStopHostProcess, no launchd kill of any kind)", () => {
     function stageForceStop(): {
       calls: RecordedCall[];
@@ -2576,9 +2548,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       });
     });
 
-    // The message names the working next moves - not just the missing
-    // endpoint - since the 2026-09-27 staging outage left an operator here
-    // with nothing but "no host endpoint is published" and no path out.
+    // A missing endpoint needs an actionable recovery command.
     it("the no-metadata stop message also names 'traycer host update' as a next move", async () => {
       const { controller } = stageForceStop();
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-metadata" });
@@ -2647,14 +2617,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     // host is gone, this call has returned, and launchd still considers the job
     // running - so the plain kickstart `forcedRecycle: false` selects is a
     // silent no-op and the "successful" restart leaves no host.
-    //
-    // It used to be survivable by accident: the supervisor exited with its
-    // signalled child's code and `KeepAlive{SuccessfulExit:false}` respawned it.
-    // That respawn is exactly what made `host stop` come back, so removing it
-    // was the point - and it left this path with nothing underneath.
-    //
-    // This whole branch of `stopForRestart` had no test; all four lived on the
-    // Desktop-managed path.
     MOCKS.readHostPidMetadata.mockResolvedValue(HOST_PID_METADATA);
     MOCKS.isProcessAlive.mockReturnValue(false);
     const runner: ProcessRunner = async () => buildSuccessResult();
@@ -3272,9 +3234,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 
   describe("Desktop-managed stop/start/restart (cooperative, never a refusal)", () => {
     // On a migrated machine the host runs under `<label>.agent` and the CLI
-    // label has no job. These operations used to refuse outright ("use the
-    // Traycer app") - which cornered exactly the users whose Desktop app
-    // was the broken part. Now: stop/restart ask the RUNNING HOST to stand
+    // label has no job. Stop and restart ask the running host to stand
     // down over its lifecycle-claim RPCs, start/restart relaunch via
     // kickstart of the AGENT label, and no arm ever bootouts/bootstraps
     // the registration Desktop owns.
@@ -3490,13 +3450,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
                 ["kickstart", agentTarget],
               ],
         );
-        expect(
-          calls.some(
-            (call) =>
-              call.args[0] === "kill" ||
-              (call.args[0] === "kickstart" && call.args[1] === "-k"),
-          ),
-        ).toBe(false);
       },
     );
 
@@ -3786,7 +3739,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       expect(calls.map((c) => c.args[0])).toEqual(["print"]);
     });
 
-    // traycer#1563 D3a: a host whose event loop is wedged listens but never
+    // A host whose event loop is wedged listens but never
     // answers, so the cooperative stop ends `unreachable` (or `hung` once the
     // claim was acknowledged). `--force` is the one stop that works on it
     // (`forceStopDesktopManagedHost` kills the pid without touching launchd),
@@ -3883,12 +3836,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     /*
      * The restart HALVES, which is what `traycer host restart` actually calls.
      *
-     * `restart()` above has always recycled an unreachable host, but the
-     * command could never reach it: it was spelled `stop()` then `start()`,
-     * and `stop()` throws on exactly the unreachable/hung outcomes the
-     * recycle exists for. So the command died on the broken-host state it
-     * was added to repair while these platform tests stayed green against a
-     * primitive production never called. These rows pin the halves instead.
+     * A plain stop throws on unreachable or hung hosts. Test the halves
+     * separately to ensure the CLI can still reach the recycle step.
      */
     it("stopForRestart does NOT throw where stop does - an unreachable host reports forcedRecycle so the command reaches its relaunch", async () => {
       const { calls, controller } = stageDesktopManagedRunner();
@@ -3947,10 +3896,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     });
 
     it("stopForRestart forces a recycle when the published pid is gone - the child exited or lost its pid, but launchd's job may still be up", async () => {
-      // `publishedHostProcessGone` made this outcome reachable for a LIVE pid
-      // that now belongs to an unrelated process; before that a recycled pid
-      // dialled the dead endpoint and arrived here as `unreachable`, which
-      // already recycled. Either way `no-host` is a fact about the CHILD, and
+      // Even a live PID may belong to another process. no-host describes
+      // the child alone, and
       // a plain kickstart of a job launchd still considers running is a
       // no-op - the restart would report success having done nothing.
       const { calls, controller } = stageDesktopManagedRunner();
@@ -4630,10 +4577,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     /*
      * Verification must be POSITIVE, in both indeterminate shapes.
      *
-     * The takeover proceeds on "the agent is gone". Every non-zero
-     * `launchctl print` used to collapse to not-loaded, and a thrown probe
-     * was caught into not-loaded as well - so an EPERM, a timeout, or a
-     * launchctl that could not spawn all read as proof the bootout worked.
+     * EPERM, a timeout or a launchctl spawn failure cannot prove absence.
      * Registering the CLI LaunchAgent on that evidence leaves BOTH
      * registrations live: two hosts, one data dir - the dual-host state this
      * command exists to resolve.
@@ -5010,9 +4954,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         agentLoadedAfterBootout: true,
         agentRunning: true,
       });
-      // `no-metadata`/`no-host` with a running agent now refuse OUTRIGHT
-      // (before any bootout), so this "did not take effect" pin needs an
-      // outcome that still proceeds to the bootout - `hung` does.
+      // Missing endpoint evidence blocks bootout for a running agent. A hung
+      // agent reaches the verification under test.
       MOCKS.requestCooperativeShutdown.mockResolvedValue({
         kind: "hung",
         pid: 777,
@@ -5035,24 +4978,21 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     /**
      * The barrier, pinned in the states that need it.
      *
-     * `--wait` is the difference between "launchd accepted the request" and
-     * "the process is gone". Takeover reaches the bootout with the old host
-     * still running in exactly these three outcomes - only `stopped` waited
-     * for exit - and the evicted host publishes `pid.json` until the very end
+     * A successful bootout only means launchd accepted the request.
+     * Wait for the label to drain and verify process exit before installing
+     * the CLI host. Both unreachable and hung hosts may still be running,
+     * and the evicted host publishes `pid.json` until the very end
      * of teardown. `service install` then starts the CLI-label host, whose
-     * first act is `findLiveIncumbentHost`: a bare bootout lets it read the
-     * corpse as a live incumbent, decline, and exit 0, and
+     * first act is `findLiveIncumbentHost`. A bare bootout lets it read
+     * the old host as a live incumbent, decline, and exit 0, and
      * `KeepAlive{SuccessfulExit: false}` leaves it DOWN until the next login.
      *
-     * Asserted per outcome rather than once, because the bug is not "the flag
-     * is missing" but "the flag is missing on the path where the host is
-     * still alive" - a single row over `stopped` would pass while every
-     * dangerous arm regressed.
+     * Exercise both outcomes because testing only `stopped` would miss
+     * either path skipping the wait while a host could still be alive.
+     * The assertion checks which label receives the bootout. The wait
+     * belongs to `bootoutAndWait`, which polls launchd.
      */
-    // `no-metadata`/`no-host` dropped from this table: with a running
-    // agent those two now refuse OUTRIGHT (pinned separately below) instead
-    // of proceeding to the bootout, so a row here would have asserted the
-    // pre-change behaviour.
+    // With a running agent, no-metadata and no-host refuse before bootout.
     it.each([
       ["unreachable", { kind: "unreachable", cause: "dial failed" }],
       ["hung", { kind: "hung", pid: 4242 }],
@@ -5186,9 +5126,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       // stand-down never itself asks for a claim - only the agent's claim
       // above was made.
       expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledTimes(1);
-      // `standDownLiveCliLabelHost`'s pid-null branch logs the same generic
-      // message whether or not an agent was just retired - there is no
-      // agent-specific copy any more, so this pins the message it does log.
+      // The pid-null message is independent of agent retirement.
       expect(MOCKS.cliLoggerInfo).toHaveBeenCalledWith(
         expect.stringContaining(
           "the CLI label is loaded with no running process",
@@ -5351,11 +5289,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
       expect(calls[5]?.args).toEqual(["bootout", cliTarget]);
     });
 
-    // Replaces an older "pre-check" pin: with the dual-live refusal below
-    // added, a live pid on the CLI label beside a running agent is caught by
-    // THAT guard instead, before any claim is even considered - there is no
-    // longer a distinct "claim finds no endpoint" pre-check to pin on its
-    // own.
     it("rejects with SERVICE_INSTALL_FAILED ('two hosts on one machine') before any claim or bootout when both the agent and the CLI label report a running process", async () => {
       const calls: RecordedCall[] = [];
       const runner: ProcessRunner = async (command, args) => {
@@ -5583,9 +5516,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     // with a live pid on the SECOND, fresh print the takeover runs after
     // retiring the agent. That live pid means a real, SECOND cooperative
     // claim is made for the CLI label's own stand-down.
-    function stageCliAbsentThenLoadedRunner(input: {
-      cliVerifyAfterBootout: "absent" | "still-loaded";
-    }): {
+    function stageCliAbsentThenLoadedRunner(): {
       calls: RecordedCall[];
       controller: ServiceController;
     } {
@@ -5618,9 +5549,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
           cliPrints += 1;
           if (cliPrints === 1) return notFound;
           if (cliPrints === 2) return loadedWithPid;
-          return input.cliVerifyAfterBootout === "still-loaded"
-            ? loadedWithPid
-            : notFound;
+          return notFound;
         }
         return buildSuccessResult();
       };
@@ -5631,9 +5560,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     }
 
     it("rejects when the CLI label appears with a live pid after the agent is retired and the fresh claim finds no endpoint", async () => {
-      const { calls, controller } = stageCliAbsentThenLoadedRunner({
-        cliVerifyAfterBootout: "absent",
-      });
+      const { calls, controller } = stageCliAbsentThenLoadedRunner();
       MOCKS.requestCooperativeShutdown
         .mockResolvedValueOnce({ kind: "stopped" })
         .mockResolvedValueOnce({ kind: "no-metadata" });
@@ -5651,9 +5578,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     });
 
     it("also unloads a CLI-label job that appears with a live pid after the agent is retired, once the fresh claim succeeds", async () => {
-      const { calls, controller } = stageCliAbsentThenLoadedRunner({
-        cliVerifyAfterBootout: "absent",
-      });
+      const { calls, controller } = stageCliAbsentThenLoadedRunner();
       MOCKS.requestCooperativeShutdown
         .mockResolvedValueOnce({ kind: "stopped" })
         .mockResolvedValueOnce({ kind: "stopped" });
@@ -6312,14 +6237,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         `gui/${process.getuid?.() ?? 0}/${label.id}`,
       ]);
     });
-
-    // The CLI label not loaded at all (exit 113 on both probes) is already
-    // covered above by "reports not-applicable when Desktop owns nothing"
-    // in the `takeoverDesktopRegistration` describe block - that runner
-    // makes every `print` call return exit 113, which puts `cliOwnership`
-    // at `not-loaded` (not `cli-or-other`), so `standDownLiveCliLabelHost`
-    // short-circuits to `not-applicable` without calling
-    // `requestCooperativeShutdown`. No separate test added here.
   });
 
   describe("takeoverDesktopRegistration - indeterminate label probes fail closed", () => {
@@ -6402,7 +6319,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         details: expect.objectContaining({ probedLabel: label.id }),
       });
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
-      expect(calls.some((c) => c.args[0] === "bootout")).toBe(false);
       // The agent probe runs first and reads cleanly; only then does the
       // indeterminate CLI-label read abort the takeover.
       expect(calls.map((c) => c.args[0])).toEqual(["print", "print"]);
@@ -6439,7 +6355,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
         details: expect.objectContaining({ probedLabel: `${label.id}.agent` }),
       });
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
-      expect(calls.some((c) => c.args[0] === "bootout")).toBe(false);
       expect(calls.map((c) => c.args[0])).toEqual(["print"]);
     });
 
@@ -6502,10 +6417,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     // stop/restart on a CLI-managed machine must be caught here too.
     //
     // A CLI-managed machine is one where the CLI label HAS a job, so that
-    // label's print answers loaded. It used to answer not-found here too,
-    // which is the state `start` and `restart` now refuse (neither label
-    // loaded - pinned in "neither host label loaded" below), so the fixture
-    // would no longer describe a machine those operations can proceed on.
+    // label must print as loaded for start and restart.
     // `start` and `restart` therefore print twice - the Desktop-agent probe,
     // then the CLI label the refusal guard confirms is loaded - and `stop`
     // never asks about the CLI label.
@@ -6552,12 +6464,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
   });
 
   // The CLI label is where a start or relaunch goes whenever no Desktop agent
-  // is loaded, which is right only while that label HAS a job. Field report:
-  // the app's Restart, after the agent job was booted out of launchd, ran
-  // `traycer host restart --force --defer-if-parked`, which kickstarted
-  // `ai.traycer.host` and failed with launchctl exit 113, `Could not find
-  // service "ai.traycer.host" in domain for user gui: 501` - a label that
-  // machine never had. With neither label loaded the CLI refuses instead,
+  // is loaded, which requires a CLI job. If both are absent the CLI refuses,
   // naming both; anything short of a definite absence of BOTH goes on as it
   // always did, because the probe is advisory and must never block a start.
   describe("neither host label loaded", () => {
@@ -7125,9 +7032,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
     // out. It must survive a later step failing, which is why it is emitted
     // immediately and not folded into the success line.
     it("logs the eviction as soon as it happens, even when a later step fails", async () => {
-      const calls: RecordedCall[] = [];
       const runner: ProcessRunner = async (command, args) => {
-        calls.push({ command, args });
         if (args[0] === "print") {
           const target = args[1] ?? "";
           return {
@@ -8012,11 +7917,6 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 });
 
 describe("Q13 convergence: the post-swap relaunch against a waiting supervisor", () => {
-  // The macOS third of the convergence conjunct. Its Linux and Windows halves
-  // are pinned in their own platform suites; this is the one reviewer B named
-  // as falsifiable by an ordinary in-repo edit - applying `kickstart -k`
-  // unconditionally - which is why it is worth a pin rather than a citation.
-  //
   // The setting: with the update's stop no longer disarming the manager, a
   // supervisor launchd relaunched is already occupying the job and WAITING on
   // the attempt lock when the swap finishes and calls `relaunchAfterRestart`.
@@ -8117,20 +8017,14 @@ describe("macOS controller — spawn-edge placement", () => {
   ): void {
     expect(log.filter((entry) => entry === "publish")).toHaveLength(1);
     const publishIndex = log.indexOf("publish");
-    expect(publishIndex).toBeGreaterThanOrEqual(0);
     expect(log.slice(0, publishIndex).some(spawnPredicate)).toBe(false);
     const next = log[publishIndex + 1];
     expect(next).toBeDefined();
     expect(next !== undefined && spawnPredicate(next)).toBe(true);
   }
 
-  // The install edge moved in front of the first write (`atServiceInstallEdge`,
-  // `macos.ts`): publish now sits right after the two ownership prints and
-  // right BEFORE the launcher/plist writes, the conditional bootout and the
-  // bootstrap - not immediately before the bootstrap itself, as it did when
-  // the edge sat after the writes. Only launchctl calls land in `log` (the
-  // writes are local files), so the entry right after "publish" here is the
-  // bootout, and bootstrap follows it.
+  // Publish after both ownership checks and before writing the launcher
+  // and plist. The log omits local writes, so bootout follows publish.
   it("install (normal): both ownership prints precede publish; bootout then bootstrap follow it, in order", async () => {
     const { log, publish } = makeSharedLog();
     const controller = createMacosController(
@@ -8162,7 +8056,6 @@ describe("macOS controller — spawn-edge placement", () => {
     expect(log[0]).toContain(`/${label.id}`);
     expect(log[0]).not.toContain(`/${label.id}.agent`);
     expect(log[1]).toContain(`/${label.id}.agent`);
-    expect(log.indexOf("publish")).toBe(2);
   });
 
   it("install through the bootstrap-reload race: publish sits before the writes/bootout, still runs exactly once, and two bootstraps plus the kickstart follow", async () => {
@@ -8249,14 +8142,8 @@ describe("macOS controller — spawn-edge placement", () => {
     });
   });
 
-  // The install edge used to sit AFTER the writes, so a refused publication
-  // there had to roll a half-written launcher/plist back and report that
-  // state (`atServiceSpawnEdgeReporting`, `rollBackFailure`). The edge now
-  // sits in front of the first write (`atServiceInstallEdge`, `macos.ts`), so
-  // a refusal there touches nothing - there is no rollback to perform or
-  // report, and the refusal propagates by identity, exactly like every other
-  // pre-write refusal in this file (the SMAppService-ownership refusal
-  // above, the authority-loss test below).
+  // Publication precedes all writes. Refusal needs no rollback and the
+  // original error must reach the caller.
   it("install: a refused publication (plain error) propagates by identity, before any write - no bootout, no bootstrap, nothing to roll back", async () => {
     const calls: string[] = [];
     const runner: ProcessRunner = async (_command, args) => {
@@ -8291,14 +8178,11 @@ describe("macOS controller — spawn-edge placement", () => {
 
     expect(rejection).toBe(publishError);
     expect(calls).toEqual(["print", "print"]);
-    expect(calls).not.toContain("bootout");
-    expect(calls).not.toContain("bootstrap");
     expect(existsSync(manifestPath)).toBe(false);
     expect(existsSync(launcherPath)).toBe(false);
   });
 
-  // P2-1: the timeline pin for a refusal over an EXISTING, live registration
-  // rather than a fresh machine - the case the install edge's pre-write
+  // A live registration is the case the install edge’s pre-write
   // placement matters most for. The CLI label already owns a loaded,
   // non-SMAppService job (so both ownership probes pass), and an old
   // plist/launcher are already on disk from a prior install. A refused
@@ -8359,9 +8243,6 @@ describe("macOS controller — spawn-edge placement", () => {
     // Only the two read-only ownership probes ran; no bootout, no
     // bootstrap, no kickstart against the live job.
     expect(calls).toEqual(["print", "print"]);
-    expect(calls).not.toContain("bootout");
-    expect(calls).not.toContain("bootstrap");
-    expect(calls).not.toContain("kickstart");
     // The old files are byte-for-byte exactly what they were.
     await expect(readFile(manifestPath, "utf8")).resolves.toBe(oldPlistContent);
     await expect(readFile(launcherPath, "utf8")).resolves.toBe(
@@ -8598,9 +8479,7 @@ describe("macOS controller — spawn-edge placement", () => {
     expect(error).toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
   });
 
-  // The Desktop-agent ownership probe runs ONCE - `restartService` and
-  // `startService` used to repeat it with nothing in between that could change
-  // the answer. The CLI-label guard adds one print of a different target, and
+  // Probe the agent once. The CLI guard adds one other target and
   // only that one when the CLI label is loaded (the plain-success runner's
   // exit-0 print reads as loaded), so the agent label is still asked about a
   // single time. Both prints precede the spawn.

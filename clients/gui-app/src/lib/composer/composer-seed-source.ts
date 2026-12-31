@@ -3,9 +3,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { HostRpcRegistry } from "@/lib/host";
 
 /**
- * Where a composer surface's initial `ChatRunSettings` came from, replacing
- * the six-positional-params + `seedIsAuthoritative` boolean every
- * `useComposerToolbarStore` caller used to thread separately:
+ * Where a composer surface gets its initial `ChatRunSettings`.
  *
  * - `none`: no seed at all (a brand-new node with nothing to carry forward).
  * - `fallback`: a picker default - a persisted fallback store

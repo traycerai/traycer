@@ -14,7 +14,6 @@ type InvokeHandler = (
 class FakeZoomController {
   private percent: ZoomPercent = 100;
   private readonly handlers = new Set<(percent: ZoomPercent) => void>();
-  readonly requests: string[] = [];
 
   getZoomPercent(): ZoomPercent {
     return this.percent;
@@ -25,22 +24,18 @@ class FakeZoomController {
   }
 
   zoomIn(): Promise<ZoomPercent> {
-    this.requests.push("in");
     return this.setZoomPercent(110);
   }
 
   zoomOut(): Promise<ZoomPercent> {
-    this.requests.push("out");
     return this.setZoomPercent(90);
   }
 
   reset(): Promise<ZoomPercent> {
-    this.requests.push("reset");
     return this.setZoomPercent(100);
   }
 
   setZoomPercent(percent: number): Promise<ZoomPercent> {
-    this.requests.push(`set:${percent}`);
     this.percent = normalizeTestPercent(percent);
     for (const handler of this.handlers) {
       handler(this.percent);

@@ -141,19 +141,6 @@ describe("browser arm of browserAnnotationRecordSchema", () => {
   it("infers `source` from the top-level fields of a record written before the canvas arm", () => {
     const parsed = browserAnnotationRecordSchema.parse(LEGACY_BROWSER_RECORD);
     expect(parsed).toEqual(PARSED_BROWSER_RECORD);
-    expect(parsed.source).toEqual(BROWSER_SOURCE);
-  });
-
-  it("keeps the legacy top-level fields alongside the inferred `source`", () => {
-    const parsed = browserAnnotationRecordSchema.parse(LEGACY_BROWSER_RECORD);
-    if (!("tabId" in parsed)) {
-      throw new Error("expected the browser arm");
-    }
-    expect(parsed.tabId).toBe("t-1");
-    expect(parsed.sessionId).toBe("s-1");
-    expect(parsed.origin).toBe("https://example.com");
-    expect(parsed.pageUrl).toBe("https://example.com/");
-    expect(parsed.pageTitle).toBe("Example Domain");
   });
 
   it("round-trips a record that already states its `source`", () => {

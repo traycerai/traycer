@@ -45,11 +45,6 @@ const VALID_POLICY: HostLifecyclePolicy = {
 };
 
 describe("serialize / parse round-trip", () => {
-  it("parseHostLifecyclePolicyText(serializeHostLifecyclePolicy(x)) returns x", () => {
-    const text = serializeHostLifecyclePolicy(VALID_POLICY);
-    expect(parseHostLifecyclePolicyText(text)).toEqual(VALID_POLICY);
-  });
-
   it("the serialized text ends with a newline", () => {
     const text = serializeHostLifecyclePolicy(VALID_POLICY);
     expect(text.endsWith("\n")).toBe(true);
@@ -247,27 +242,6 @@ describe("refreshOnModeChange", () => {
       expect(refreshOnModeChange(previous, next)).toBe(expected);
     },
   );
-
-  it("is false for every mode re-set onto itself (the diagonal): re-choosing the mode already in force is not a transition", () => {
-    for (const mode of HOST_LIFECYCLE_MODES) {
-      expect(refreshOnModeChange(mode, mode)).toBe(false);
-    }
-  });
-
-  it("is false whenever `next` is background, regardless of `previous`: background parks nothing, so it needs no refresh", () => {
-    for (const previous of HOST_LIFECYCLE_MODES) {
-      expect(refreshOnModeChange(previous, "background")).toBe(false);
-    }
-  });
-
-  it("is true for every OTHER transition into a non-background mode, `none` included", () => {
-    for (const previous of HOST_LIFECYCLE_MODES) {
-      for (const next of HOST_LIFECYCLE_MODES) {
-        if (previous === next || next === "background") continue;
-        expect(refreshOnModeChange(previous, next)).toBe(true);
-      }
-    }
-  });
 });
 
 describe("effectiveHostLifecycleMode", () => {

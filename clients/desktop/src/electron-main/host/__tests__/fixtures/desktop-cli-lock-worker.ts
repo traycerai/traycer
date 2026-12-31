@@ -18,21 +18,11 @@ async function waitForFile(path: string): Promise<void> {
   throw new Error(`desktop-cli-lock-worker: timed out waiting for ${path}`);
 }
 
-// Worker process for `host-controller.test.ts`'s genuine two-process
-// desktop-held cli-lock test (Host Update Layer Redesign Tech Plan, "cli-lock"
-// rule 3). Spawned as a real, separate OS process (via `bun run`) so the
-// locks Desktop waits on are held by a DIFFERENT process, not an in-process
-// promise. Acquires the same `acquireDesktopCliLock` primitive
-// `HostController` itself uses, signals `<dir>/held`, then - once the test
-// writes `<dir>/mutate` - starts the real terminal CLI's `host uninstall`
-// while that lock is still held, and releases it. The command cannot take
-// the lock until then, proving the actual CLI command (not Desktop's
-// wrapper) participates in the shared lock. Once the CLI holds the lock it
-// writes the acquired marker and keeps the lock until the test writes the
-// release marker, after the test has seen Desktop waiting on it. The CLI
-// then deletes the install record under its real critical section: Desktop
-// must re-read state after it acquires the lock and detect that terminal
-// supersession, not act on whatever it observed before it started waiting.
+// Separate processes force Desktop to contend for the real CLI lock.
+// Signal held, wait for mutate, then spawn host uninstall before unlocking.
+// The CLI signals acquisition and waits for release while Desktop blocks.
+// Once the CLI deletes the install record and unlocks, Desktop must reread
+// state to avoid acting on the installation it saw before waiting.
 async function main(): Promise<void> {
   const lockPath = process.env.WORKER_LOCK_PATH;
   const barrierDir = process.env.WORKER_BARRIER_DIR;

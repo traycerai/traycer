@@ -1,3 +1,8 @@
+import {
+  currentLandingDeadline,
+  holdReservedChat,
+  phoneLandingPress,
+} from "@/lib/composer/phone-stop-hold";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { toast } from "sonner";
@@ -259,6 +264,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import {
+  openingStopFor,
+  requestDraftStop,
+  releaseDraftStop,
   closeSentDraft,
   markSentDraftDelivered,
   showSentDraft,
@@ -276,6 +284,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   awaitsHandOver,
+  knownUnsentDraft,
   changeChatDraft,
   choosesPlace,
   editChatDraft,
@@ -2373,6 +2382,7 @@ function DraftEditor(props: {
   const local = useLocalDocument(initial, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
+  const openingStop = useDraftStop(sentTo, draft, activeHostId, isMobile);
   const captureOpeningPress = useOpeningPress(sentTo, active);
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
@@ -2553,6 +2563,7 @@ function DraftEditor(props: {
   const showAsSent = (chatId: string) => {
     const typed = local.read();
     const next = takeSentText(draft, typed);
+    holdReservedChat(draft.id, currentLandingDeadline());
     showSentDraft({
       draftId: draft.id,
       userId,
@@ -2861,7 +2872,7 @@ function DraftEditor(props: {
     <DraftNotice
       draft={draft}
       problem={problem}
-      retry={submit}
+      retry={isMobile ? () => phoneLandingPress(submit) : submit}
       canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
@@ -2916,6 +2927,7 @@ function DraftEditor(props: {
         }
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
+        openingStop={openingStop}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
         header={null}
@@ -3091,6 +3103,8 @@ async function restoreUnsentDraft(pressed: ChatDraft): Promise<void> {
 
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {
+  const draft = useChatDrafts.getState().get(draftId);
+  if (draft && knownUnsentDraft(draft)) releaseDraftStop(draft);
   const content = restoreSentText(draftId);
   closeSentDraft(draftId);
   return content;
@@ -3408,4 +3422,21 @@ function DraftNotice({
       {issueAction}
     </div>
   );
+}
+
+function useDraftStop(
+  sentTo: OpeningChat | null,
+  draft: ChatDraft,
+  hostId: string,
+  phone: boolean,
+) {
+  const stopping = useInitialChatHandoffStore(
+    (state) =>
+      sentTo !== null &&
+      openingStopFor(state, sentTo)?.target.clientActionId ===
+        draft.clientActionId,
+  );
+  return sentTo
+    ? { stopping, request: () => requestDraftStop({ ...draft, hostId }, phone) }
+    : null;
 }

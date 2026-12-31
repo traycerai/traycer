@@ -31,9 +31,8 @@ function useHtmlArtifactDownloadAction(
     props.hostId,
     props.source.artifactId,
   );
-  // Read from the mutation cache, not this observer: a menu row unmounts when
-  // its menu closes, and the row a reopened menu mounts must still show the
-  // ZIP being built rather than offer a second one.
+  // Closing the menu unmounts the row. Read the mutation cache so a
+  // reopened menu cannot start another ZIP while one is building.
   const building =
     useIsMutatingOf({
       mutationKey: epicMutationKeys.downloadHtmlArtifact(
@@ -92,7 +91,6 @@ export function HtmlArtifactDownloadButton(props: HtmlArtifactDownloadProps) {
   );
 }
 
-/** The same download, as a row of the artifact tile's "More actions" menu. */
 export function HtmlArtifactDownloadMenuItem(props: HtmlArtifactDownloadProps) {
   const action = useHtmlArtifactDownloadAction(props);
   return (

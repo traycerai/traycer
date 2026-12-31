@@ -8,35 +8,10 @@ import {
 import { createReportIssueContext } from "@/lib/report-issue-context";
 
 /**
- * Standard "Report issue" affordance shown alongside the recovery actions on
- * the host-failure surfaces - the full-screen fallbacks
- * (provisioning-error, compatibility-error, incompatible-host,
- * slow/unavailable host) and, post-latch, the host status strip's error
- * variant, which is where those same failures now surface once the app has
- * been up.
- *
- * Every one of those used to file the SAME "Could not start Traycer Host"
- * report. On 2026-07-31 that single template produced three field reports with
- * identical titles and three completely unrelated causes - an offline host that
- * could not verify the session (traycer#858), a first install whose 60s
- * readiness budget expired mid-provisioning (traycer#862), and a host that had
- * been running and serving agent turns for hours (traycer#860). Each one cost a
- * full desktop+host log pull just to learn WHICH failure it was.
- *
- * So the pre-filled report now names its own failure family (`title`/`code`)
- * and carries a one-line health snapshot. The snapshot is categorical state
- * only - never paths, error text or anything the user has to redact.
- *
- * `source` is part of that discrimination, not decoration: it is the phase the
- * failure belongs to. Only two of these four fallbacks are startup failures.
- * A compatibility probe that stops answering is a host that already ran and
- * later went quiet - the traycer#860 shape - and filing that under "Host
- * startup" sends triage down the provisioning path, which is the exact wrong
- * place to look.
- *
- * Lives in its own module so the two renderers of these families - the
- * full-screen fallback mapping and the strip - file the SAME report from the
- * SAME health line. A second copy is a second chance to drift.
+ * The provisioning-error action identifies the failure family by title and
+ * code. The `source` names the failure phase for triage. The title and
+ * source identify startup here. Keep the health snapshot free of paths,
+ * error text or details the user would need to redact.
  */
 export function hostFailureReportIssueAction(args: {
   readonly title: string;
@@ -103,10 +78,8 @@ function describeHostHealth(
   if (presentation.hostBusy) parts.push("busy");
   if (presentation.stage === "slow") parts.push("slow start");
   // Fall back to the retained last event once the mutation has settled: a
-  // failed install's report must still say where it died (traycer#862's
-  // report carried no stage at all because the live value nulls on settle).
-  // Only for the report that failure belongs to - see
-  // `includeRetainedProgress`.
+  // failed install's live progress clears on settle. Include the last stage
+  // only in the report for that failure.
   const progress =
     presentation.progress ??
     (includeRetainedProgress ? presentation.lastProgress : null);
@@ -125,7 +98,7 @@ function describeCompatHealth(
   const verdict = compatVerdict(compatibility);
   // The host's own last answer, not the desktop's converge outcome (that is
   // the separate `hostBusy` part): a host that reported itself busy serving
-  // turns was up and working, whatever else this report says (traycer#860).
+  // turns was up and working, whatever else this report says.
   const hostStatus = compatibility.hostStatus;
   if (hostStatus === null || !hostStatus.busy) return verdict;
   // A shell or one-off can block an update before the host has any counted

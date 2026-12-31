@@ -102,9 +102,7 @@ const activeHostEntry = vi.hoisted(() => ({
 
 const activeHostClient = vi.hoisted(() => {
   const client = {
-    // The remote-aware owner identity key (R-1) reads the full active entry, not
-    // just its id, so the fake must answer `getActiveHost` too - with the real
-    // entry, matching `resolveHostById` below rather than contradicting it.
+    // The owner key reads the full entry. Match `resolveHostById`.
     getActiveHost: () => activeHostEntry,
     getActiveHostId: () => "default-host",
     getRequestContext: () => null,
@@ -113,45 +111,24 @@ const activeHostClient = vi.hoisted(() => {
     request: () => Promise.resolve({}),
     resolveHostById: (hostId: string) =>
       hostId === activeHostEntry.hostId ? activeHostEntry : null,
-    // Redesign P4.2's introduced symbol: `useAddressableHostId` resolves the
-    // effective host through an id-pinned requester now that the active slot is
-    // gone, so a hand-rolled client that does not answer this throws on the
-    // first render that reaches the hook - here, transitively, via the sidebar
-    // rail. Added under an explicit grant rather than by the redesign's own sweep so
-    // this file keeps one writer; the line belongs to their class and their
-    // census, and is attributed there.
-    //
-    // SELF-RETURNING, and only honestly so because this fixture has exactly ONE
-    // host: the requester for `default-host` IS this client. A fixture with a
-    // second host would have to resolve per id, and returning `this` would then
-    // hand back a client addressing the wrong machine.
+    // The sidebar needs an ID-pinned requester. Returning this client is
+    // valid for one host only. A second host would need its own requester.
     createRequesterForHostId: (): unknown => null,
   };
   client.createRequesterForHostId = () => client;
   return client;
 });
 
-// ONE hoisted opener, not a fresh closure per render. This suite is the one
-// that hung for over nine minutes — a synchronous render loop
-// starves the event loop, so `--testTimeout` cannot fire and the run simply
-// stops terminating — and an unstable opener is exactly the dep churn that
-// feeds that shape. The mechanism was fixed at its owner (the provider's
-// presentation writes are idempotent by value), so this is the fixture no
-// longer contradicting the contract of the hook it doubles, not a live fix.
-// Full rationale: `lib/registries/__tests__/chat-session-registry.test.ts`.
 const hostDirectory = vi.hoisted(() => ({
   findById: (hostId: string) =>
     hostId === activeHostEntry.hostId ? activeHostEntry : null,
   onChange: () => ({ dispose: () => undefined }),
 }));
 
-// This opener REFUSED - "the Epic stream override must prevent socket
-// creation" - and that name described a real contract while the stream
-// override made `EpicSessionProvider` skip opening a transport. The override is
-// gone (a factory built on MAIN cannot cross `postMessage` to a runtime living
-// in the worker), the provider opens unconditionally, and a refusing opener now
-// fails the file. "No socket in tests" is supplied by the fake instead; the
-// suite drives both sessions' streams at the WORKER seam below.
+// The provider opens a transport because a main-thread factory cannot
+// cross postMessage. Drive both sessions at the worker and avoid sockets
+// with the fake opener. Keep its identity stable across renders to avoid
+// effect churn and synchronous loops that prevent test timeouts firing.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -174,12 +151,9 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
   useHostStreamClientBindingFor: () => null,
 }));
 
-// Spread the real module rather than enumerate the three exports this suite
-// overrides: this is a whole-app render, so it reaches host hooks no one
-// listed here (`useHostDirectory`, via the panel menu's sweep dialog). An
-// enumerating factory does not leave those undefined - Vitest THROWS on the
-// access, and the nearest boundary swallows it into a degraded subtree, so
-// the suite fails on an unrelated assertion instead of on the missing export.
+// Spread the real module for hooks reached indirectly by the full app.
+// Vitest throws on a missing export, which a boundary can mask by
+// rendering a degraded subtree.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {

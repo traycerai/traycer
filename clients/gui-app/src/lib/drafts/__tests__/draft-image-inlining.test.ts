@@ -153,11 +153,7 @@ describe("prepareDraftImageInlining", () => {
     // the loop runs passes 0..MAX_RECONCILE_PASSES inclusive (that constant is
     // 6 in `draft-image-inlining.ts`) before it gives up - 7 calls total.
     expect(call).toBe(7);
-    // The claim in this test's name: the hash yielded by the FINAL read was
-    // never attempted, so it is absent from the map and its node travels bare.
-    // Both halves matter - absence in the map, AND the resolver never being
-    // asked - because with every hash now resolvable, absence can only come
-    // from never having been requested.
+    // Every hash resolves, so the final unattempted hash must travel bare.
     expect(lastYielded).not.toBe("");
     expect(captured.committed.has(lastYielded)).toBe(false);
     expect(resolveMocks.resolveDraftImageBytes).not.toHaveBeenCalledWith(
@@ -182,17 +178,11 @@ describe("prepareDraftImageInlining", () => {
     // would re-read it too (exactly what `editor.getJSON()` inside
     // `submitPreparedDraft` does).
     let liveHashes: ReadonlyArray<string> = [];
-    let queuedRewriteLanded = false;
     const readRequiredHashes = (): ReadonlyArray<string> => {
-      // The instant this read returns "nothing more needed", queue a rewrite
-      // that ADDS a new hash-only node - the exact shape of a paste or a
-      // queued editor mutation landing right after this check. If `commit`
-      // is truly synchronous with this call, this microtask cannot have run
-      // by the time the caller's own final document read (inside `commit`)
-      // happens.
+      // Queue a paste after the last check. A synchronous commit must read
+      // the document before that microtask can change it.
       void Promise.resolve().then(() => {
         liveHashes = [HASH_C];
-        queuedRewriteLanded = true;
       });
       return liveHashes;
     };
@@ -203,9 +193,6 @@ describe("prepareDraftImageInlining", () => {
       target: NOOP_TARGET,
       readRequiredHashes,
       commit: () => {
-        // The caller's OWN final document read, happening inside `commit` -
-        // this is what `submitPreparedDraft`'s `editor.getJSON()` stands in
-        // for.
         sentHashes = liveHashes;
       },
     });
@@ -214,7 +201,7 @@ describe("prepareDraftImageInlining", () => {
     // The rewrite DID eventually land (proving the race was real, not just
     // never scheduled) - it simply could not win it.
     await Promise.resolve();
-    expect(queuedRewriteLanded).toBe(true);
+    expect(liveHashes).toEqual([HASH_C]);
     expect(sentHashes).toEqual([]);
   });
 });

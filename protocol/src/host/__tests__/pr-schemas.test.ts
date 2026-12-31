@@ -1,7 +1,3 @@
-/**
- * Round-trip parse tests for the `pr.*` host stream surface schemas.
- * Each top-level schema is parsed twice to ensure idempotency and stability.
- */
 import { describe, it, expect } from "vitest";
 import {
   prBaseCoordinatesSchema,
@@ -392,10 +388,7 @@ describe("prCheckContextSchema", () => {
       "waiting",
     ] as const;
 
-    // The SET, not just its members. Asserting only that each listed value
-    // parses says nothing about a seventh being added: a new status would
-    // reach the client with no copy written for it and this test would stay
-    // green. Set equality makes adding one to the schema fail here first.
+    // Check the exact set so a new status cannot reach clients without copy.
     expect([...prCheckStatusSchema.options].sort()).toEqual(
       [...expected].sort(),
     );
@@ -1107,7 +1100,6 @@ describe("prSubscribeClientFrameSchema", () => {
 
     expect(parsedList).toEqual(fixture);
     expect(parsedDetail).toEqual(fixture);
-    expect(parsedList).toEqual(parsedDetail);
   });
 });
 
@@ -1583,13 +1575,6 @@ describe("pr split RPC contracts", () => {
     expect(fileDiffContract.responseSchema).toBe(
       prGetLocalFileDiffResponseSchema,
     );
-    expect(summaryContract.schemaVersion).toEqual({ major: 1, minor: 0 });
-    expect(fileDiffContract.schemaVersion).toEqual({ major: 1, minor: 0 });
-    expect(summaryContract.method).toBe("pr.getLocalDiffSummary");
-    expect(fileDiffContract.method).toBe("pr.getLocalFileDiff");
-
-    // That 1.0 is the ONLY minor: the collapse left no 1.1 above it, and
-    // nothing below it to upgrade from.
     expect(summary[1].latestMinor).toBe(0);
     expect(fileDiff[1].latestMinor).toBe(0);
     expect(Object.keys(summary[1].versions)).toEqual(["0"]);

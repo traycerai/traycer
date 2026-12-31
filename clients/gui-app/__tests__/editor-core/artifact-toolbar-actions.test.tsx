@@ -313,7 +313,6 @@ describe("ArtifactToolbar actions", () => {
   });
 
   it("folds formatting into a Formatting overflow trigger when the tile is too narrow", async () => {
-    // A full bar wider than the tile folds.
     stubLayout({ bar: 400, tile: 60 });
     const editor = mountToolbarEditor();
     editor.commands.setContent("hello world");

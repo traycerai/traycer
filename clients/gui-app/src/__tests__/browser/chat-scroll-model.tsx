@@ -416,7 +416,7 @@ export function Fixture() {
       assistantStarts: windowedOnly,
       finishTurn: windowedOnly,
     };
-    // Production's other remount paths, on the legacy line only: the tile
+    // Production's other remount paths: the tile
     // unmounts in one commit and mounts in a later one (eviction, close and
     // reopen), or a structural move flushes the live capture first.
     Object.assign(window.__chatScrollProbe, {

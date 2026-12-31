@@ -192,8 +192,6 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
   return null;
 }
 
-// Assistant rows no longer carry a provider/model label above the bubble -
-// that moved into the elapsed footer's info tooltip (see AssistantMessageBody).
 function renderAssistantMessage(props: ChatMessageProps): ReactElement {
   const { actions, backgroundToolBlockIds, message, nextStepActions, part } =
     props;
@@ -224,18 +222,8 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
           completedAt={message.completedAt}
           stopped={message.stopped}
           meta={message.assistantMeta}
-          // The host turn this row is, for the error segment's manual-rung
-          // affordances: they attach to the ONE attempt the host names and to no
-          // other row. Absent on a legacy record with no turn identity, which
-          // then correctly matches nothing.
           turnId={message.turnId ?? null}
-          // And WHICH segment of this row they hang off. Resolved once per turn
-          // at projection time over the pre-split block list, so a steered turn
-          // rendered as several rows carries it on exactly one of them; absent
-          // on all the others, and on every row with no failure at all.
           manualRungAnchorId={message.manualRungAnchorId ?? null}
-          // And whether that segment's card absorbs the settled routing notice
-          // on the same row - stamped by the same projection pass.
           routingSettledNoticeId={message.routingSettledNoticeId ?? null}
           nextStepActions={nextStepActions}
           forkAction={assistantActions?.fork ?? null}

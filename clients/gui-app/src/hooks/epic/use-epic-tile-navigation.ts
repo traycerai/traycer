@@ -13,24 +13,13 @@ import type { PlacedFocusTarget } from "@/stores/epics/canvas/store";
 
 export interface EpicTileNavigation {
   /**
-   * The one way a tile enters or is focused on a canvas (decision C1): the
-   * intent plus the placement settings, the live canvas and the viewport go
-   * through the pure resolver, and the resulting plan through the
-   * nested-focus boundary. Returns the committed focus target, or `null` when
-   * nothing was focused (a background open, a PiP, a no-op).
+   * Resolve placement from the intent, settings, canvas and viewport, then
+   * commit through nested focus. Return null when no focus was committed
+   * (background open, PiP or no-op).
    *
-   * `provenance` is required, and this hook deliberately supplies no default.
-   * It used to hand every open `MANUAL_TILE_OPEN`, which says `"user"`, and
-   * most of its consumers are indeed a person clicking - but not all: a setup
-   * binding registering its terminal tabs and a scripted `window.open`
-   * arriving over the desktop IPC both open tiles with nobody asking, and both
-   * inherited a human's authority from this one line. A commit that claims the
-   * person acted retires an artifact request the route is still waiting on, so
-   * the claim has to be made by whoever knows, not by the hook they share.
-   *
-   * Classify the CALLER, not the placement: a background open can be a
-   * person's (open-in-background is a gesture) and a foreground one can be
-   * automatic, so `mode: "background"` is not evidence either way.
+   * Callers must supply provenance. Claiming user action can retire a
+   * pending route request. Either foreground or background placement
+   * can come from a gesture or an automatic open.
    */
   readonly openTile: (
     intent: TileOpenIntent,

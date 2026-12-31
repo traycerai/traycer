@@ -9,9 +9,7 @@ const DESKTOP_SRC = path.resolve(
   "..",
 );
 const CLIENTS_ROOT = path.resolve(DESKTOP_SRC, "..", "..");
-/** The renderer library is the fifth place these patterns used to live. */
 const GUI_APP_SRC = path.resolve(CLIENTS_ROOT, "gui-app", "src");
-/** The scrub policy now lives here, and the mobile shell is its third caller. */
 const SHARED_ROOT = path.resolve(CLIENTS_ROOT, "shared");
 const MOBILE_SRC = path.resolve(CLIENTS_ROOT, "mobile", "src");
 

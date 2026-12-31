@@ -41,14 +41,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/**
- * `useBoundedHostLoad` is TOTAL (invariant 6): every arm is a caller-facing
- * word, none of them means "keep spinning indefinitely". These pin the
- * decision table in the source comment - which lease states read as
- * `loading` vs `connecting`, that a `dead` lease short-circuits the budget
- * entirely (F13), and that the deadline survives a lease flapping through
- * intermediate states because it is keyed on the host alone.
- */
+// Key the deadline by host so intermediate lease changes cannot extend
+// the wait. A dead verdict bypasses the deadline.
 describe("useBoundedHostLoad", () => {
   it("answers ready when nothing is pending", () => {
     const { result } = renderHook(() =>
@@ -71,9 +65,8 @@ describe("useBoundedHostLoad", () => {
       }),
     );
 
-    // No `act(() => vi.advanceTimersByTime(...))` anywhere in this test. A
-    // published dead verdict must not make the reader wait out the 15s
-    // budget to be told a fact the authority already knows.
+    // Surface a known dead host immediately, without waiting out the 15 s
+    // budget or advancing the clock.
     expect(result.current).toEqual({
       kind: "dead",
       dead: { reason: "offline" },
@@ -180,15 +173,7 @@ describe("useBoundedHostLoad", () => {
     });
   });
 
-  /**
-   * Added after a sealed probe (`useHostLease`'s `find(hostId)` swapped for
-   * `leases[0]`) SURVIVED: every other test here seeds exactly ONE lease, so
-   * the wrong-host lookup and the right one are indistinguishable. A window
-   * with two hosts is the only shape that can tell them apart, and this hook
-   * is the canonical per-host projection every later status surface reads -
-   * a lease belonging to another machine is the worst possible answer for it
-   * to give.
-   */
+  // With just the requested host, taking row one would also pass.
   it("reads THIS host's lease, not merely the first one published", () => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
@@ -236,11 +221,8 @@ describe("useBoundedHostLoad", () => {
     });
     expect(result.current.kind).toBe("connecting");
 
-    // The flap: status changes, but the HOST (the deadline's key) does not.
-    // If the deadline were keyed on status, this would re-arm the budget
-    // from zero and the elapsed half would be lost. The zustand `setState`
-    // calls are wrapped in `act` so the test's passing does not depend on
-    // `rerender()`'s flush timing being synchronous.
+    // Keep the elapsed half of the budget. Flush the store write in act
+    // so the test is independent of rerender timing.
     act(() => {
       seedLease("degraded");
     });

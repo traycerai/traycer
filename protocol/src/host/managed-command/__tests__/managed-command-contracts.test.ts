@@ -146,8 +146,6 @@ describe("managedCommand stream registry membership", () => {
   });
 
   it("has no epic-wide list stream", () => {
-    // The set of a chat's commands rides `chat.subscribe`. A future global
-    // panel would re-add a list method here; nothing depends on its absence.
     expect(hostStreamRpcRegistry).not.toHaveProperty(
       "managedCommand.subscribeList",
     );
@@ -254,8 +252,6 @@ describe("managedCommand stream registry membership", () => {
     // Only a host predating the flag omits it, and such a host respawns
     // EVERY command that was running when it went down - so the truthful
     // default is the legacy behaviour, not the new host's off-by-default.
-    // Reading it as `false` would show "stays down" for exactly the shells
-    // that loop (Codex P1 on #1656).
     const parsed = managedCommandSchema.parse({
       id: "cmd-1",
       monitoring: false,

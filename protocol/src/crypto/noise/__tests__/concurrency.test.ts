@@ -78,8 +78,8 @@ function sendCipherOf(session: NoiseSession): CipherState {
 }
 
 /**
- * Regression coverage for T8-F1: a single E2E session multiplexes N mux streams
- * (architecture §3), so `encrypt`/`decrypt` are called concurrently on a shared
+ * One E2E session multiplexes streams, so callers can invoke
+ * `encrypt` and `decrypt` concurrently on the same
  * session. Counter allocation must be atomic and nonces must never be reused.
  */
 describe("NoiseSession concurrency safety (T8-F1)", () => {

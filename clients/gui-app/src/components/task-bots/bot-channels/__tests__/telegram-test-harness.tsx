@@ -39,7 +39,6 @@ function Channel(props: {
   );
 }
 
-/** The row under a QueryClient and the fake server's client. */
 export function TelegramTree(props: {
   readonly queryClient: QueryClient;
   readonly server: Server;

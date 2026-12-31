@@ -1,18 +1,12 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-/**
+/*
  * Public sub-schemas that are not registered records - building blocks
  * embedded by the actual records owned by `commonRecordRegistry`.
  *
- * Record schemas (`json-content`, `attachment-mention-attrs`,
- * `attachment-mention-node`, `permission-role`, `ticket-status`,
- * `epic-artifact-kind`) live under `_internal/schemas.ts` and are
- * reachable only through
- * `getRecordSchema(commonRecordRegistry, "<record-name>")`. Their
- * runtime values are the TypeScript authority - consumers derive types
- * via `RecordValue<typeof commonRecordRegistry, "<record-name>">` so
- * the type and the runtime check can never drift.
+ * Use `getRecordSchema` with `commonRecordRegistry` for registered records.
+ * Derive types with `RecordValue` so they match the runtime schemas.
  */
 
 /**

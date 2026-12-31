@@ -1,4 +1,3 @@
-/** composer image-preparation: fallback and error cleanup */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createImagePreparationSession } from "@/lib/composer/composer-image-preparation-session";

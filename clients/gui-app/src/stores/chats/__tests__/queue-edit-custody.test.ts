@@ -519,7 +519,6 @@ describe("a refused follow-up that asked for nothing (followUpIsNoOp)", () => {
   });
 
   it("control: the same sequence with followUpIsNoOp false emits one refused partial", () => {
-    // Also pinned, in a steer variant, by "settles a partial exactly once…".
     const afterEdit = foldQueueEditAck(
       recordsOf(record({ followUpIsNoOp: false }, "save")),
       {
@@ -638,7 +637,6 @@ describe("follow_up_alone (edit refused, follow-up applied)", () => {
       reason: null,
       code: null,
     });
-    // The record was answered (it is gone) and said nothing more.
     expect(second.records).toEqual({});
     expect(second.settlements).toEqual([]);
   });
@@ -1050,7 +1048,6 @@ describe("accountForQueueEdits", () => {
     ]);
     expect(review.records).toEqual({});
 
-    // A further review has nothing left to say.
     const again = accountForQueueEdits({
       records: review.records,
       sweptActionIds: NONE_SWEPT,
@@ -1308,19 +1305,6 @@ describe("accountForQueueEdits", () => {
           hostCode: null,
         },
       ]);
-      expect(fold.records).toEqual({});
-    });
-
-    it("control: the same record with the row's settings equal to the record's settles silently", () => {
-      const fold = accountForQueueEdits({
-        records: recordsOf(record({ followUpIsNoOp: true }, "save")),
-        sweptActionIds: BOTH_SWEPT,
-        evidence: evidence({
-          items: [rowHolding(EDITED, { settings: SETTINGS })],
-          messages: [],
-        }),
-      });
-      expect(fold.settlements).toEqual([]);
       expect(fold.records).toEqual({});
     });
   });

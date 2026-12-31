@@ -129,14 +129,7 @@ describe("registerRegisteredHostsBroadcast", () => {
 });
 
 describe("createRegisteredHostsPublisher", () => {
-  // `RegisteredHostsBroadcastBridge` is declared with ONLY `fanOut` +
-  // `disposeFns` (see the module under test) - there is no per-window send
-  // method on this surface for the publisher to reach for instead, so the
-  // strongest claim provable AT THIS LAYER is that the publisher's entire
-  // observable effect is one `fanOut` call with the exact payload. Whether
-  // `fanOut` itself actually reaches every window is a property of
-  // `RunnerIpcBridge.fanOut`'s own implementation, which lives outside this
-  // module and is not exercised here.
+  // RunnerIpcBridge owns delivery to individual windows.
   it("fans out the exact push on the registeredHostsChange channel through bridge.fanOut - the app-wide broadcast primitive", () => {
     const fanOut = vi.fn();
     const bridge: RegisteredHostsBroadcastBridge = {

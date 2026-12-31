@@ -135,9 +135,6 @@ function matchSubsequence(
   folded: string,
   foldedQuery: string,
 ): NameMatch | null {
-  // The caller answers an empty query before ranking, so this is a guard on
-  // the type rather than a reachable state.
-  if (foldedQuery.length === 0) return null;
   const firstCharacter = foldedQuery[0];
   let best: NameMatch | null = null;
   for (let start = 0; start < folded.length; start += 1) {
@@ -170,7 +167,6 @@ function matchSubsequenceFrom(
     }
     cursor = found + 1;
   }
-  if (ranges.length === 0) return null;
   const first = ranges[0];
   const final = ranges[ranges.length - 1];
   return {

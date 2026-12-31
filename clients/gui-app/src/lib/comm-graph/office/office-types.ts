@@ -40,10 +40,7 @@ export const OFFICE_CHARACTER_HEIGHT = 20;
  * Shared rather than repeated, because two different modules letter the same
  * row of seats: the scene writes a seated agent's name tag, and a view's
  * painter writes `reserve` under the empty chair next to it. Those two have to
- * land on one line - a painter that picked its own offset put `reserve`
- * INSIDE the console art in Mission control, where muted grey lettering on
- * grey furniture read as a name with its bottom half cut off (feedback round
- * 1: "lower half of labels on some agents are cut out").
+ * share one baseline.
  *
  * The number is a gap below the FEET, not below the furniture: a tag that
  * cleared the desk would still be over the chair on a view whose chair is
@@ -56,10 +53,8 @@ export const OFFICE_LABEL_GAP = 8;
  *
  * Every view's civic rooms are `enclosure: "open"` unless the plan says
  * otherwise - a waiting room IS a row of chairs on the walk row, a front desk
- * IS a counter and the tile in front of it - so with nothing under them the
- * only thing saying where one ended was its sign. That was asked
- * of Building: "some agents are working from the waiting room?".
- * They were not; they were at cubbies a row below it.
+ * is a counter and the tile in front of it. Tint makes the boundaries of those
+ * open rooms visible.
  *
  * ONE NUMBER FOR ALL SIX VIEWS, because it is one decision. Each painter still
  * emits the tint in its own idiom - an axis-aligned `block` where the projector
@@ -288,9 +283,6 @@ export type OfficeSpriteName =
   /** The red cross that marks the infirmary. */
   | "cross-sign"
   // ---- K2: the five other views' civic art ---------------------------- //
-  //
-  // One hunk, so K3's own art lands under it without a rebase that has to
-  // interleave two sets of names.
   /** The dispensary's glazed screen: the plaza sees the ward through it. */
   | "glass-partition"
   /** Mission control's medbay light, alternating while a bed is held. */
@@ -344,8 +336,8 @@ export type OfficeSpriteName =
 export type OfficeVehicleKind = "ambulance" | "police-car" | "fire-engine";
 
 /**
- * Names one rasterized sprite. `facing`, `pose` and `appearance` only apply to
- * `character`; `tint` (a hex color) only to `envelope` and `sparkle`.
+ * Pose and appearance apply to characters. Facing also mirrors some props.
+ * Envelopes and sparkles use a hex tint.
  */
 export interface OfficeSpriteRef {
   readonly name: OfficeSpriteName;
@@ -652,9 +644,11 @@ export interface OfficeRoad {
  * messaging is host-local, so there is nothing to walk between.
  */
 export interface OfficeFloor {
-  /** `null` groups agents whose record predates host binding. */
+  /**
+   * The renderer resolves the floor sign's host name from this id.
+   * `null` groups agents whose record predates host binding.
+   */
   readonly hostId: string | null;
-  /** Shown on the floor sign; the renderer resolves a host name, the layout only carries the id. */
   readonly bounds: OfficeTileRect;
   readonly doorTile: OfficeTilePos;
   readonly lobbyTile: OfficeTilePos;
@@ -793,12 +787,6 @@ export type OfficeErrandKind =
 /**
  * WHO may take a spot, as a fact about the plan rather than about the kind.
  *
- * Today's scene reasons from the kind - a bin belongs to the cabin it stands
- * in, a peek is somebody else's door - which is a rule about one floor plan
- * wearing the costume of a rule about errands. A plaza plant belongs to no
- * room at all and a leads-only whiteboard belongs to a class of agent, and
- * neither can be said in kinds without the scene learning view names.
- *
  * - `floor` - anyone whose seat is on this spot's storey.
  * - `room` - that cabin's own people, and nobody else: its bin, its plant.
  * - `not-room` - anyone with a room of their OWN that is not this one: the
@@ -857,11 +845,7 @@ export interface OfficeErrandSpot {
   readonly seatId: string | null;
 }
 
-/**
- * What a piece of lettering on the plan NAMES. `room`, `pod` and `area` are
- * today's cabin signs, pod plates and amenity signs; `host`, `plate`, `board`
- * and `hq-board` are what the later views hang on a storey.
- */
+/** What a piece of lettering on the plan names. */
 export type OfficeSignKind =
   | "room"
   | "pod"
@@ -1132,13 +1116,8 @@ export type OfficeDrawable =
        * THE BOX THIS TAG HAS TO STAY INSIDE, in tiles, or `null` for lettering
        * that owns no box.
        *
-       * A seated agent's tag is fitted to its seat: a cubby is ONE tile wide
-       * and a truncated name is fourteen characters, so a row of cubbies used
-       * to print its occupants over each other -
-       * `team-4-member... team-6-member...` in one smear - while each name was
-       * individually correct. A seat's own width is what makes two neighbours'
-       * tags disjoint by construction, with no neighbour search and nothing
-       * measured against the row.
+       * Fit each seated agent's tag to its seat width. Even one-tile cubbies
+       * then have nonoverlapping tags without measuring their neighbors.
        *
        * `null` means "draw it as written": a WALKER has left its seat and has
        * no box to be fitted to, and a painter's own lettering (`reserve`, a

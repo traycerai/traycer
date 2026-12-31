@@ -51,11 +51,8 @@ export function buildRowKeyToIndex(
  * LegendList item type meant they shared one recycling pool and one running
  * measured-height average (`averageSizes[itemType]`), skewing the estimate
  * LegendList uses for not-yet-measured rows of either shape and letting a
- * container get reused across the two. Splitting keeps both honest; no other
- * code keys off this string (verified - LegendList consumes it purely
- * internally for container reuse and per-type size averaging). Lives here
- * (not `chat-timeline.tsx`) so that component file keeps exporting only
- * components (Fast Refresh).
+ * container get reused across the two. Keep this helper here so
+ * chat-timeline.tsx exports only components for Fast Refresh.
  */
 export function chatTimelineGetItemType(item: TranscriptListRow): string {
   // A placeholder's measured height is itself a guess for that row. Keep it
@@ -209,14 +206,9 @@ export interface ChatTimelineNavigationListState {
 /**
  * Whether `location`'s target row is CURRENTLY sitting at its
  * intended `viewOffset` from the viewport top - the validation half of the
- * settle/re-issue pattern (root-cause: rootcause-nav-landing report). An
- * ANIMATED `scrollToIndex` targets ESTIMATED geometry; the installed
- * LegendList 3.2.0 never retargets mid-flight as real measurements replace
- * estimates during the animation, so a long jump across many unmeasured rows
- * can settle short (video evidence: click 1 landed several viewports short,
- * click 2 ~300-400px short). `false` for an unmeasured row - nothing to
- * validate against yet, so the caller should treat it as needing another
- * attempt rather than accepting blind.
+ * settle/re-issue pattern. LegendList 3.2.0 animates to estimated positions
+ * without retargeting as measurements arrive, so long jumps can fall short.
+ * An unmeasured row returns false because the caller must retry.
  */
 export function chatTimelineNavigationLandedAtLocation(
   state: ChatTimelineNavigationListState,
@@ -268,9 +260,8 @@ export function selectActiveUserMessageId(
   viewportRowMessageId: string | null,
   atBottom: boolean,
 ): string | null {
-  // The minimap rail only lists human-sent rows, so the active id must be
-  // selected from the same set - agent-to-agent traffic renders as
-  // `role: "user"` but never appears as a rail dot.
+  // Agent-to-agent traffic renders as `role: "user"` too, and is no person's
+  // message.
   const userMessages = messages.filter(isHumanUserMessage);
   if (userMessages.length === 0) return null;
   if (atBottom) return userMessages.at(-1)?.id ?? null;
@@ -405,9 +396,7 @@ function nearestHydratedMessageId(
   const indexes = hydratedIndexes(rows);
   if (indexes.length === 0) return null;
   const anchor = Math.min(anchorRowIndex, rows.length - 1);
-  // The last hydrated index at or before the anchor. Same at-or-before-then-
-  // after preference as the linear walk it replaces, so the row chosen is
-  // unchanged - only the cost of finding it is.
+  // Find the last hydrated index at or before the anchor.
   let low = 0;
   let high = indexes.length - 1;
   let atOrBefore: number | null = null;
@@ -421,10 +410,7 @@ function nearestHydratedMessageId(
       high = mid - 1;
     }
   }
-  // `low` now points at the first index PAST the anchor, which is the forward
-  // fallback when nothing sits at or before it.
-  const chosen =
-    atOrBefore ?? (low < indexes.length ? indexes[low] : indexes[0]);
+  const chosen = atOrBefore ?? indexes[0];
   const row = rows[chosen];
   return row.kind === "hydrated" ? row.model.id : null;
 }
@@ -438,15 +424,9 @@ function nearestHydratedMessageId(
  * Sole caller is the free-scroll save path (`scheduleActiveViewportUpdate`
  * in chat-messages.tsx) - NOT the minimap, which derives its own active-dot
  * highlighting independently. That single-purpose scope is what makes the
- * fallback below safe here: an A2A-only transcript (zero human user rows)
- * has no candidate for `selectActiveUserMessageId`'s human-only gate (it
- * returns `null` in that case ONLY - any human row anywhere in `messages`
- * always resolves a candidate), which previously meant the save anchor
- * never tracked a reading position at all for that transcript shape -
- * the anchor row's own key (already resolved, any role, hydrated or not) is
- * the natural role-agnostic fallback. `selectActiveUserMessageId` itself is
- * untouched, so the minimap rail and find-controller's own call to it stay
- * strictly human-only as before.
+ * fallback below safe here. Without a human message, the selector returns
+ * null, so save the physical anchor row's key even for a placeholder.
+ * Keep selectActiveUserMessageId human-only for other callers.
  *
  * Geometry comes from `rows` (the array the list actually renders - on the
  * windowed line placeholders occupy real indexes); semantics come from

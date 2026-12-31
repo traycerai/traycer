@@ -4,10 +4,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 /**
  * The single literal version of the chat-sync publication contract.
  *
- * Deliberately its own module, importing nothing but Zod, so the registered
- * payload schemas (`_internal/chat-sync-schemas.ts`), the registry entries,
- * and the writers (`head.ts` / `shard.ts`) can all bind to the SAME literal
- * without a dependency cycle.
+ * A separate module lets payload schemas, registry entries and writers share
+ * one version without a dependency cycle.
  *
  * **One version line for both records.** `chat-head` and `chat-shard` are two
  * halves of one publication: a shard embeds the same message / block / event
@@ -45,7 +43,6 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // (`passthrough.ts`) is what lets an older reader meet the event, keep it whole
 // in `raw`, and re-publish it unchanged - the mechanism `COMPATIBILITY.md`
 // names as reclassifying this class of addition from breaking to additive.
-// (Renumbered from 1.2 when main's interview-settlement bump took that minor.)
 // 1.3 also drops `outerHtml` and the raw `attributes` map from the browser
 // annotation record (root cause H: page content in collaborator-readable chat
 // persistence); both fields are unreleased, so this takes no bump of its own.
@@ -109,8 +106,6 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // clones as that value). That is a product call, not a schema one; it is
 // deliberately NOT taken here, and nothing in this file should be read as
 // claiming the exposure does not exist.
-// (Renumbered from 1.4 on the merge to main, which had taken that minor for
-// the delivery-placement field above.)
 // 1.6 carries the negative provider-history marker (`providerHistory:
 // "excluded"`) on an accepted opening message that has not been sent yet.
 // Additive, and deliberately WITHOUT a reader floor (see the note above

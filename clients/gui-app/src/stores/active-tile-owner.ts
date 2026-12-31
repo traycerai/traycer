@@ -7,9 +7,7 @@ import type { TileFindActiveOwner } from "@/stores/tile-find/types";
  * The tile that owns pane-scoped global keys right now, or `null` when nothing
  * does.
  *
- * Ownership is NOT find-specific, even though it currently lives in the
- * tile-find store - find was simply its first consumer. Two inputs decide it,
- * and both are generic:
+ * The find store also resolves ownership for pane-scoped global shortcuts.
  *
  *  - every tile registers a target through `TileFindScope` with
  *    `isEligible: isActive && paneFocused`, so the owner is the active tile of
@@ -22,9 +20,6 @@ import type { TileFindActiveOwner } from "@/stores/tile-find/types";
  * it HERE. Re-deriving from `isActive` + `usePaneFocused` in the feature looks
  * equivalent and is not: it cannot see that blocker policy, so it keeps claiming
  * keys underneath an open overlay.
- *
- * This module is the seam. If owner resolution is ever lifted out of the find
- * store into its own registry, this file changes and its consumers do not.
  */
 export type ActiveTileOwner = TileFindActiveOwner;
 
@@ -77,8 +72,8 @@ export function useIsTileCovered(): boolean {
  *
  * The distinction matters for any key whose browser default is destructive at
  * document scope. Under an open overlay there is no owner, but the canvas is
- * still in the document, so letting Chromium's document-wide select-all run
- * would sweep up the hidden tiles - the same defect as #592 wearing an overlay.
+ * still in the document, so Chromium's document-wide select-all
+ * would sweep up hidden tiles.
  * With no tiles registered (signed out, onboarding, an empty window) nothing of
  * ours is behind the overlay and the native default is the correct behavior.
  */

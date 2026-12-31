@@ -65,8 +65,6 @@ const readinessState = vi.hoisted((): { canExecute: boolean } => ({
   canExecute: true,
 }));
 
-// A team page reads its hosts from the host list; this window's own host
-// scope has no hosts here.
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
