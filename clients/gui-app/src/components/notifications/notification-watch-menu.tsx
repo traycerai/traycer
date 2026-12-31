@@ -219,10 +219,13 @@ function WatchIndicator({
       </span>
     );
   return mode === "mute" ? (
-    <BellOff
-      className="size-3.5 shrink-0 text-muted-foreground"
+    <span
       role="img"
       aria-label="Notifications muted"
-    />
+      className="shrink-0 text-muted-foreground"
+    >
+      <BellOff className="size-3.5" aria-hidden />
+      <span className="sr-only">Notifications muted</span>
+    </span>
   ) : null;
 }
