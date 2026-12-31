@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -16,6 +16,7 @@ import {
   type FallbackPolicy,
   type ProvidersFallbackPolicyGetResponse,
 } from "@traycer/protocol/host/fallback-policy";
+import type { HostRpcRegistry } from "@/lib/host";
 import { seededRoutingPolicy } from "@/components/settings/model-routing/routing-draft";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -29,12 +30,20 @@ type SetPolicy = Mock<
     readonly policy: FallbackPolicy;
   }) => Promise<{ readonly policy: FallbackPolicy }>
 >;
+type ReadPolicy = Mock<() => Promise<ProvidersFallbackPolicyGetResponse>>;
 
 const computer = vi.hoisted(
   (): {
     data: ProvidersFallbackPolicyGetResponse | undefined;
     set: SetPolicy;
-  } => ({ data: undefined, set: vi.fn() }),
+    refetch: ReadPolicy;
+    forwardedRead: ProvidersFallbackPolicyGetResponse | null;
+  } => ({
+    data: undefined,
+    set: vi.fn(),
+    refetch: vi.fn(),
+    forwardedRead: null,
+  }),
 );
 
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
@@ -58,22 +67,58 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => ({}),
+  useHostClient: () => ({
+    getActiveHostId: () => "host-a",
+    request: (method: string, request: { readonly policy: FallbackPolicy }) =>
+      method === "providers.fallbackPolicy.set"
+        ? computer.set(request)
+        : Promise.resolve(computer.forwardedRead),
+  }),
   useHostBinding: () => null,
 }));
-vi.mock("@/hooks/providers/use-fallback-policy-query", () => ({
-  useFallbackPolicyQuery: () => ({
-    isError: false,
-    data: computer.data,
-    refetch: () => Promise.resolve({ isSuccess: true, data: computer.data }),
-  }),
-}));
+vi.mock("@/hooks/providers/use-fallback-policy-query", async () => {
+  const { useQuery, useQueryClient } = await import("@tanstack/react-query");
+  const { hostQueryKeys } = await import("@/lib/query-keys");
+  const queryKey = hostQueryKeys.method<
+    HostRpcRegistry,
+    "providers.fallbackPolicy.get"
+  >("host-a", "providers.fallbackPolicy.get", {});
+  return {
+    useFallbackPolicyQuery: () => {
+      const queryClient = useQueryClient();
+      const query = useQuery({
+        queryKey,
+        queryFn: () => computer.refetch(),
+        initialData: computer.data,
+        staleTime: Infinity,
+        retry: false,
+      });
+      const entryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
+      return { ...query, entryHash };
+    },
+  };
+});
 vi.mock("@/hooks/providers/use-fallback-in-flight-count-query", () => ({
   useFallbackInFlightCountQuery: () => ({ data: undefined }),
   useFallbackInFlightCountQueryForClient: () => ({ data: undefined }),
 }));
-vi.mock("@/hooks/providers/use-fallback-policy-set-mutation", () => ({
-  useFallbackPolicySetMutation: () => ({ mutateAsync: computer.set }),
+vi.mock("@/hooks/environment/use-settings-save", () => ({
+  useSettingsSave: () => () =>
+    Promise.resolve(
+      computer.forwardedRead === null
+        ? { kind: "send" }
+        : {
+            kind: "service",
+            write: () =>
+              Promise.resolve({ environmentId: "env-1", revision: 1 }),
+          },
+    ),
+}));
+vi.mock("@/hooks/environment/use-environment-cloud", () => ({
+  useEnvironmentCloud: () => () => ({ onOriginSignIn: () => true }),
+}));
+vi.mock("@/hooks/host/use-requester-host-id", () => ({
+  useRequesterHostId: () => "host-a",
 }));
 vi.mock("@/components/settings/model-routing/use-signed-in-harnesses", () => ({
   useSignedInHarnesses: () => null,
@@ -101,19 +146,27 @@ function response(
   };
 }
 
-function mount(): void {
+function mount(): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <FallbackSettingsPanel />
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 const master = () => screen.getByRole("switch", { name: "Model routing" });
 
 beforeEach(() => {
+  computer.forwardedRead = null;
+  computer.refetch = vi.fn(() =>
+    Promise.resolve(computer.data ?? response({})),
+  );
   computer.set = vi.fn(() =>
     Promise.resolve({ policy: createDefaultFallbackPolicy() }),
   );
@@ -170,13 +223,146 @@ describe("a computer's own model routing", () => {
     expect(screen.queryByRole("button", { name: "Add model" })).toBeNull();
   });
 
-  it("says when the saved routing couldn't be read, and lets a change replace it", () => {
+  it("keeps an unreadable own policy out of the editor and retries its read", async () => {
     computer.data = response({ storedPolicyUnreadable: true });
+    const recovered = response({
+      policy: {
+        ...seededRoutingPolicy(),
+        enabled: true,
+        tierGroups: [
+          {
+            id: "Custom",
+            candidates: [
+              {
+                harnessId: "claude",
+                modelFamily: "opus",
+                reasoningEffort: "high",
+              },
+            ],
+          },
+        ],
+        defaultTierGroupId: "Custom",
+      },
+    });
+    computer.refetch
+      .mockRejectedValueOnce(new Error("read unavailable"))
+      .mockResolvedValueOnce(recovered);
     mount();
 
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Your saved routing couldn’t be read",
+    expect(screen.queryByRole("switch", { name: "Model routing" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(computer.refetch).toHaveBeenCalledExactlyOnceWith();
+    expect(screen.queryByRole("switch", { name: "Model routing" })).toBeNull();
+    expect(computer.set).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      (
+        await screen.findByRole("switch", { name: "Model routing" })
+      ).getAttribute("aria-checked"),
+    ).toBe("true");
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Model routing" }),
     );
-    expect(master()).toHaveProperty("disabled", false);
+
+    expect(computer.refetch).toHaveBeenCalledTimes(2);
+    expect(computer.set).toHaveBeenCalledExactlyOnceWith({
+      policy: { ...recovered.policy, enabled: false },
+    });
+  });
+
+  it("keeps a forwarded save unsettled when Retry reads the unchanged policy", async () => {
+    const original = response({});
+    computer.data = original;
+    computer.forwardedRead = response({ storedPolicyUnreadable: true });
+    mount();
+
+    await userEvent.click(master());
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(
+      await screen.findByText(
+        "That change wasn't saved, so the saved settings are back.",
+      ),
+    ).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
+
+  it("settles a lost write only after Retry reads the sent policy", async () => {
+    const original = response({});
+    const sent = { ...original.policy, enabled: false };
+    computer.data = original;
+    computer.set = vi.fn(() =>
+      Promise.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "Reply lost after the computer saved the change",
+          requestId: "req-lost-set",
+          method: "providers.fallbackPolicy.set",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    computer.refetch
+      .mockResolvedValueOnce(
+        response({ storedPolicyUnreadable: true, policy: sent }),
+      )
+      .mockResolvedValueOnce(response({ policy: sent }));
+    mount();
+
+    await userEvent.click(master());
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps an unfinished tier name through a warned reconnect read", async () => {
+    const user = userEvent.setup();
+    computer.data = response({});
+    computer.refetch
+      .mockResolvedValueOnce(response({ storedPolicyUnreadable: true }))
+      .mockResolvedValueOnce(response({}));
+    const queryClient = mount();
+
+    await user.click(screen.getByRole("button", { name: "New tier" }));
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+    await user.type(name, "Docs");
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(
+      await screen.findByRole("textbox", { name: "Tier name" }),
+    ).toHaveProperty("value", "Docs");
+    expect(computer.set).not.toHaveBeenCalled();
+  });
+
+  it("shows forwarded team routing read-only without reporting a save", async () => {
+    computer.data = response({});
+    computer.forwardedRead = response({ source: "team" });
+    mount();
+
+    await userEvent.click(master());
+
+    expect(
+      await screen.findByText(
+        "Model routing on this computer is set for the whole team, on the team’s page.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(master()).toHaveProperty("disabled", true);
   });
 });

@@ -138,6 +138,7 @@ export function useRoutingEditor(
   store: RoutingStore,
   initial: RoutingSaved,
   readAt: number,
+  afterFailure: boolean,
 ): RoutingEditor {
   const [queue] = useState(() => openQueue(store.key, initial, readAt));
   const state = useSyncExternalStore(
@@ -160,14 +161,23 @@ export function useRoutingEditor(
   );
 
   const prepareWrite = store.prepareWrite;
+  const readable = store.read.kind === "ready";
+  const canSave = useRef(readable);
+  useLayoutEffect(() => {
+    canSave.current = readable;
+  }, [readable]);
   const edit = useCallback(
     (change: (draft: RoutingDraft) => RoutingDraft): void => {
       const before = draftRef.current;
       const next = withSavableTiers(change(before));
       if (next === before) return;
-      show(next);
       const policy = policyFromDraft(next);
-      if (samePolicy(policy, policyFromDraft(before))) return;
+      const changed = !samePolicy(policy, policyFromDraft(before));
+      // Unmounting the name field commits its text. Keep an unfinished
+      // tier locally, but never submit a change behind the failed row.
+      if (changed && !canSave.current) return;
+      show(next);
+      if (!changed) return;
       queue.submit(policy, prepareWrite(policy));
     },
     [prepareWrite, queue, show],
@@ -194,16 +204,24 @@ export function useRoutingEditor(
   const unknownSent =
     state.status.kind === "unknown" ? state.status.sent : null;
   useEffect(() => {
-    if (unknownSent === null) return;
+    if (
+      unknownSent === null ||
+      !readable ||
+      queue.snapshot().status.kind !== "unknown"
+    )
+      return;
     void reconcile(unknownSent);
-  }, [reconcile, unknownSent]);
+  }, [queue, readable, reconcile, unknownSent]);
 
   const incoming = store.read.kind === "ready" ? store.read.saved : null;
   // Each read is taken in once. The one on hand when a write's answer arrives
   // was made before that write, and must not put the old values back.
-  const taken = useRef(incoming);
-  useEffect(() => {
-    if (incoming === null) return;
+  const taken = useRef(afterFailure ? null : incoming);
+  useLayoutEffect(() => {
+    if (incoming === null) {
+      taken.current = null;
+      return;
+    }
     // Two reads that find no item are one object, however far apart.
     if (
       incoming === taken.current &&
@@ -213,8 +231,11 @@ export function useRoutingEditor(
     // A numbered read says how new it is, so it can wait for the writes to end.
     // An unnumbered one made while writing is one of those writes coming back.
     if (state.busy && incoming.revision !== null) return;
+    // A good Retry can confirm that nothing changed, too. Take it
+    // before painting the editor or starting another lost-write read.
+    const recovered = taken.current === null;
     taken.current = incoming;
-    if (state.busy || !isNewer(incoming, state.saved)) return;
+    if (state.busy || (!recovered && !isNewer(incoming, state.saved))) return;
     // This read answers a lost write as well as a read asked for.
     const status =
       state.status.kind === "unknown"
