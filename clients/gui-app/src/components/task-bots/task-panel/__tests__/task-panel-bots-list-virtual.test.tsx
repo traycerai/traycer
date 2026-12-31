@@ -27,11 +27,7 @@ import {
   PaneSurfaceActivityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
-import {
-  __resetHostNotificationsStoreForTests,
-  useHostNotificationsStore,
-} from "@/stores/notifications/host-notifications-store";
+import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -51,6 +47,7 @@ import * as taskThreadState from "../task-thread-state";
 import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
 import {
   archived,
+  askApprovalOf,
   EPIC_ID,
   HOST,
   OWNER,
@@ -189,37 +186,6 @@ function PaneActivity(props: { readonly children: ReactNode }): ReactNode {
       </PaneSurfaceActivityContext.Provider>
     </PaneFocusProbeContext.Provider>
   );
-}
-
-function approvalOf(chatId: string): HostNotificationEntryV23 {
-  return {
-    id: `approval-${chatId}`,
-    updatedAt: 10,
-    readAt: null,
-    kind: "approval.requested",
-    sourceRef: `approval-${chatId}`,
-    severity: "needs_action",
-    outcome: null,
-    resolvedAt: null,
-    epicId: EPIC_ID,
-    chatId,
-    payload: {
-      kind: "approval",
-      epicId: EPIC_ID,
-      chatId,
-      chatTitle: "Thread",
-      taskTitle: "Task",
-      approvalId: `approval-${chatId}`,
-    },
-  };
-}
-
-function askApprovalOf(chatIds: readonly string[]): void {
-  useHostNotificationsStore.getState().applySnapshot({
-    attention: { entries: [], nextCursor: null },
-    recent: { entries: chatIds.map(approvalOf), nextCursor: null },
-    summary: { unreadCount: chatIds.length, attentionCount: 0 },
-  });
 }
 
 /** Called with the chat's id each time a bot's or a thread's own row draws. */

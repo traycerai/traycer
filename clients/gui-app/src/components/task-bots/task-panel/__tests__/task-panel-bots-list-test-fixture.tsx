@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import { vi } from "vitest";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -62,6 +63,10 @@ import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
@@ -139,8 +144,40 @@ export function archived<T extends { readonly id: string }>(chat: T): T {
   return { ...chat, archivedAt: 5 };
 }
 
+function approvalOf(chatId: string): HostNotificationEntryV23 {
+  return {
+    id: `approval-${chatId}`,
+    updatedAt: 10,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: `approval-${chatId}`,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId,
+    payload: {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId,
+      chatTitle: "Thread",
+      taskTitle: "Task",
+      approvalId: `approval-${chatId}`,
+    },
+  };
+}
+
+export function askApprovalOf(chatIds: readonly string[]): void {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: { entries: chatIds.map(approvalOf), nextCursor: null },
+    summary: { unreadCount: chatIds.length, attentionCount: 0 },
+  });
+}
+
 export interface BotsListState {
   tabId: string;
+  panelCopies: number;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   unreadReplies: ReadonlySet<string>;
@@ -160,6 +197,7 @@ export interface BotsListState {
 
 export const botsListState: BotsListState = {
   tabId: "",
+  panelCopies: 1,
   inDrawer: false,
   unreadFailures: new Set(),
   unreadReplies: new Set(),
@@ -226,13 +264,16 @@ function Panel(): ReactNode {
           value={botsListState.inDrawer ? botsListState.closeDrawer : null}
         >
           <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
-            <TaskPanelBotsTab
-              epicId={EPIC_ID}
-              tabId={botsListState.tabId}
-              sessionHostId={HOST}
-              bots={displayBots}
-              frontBotId={frontBotId}
-            />
+            {Array.from({ length: botsListState.panelCopies }, (_, index) => (
+              <TaskPanelBotsTab
+                key={index}
+                epicId={EPIC_ID}
+                tabId={botsListState.tabId}
+                sessionHostId={HOST}
+                bots={displayBots}
+                frontBotId={frontBotId}
+              />
+            ))}
           </TaskAttentionScope>
         </TaskPanelDrawerContext>
       </TeammateThreadsOfOwnBotsContext>
@@ -485,6 +526,7 @@ export function setShowArchived(on: boolean): void {
 
 export function resetBotsListBeforeEach(): void {
   taskPanelLayout.reset();
+  botsListState.panelCopies = 1;
   // A thread is the person's (under its bot, in My threads) once they are
   // signed in; its owner is the person.
   useAuthStore.setState({
@@ -512,6 +554,7 @@ export function resetBotsListBeforeEach(): void {
 export function cleanupBotsListAfterEach(): void {
   closeBotSettings();
   cleanup();
+  __resetHostNotificationsStoreForTests();
   useAuthStore.setState({ profile: null });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   disposeAllChatSessions();

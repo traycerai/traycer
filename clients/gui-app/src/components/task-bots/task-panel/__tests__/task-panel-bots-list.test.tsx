@@ -46,10 +46,11 @@ import {
 } from "@traycer/protocol/host/epic/chat-records";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
-import { drawnByTestId } from "./bot-marks-queries";
+import { drawn, drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
   archived,
+  askApprovalOf,
   bot,
   botRow,
   botRowIds,
@@ -76,10 +77,9 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
 );
 
 /**
- * The Bots panel through the real panel and the real left-panel store over a
- * seeded task that holds workers: it draws bots and the threads each person
- * started under them, a teammate's bots and the Archived group, and never a
- * worker, whatever filter a stored blob holds.
+ * The Bots panel through the real panel and left-panel store over a seeded
+ * task: it draws bots, eligible threads and opt-in workers, plus archived
+ * records when requested.
  */
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
   (
@@ -700,6 +700,62 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ).toBeTruthy();
   });
 
+  it("lists a recorded thread's worker when unchanged records move from My threads to All threads", async () => {
+    botsListState.starters = { "teammate-thread": "teammate-1" };
+    mountBotsList([
+      bot("botA", 900),
+      thread("teammate-thread", "botA", 800),
+      worker("teammate-thread-worker", "teammate-thread", 700),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task list is not warm");
+    const threadRecord = handle.store.getState().chats.byId["teammate-thread"];
+    const workerRecord =
+      handle.store.getState().chats.byId["teammate-thread-worker"];
+
+    expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
+    expect(
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .some(
+          (row) =>
+            row.getAttribute("data-chat-id") === "teammate-thread-worker",
+        ),
+    ).toBe(false);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-bots-filter"));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "All threads" }),
+    );
+    await user.keyboard("{Escape}");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show workers of Thread teammate-thread",
+      }),
+    );
+
+    expect(
+      screen
+        .getByTestId("task-panel-thread-row")
+        .getAttribute("data-sidebar-node-id"),
+    ).toBe("teammate-thread");
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toContain("teammate-thread-worker");
+    expect(handle.store.getState().chats.byId["teammate-thread"]).toBe(
+      threadRecord,
+    );
+    expect(handle.store.getState().chats.byId["teammate-thread-worker"]).toBe(
+      workerRecord,
+    );
+  });
+
   it("lists an archived thread's workers after opening that thread's row", async () => {
     setShowArchived(true);
     mountBotsList([
@@ -748,6 +804,75 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ).toEqual(["live-worker", "archived-worker"]);
   });
 
+  it("holds an archived worker chain through its active descendant only while archived rows are shown", () => {
+    mountBotsList([
+      bot("archive-root", 900),
+      worker("archive-A", "archive-root", 800),
+      archived(worker("archive-B", "archive-A", 700)),
+      worker("archive-C", "archive-B", 600),
+    ]);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expect(
+      within(workerRowContainer("archive-A")).queryByRole("button", {
+        name: /workers of/,
+      }),
+    ).toBeNull();
+
+    setShowArchived(true);
+    const store = useEpicCanvasStore.getState();
+    const leafTile = {
+      ...makeOpenableNodeRef({
+        id: "archive-C",
+        instanceId: "archive-C-tile",
+        type: "chat",
+        name: "Worker archive-C",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    act(() => store.openBotsPaneTileInTab(tabId, leafTile));
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (!canvas)
+      throw new Error("task canvas is missing after opening the leaf");
+    const botsPane = findPaneByRole(canvas.root, "bots");
+    if (!botsPane)
+      throw new Error("Bots pane is missing after opening the leaf");
+    act(() => store.setActiveTilePane(tabId, botsPane.id));
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toEqual(["archive-A", "archive-B", "archive-C"]);
+    expect(
+      within(botRow("archive-root"))
+        .getByRole("button", {
+          name: "Hide workers of Bot archive-root",
+        })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      within(workerRowContainer("archive-A"))
+        .getByRole("button", {
+          name: "Hide workers of Worker archive-A",
+        })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      within(workerRowContainer("archive-B"))
+        .getByRole("button", {
+          name: "Hide workers of Worker archive-B",
+        })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    const archivedLabel = within(workerRowContainer("archive-C")).getByText(
+      "Archived",
+      { exact: true },
+    );
+    expect(archivedLabel.getAttribute("class")).toContain("sr-only");
+  });
+
   it("keeps working and background workers in their started order", () => {
     const started = (id: string, createdAt: number) => ({
       ...worker(id, "botA", 100 - createdAt),
@@ -755,21 +880,34 @@ describe("the Bots panel lists bots, threads and workers", () => {
     });
     mountBotsList([
       bot("botA", 900),
-      started("old", 1),
+      started("idle-newest", 3),
       started("background", 2),
-      started("working", 3),
+      started("working-oldest", 1),
     ]);
-    setWorking(["working"]);
-    setBackground(["background"]);
     act(() =>
       useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
     );
-
-    expect(
+    const workerIds = () =>
       screen
         .getAllByTestId("task-panel-worker-row")
-        .map((row) => row.getAttribute("data-chat-id")),
-    ).toEqual(["working", "background", "old"]);
+        .map((row) => row.getAttribute("data-chat-id"));
+    expect(workerIds()).toEqual([
+      "idle-newest",
+      "background",
+      "working-oldest",
+    ]);
+    setWorking(["working-oldest"]);
+    expect(workerIds()).toEqual([
+      "idle-newest",
+      "background",
+      "working-oldest",
+    ]);
+    setBackground(["background"]);
+    expect(workerIds()).toEqual([
+      "idle-newest",
+      "background",
+      "working-oldest",
+    ]);
   });
 
   it("nests a thread the person started under its bot and not one another person started", () => {
@@ -1882,6 +2020,35 @@ describe("the Bots filter menu", () => {
     expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
   });
 
+  it("presses one header's Collapse all for two Bots lists mounted in one tab", async () => {
+    botsListState.panelCopies = 2;
+    mountBotsList([
+      bot("botA", 900),
+      worker("workerA", "botA", 800),
+      bot("botB", 700),
+      worker("workerB", "botB", 600),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+
+    expect(screen.getAllByTestId("task-panel-bots")).toHaveLength(2);
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(4);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getAllByRole("button", { name: "More for bots" })[0],
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Collapse all" }));
+
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(0);
+    expect(
+      screen.getAllByRole("button", { name: "Show workers of Bot botA" }),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", { name: "Show workers of Bot botB" }),
+    ).toHaveLength(2);
+  });
+
   it("opens a worker row on a press and on a middle press from this view tab", () => {
     mountBotsList(SEED);
     act(() =>
@@ -2189,6 +2356,20 @@ function teammateBot(chat: CloudChatSummaryV13): TeammateTaskBot {
   };
 }
 
+function workerRowById(id: string): HTMLElement {
+  const row = screen
+    .getAllByTestId("task-panel-worker-row")
+    .find((candidate) => candidate.getAttribute("data-chat-id") === id);
+  if (!row) throw new Error(`worker row ${id} is missing`);
+  return row;
+}
+
+function workerRowContainer(id: string): HTMLElement {
+  const container = workerRowById(id).parentElement;
+  if (!container) throw new Error(`worker row container ${id} is missing`);
+  return container;
+}
+
 describe("a reveal in the Bots panel", () => {
   function localRow(id: string): PanelRowRef {
     return {
@@ -2251,6 +2432,68 @@ describe("a reveal in the Bots panel", () => {
 });
 
 describe("a bot's row reads what happens under it, with Show archived off and on", () => {
+  it("orders a closed row's worker summary and avoids a duplicate working mark", async () => {
+    botsListState.unreadFailures = new Set(["failed-worker"]);
+    const mounted = mountBotsList([
+      bot("botA", 900),
+      worker("failed-worker", "botA", 800),
+      worker("asking-worker", "botA", 700),
+      worker("working-worker", "botA", 600),
+    ]);
+    act(() => askApprovalOf(["asking-worker"]));
+    setWorking(["botA", "working-worker"]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+
+    const row = botRow("botA");
+    const user = userEvent.setup();
+    const initiallyOpen = within(row).getByRole("button", {
+      name: "Hide workers of Bot botA",
+    });
+    await user.click(initiallyOpen);
+    const arrow = within(row).getByRole("button", {
+      name: "Show workers of Bot botA",
+    });
+    const descriptionId = arrow.getAttribute("aria-describedby");
+    if (!descriptionId)
+      throw new Error("closed bot arrow has no status summary");
+    expect(document.getElementById(descriptionId)?.textContent).toBe(
+      "1 failed, 1 waiting, 1 working",
+    );
+    const marks = within(row).getByTestId("bot-state-marks");
+    expect(marks.getAttribute("data-bot-activity")).toBe("working");
+    expect(drawn(row, ".working-dots")).toHaveLength(1);
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    const updatedArrow = within(botRow("botA")).getByRole("button", {
+      name: "Show workers of Bot botA",
+    });
+    const updatedDescriptionId = updatedArrow.getAttribute("aria-describedby");
+    if (!updatedDescriptionId)
+      throw new Error("closed bot arrow lost its status summary");
+    expect(document.getElementById(updatedDescriptionId)?.textContent).toBe(
+      "1 waiting, 1 working",
+    );
+    act(() => askApprovalOf([]));
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    const workingOnlyArrow = within(botRow("botA")).getByRole("button", {
+      name: "Show workers of Bot botA",
+    });
+    const workingOnlyDescriptionId =
+      workingOnlyArrow.getAttribute("aria-describedby");
+    if (!workingOnlyDescriptionId)
+      throw new Error("closed bot arrow lost its working summary");
+    expect(document.getElementById(workingOnlyDescriptionId)?.textContent).toBe(
+      "1 working",
+    );
+    expect(drawn(botRow("botA"), ".working-dots")).toHaveLength(1);
+
+    await user.click(workingOnlyArrow);
+    expect(workingOnlyArrow.getAttribute("aria-describedby")).toBeNull();
+  });
+
   it("describes live failures under a closed bot and drops counts when opened", async () => {
     botsListState.unreadFailures = new Set(["w0", "archived-worker"]);
     mountBotsList([
