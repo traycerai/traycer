@@ -1236,13 +1236,29 @@ function writeLandingEntries(name: string, value: string): void {
     landingDraftRows.save(name, drafts);
   } catch (error) {
     for (const draft of drafts) giveWayToComputer(name, draft);
-    const refused = drafts.some(holdsRefusedText);
-    noteRefusedSave(retryLandingSave, refused);
-    if (refused) throw error;
+    const refused = drafts.filter(holdsRefusedText);
+    noteRefusedSave(retryLandingSave, refusalOf(refused));
+    if (refused.length > 0) throw error;
     // Only drafts that a computer has did not fit: it lists them again.
     return;
   }
-  noteRefusedSave(retryLandingSave, false);
+  noteRefusedSave(retryLandingSave, "no");
+}
+
+/** The most characters a browser keeps in Local Storage for one site. */
+const LOCAL_STORAGE_CHARACTERS = 5 * 1024 * 1024;
+
+function refusalOf(
+  refused: ReadonlyArray<LandingDraftTab>,
+): "no" | "no-room" | "too-large" {
+  if (refused.length === 0) return "no";
+  return refused.every(
+    (draft) =>
+      (landingDraftRows.unsaved(draft)?.text.length ?? 0) >
+      LOCAL_STORAGE_CHARACTERS,
+  )
+    ? "too-large"
+    : "no-room";
 }
 
 function giveWayToComputer(name: string, draft: LandingDraftTab): void {

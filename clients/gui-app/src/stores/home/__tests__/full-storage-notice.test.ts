@@ -124,12 +124,28 @@ it("keeps a draft that is larger than the whole storage on screen, and says so",
 
   expect(textOf("one")).toContain("and my outro");
   expect(notice()).toMatchObject({
-    title: "Your draft hasn't been saved.",
-    description: "Keep this tab open and try saving again.",
+    title: "This draft is too large to save in this browser.",
+    action: undefined,
   });
-  pressRetry();
-  expect(notice()).toBeDefined();
   expect(stored("one")).toContain("first line");
+
+  // Retry can save the second one, so it is offered while that one waits.
+  drafts().createDraftWithId("two", null);
+  type("two", "before");
+  fillStorage();
+  type("two", "words that do not fit any more");
+  expect(notice()).toMatchObject({ title: "Your draft hasn't been saved." });
+  window.localStorage.removeItem(FILLER);
+  pressRetry();
+  expect(stored("two")).toContain("do not fit any more");
+  expect(notice()).toMatchObject({
+    title: "This draft is too large to save in this browser.",
+    action: undefined,
+  });
+
+  type("one", "short again");
+  expect(stored("one")).toContain("short again");
+  expect(notice()).toBeUndefined();
 });
 
 it.each([

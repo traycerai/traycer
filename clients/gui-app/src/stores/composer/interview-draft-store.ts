@@ -520,7 +520,10 @@ function noteRefusedAnswer(
   if (!isWebApp()) return;
   if (answer === null) refusedAnswers.delete(key);
   else refusedAnswers.set(key, answer);
-  noteRefusedSave(retryRefusedAnswers, refusedAnswers.size > 0);
+  noteRefusedSave(
+    retryRefusedAnswers,
+    refusedAnswers.size > 0 ? "no-room" : "no",
+  );
 }
 
 function retryRefusedAnswers(): void {

@@ -94,6 +94,25 @@ function reportFailure(options: ExternalToast): void {
   );
 }
 
+/** No Retry: only a computer, or a copy the person makes, can keep it. */
+function reportTooLarge(options: ExternalToast): void {
+  reportableErrorToast(
+    "This draft is too large to save in this browser.",
+    {
+      ...options,
+      action: undefined,
+      description:
+        "It is lost if you close this tab. Copy it, or connect a computer.",
+    },
+    {
+      title: "A draft is too large to save",
+      message: "The draft is larger than the browser's storage.",
+      code: null,
+      source: "Composer",
+    },
+  );
+}
+
 /** By the person, or by a change of account. */
 function noticeWasClosed(): boolean {
   const isNotice = (shown: { readonly id: string | number }): boolean =>
@@ -102,13 +121,19 @@ function noticeWasClosed(): boolean {
 }
 
 // All writers share one Retry action. A specific warning stays visible
-// until that work clears, even if another writer fails in the meantime.
+// until that work clears, even if another writer fails in the meantime. A
+// draft that Retry cannot save gives way to work that it can.
+function noticeDue(): DraftSaveFailure | null {
+  const due = [...failures.values()];
+  return (
+    due.find((show) => show !== reportFailure && show !== reportTooLarge) ??
+    due.find((show) => show === reportFailure) ??
+    due.at(0) ??
+    null
+  );
+}
 function updateNotice(): void {
-  const report =
-    noticeHolds > 0
-      ? null
-      : ([...failures.values()].find((show) => show !== reportFailure) ??
-        (failures.size ? reportFailure : null));
+  const report = noticeHolds > 0 ? null : noticeDue();
   if (report === displayed) return;
   displayed = report;
   if (report === null) toast.dismiss(failureToast);
@@ -117,13 +142,20 @@ function updateNotice(): void {
 
 /**
  * For a store that saves by itself: whether it holds typed text that storage
- * refused. The person is told, and Retry runs `retry`, always the same function.
+ * refused, and whether that text is too large for any storage. The person is
+ * told, and Retry runs `retry`, always the same function.
  */
-export function noteRefusedSave(retry: () => void, refused: boolean): void {
-  if (!refused && !refusedSaves.has(retry)) return;
-  if (refused) {
+export function noteRefusedSave(
+  retry: () => void,
+  refused: "no" | "no-room" | "too-large",
+): void {
+  if (refused === "no" && !refusedSaves.has(retry)) return;
+  if (refused !== "no") {
     refusedSaves.add(retry);
-    failures.set(retry, reportFailure);
+    failures.set(
+      retry,
+      refused === "too-large" ? reportTooLarge : reportFailure,
+    );
     if (noticeWasClosed()) displayed = null;
   } else {
     refusedSaves.delete(retry);
