@@ -289,9 +289,11 @@ export function mountTestSelectionAuthority(
     },
     removeLocalRegistration: () => {
       const { localHostId, hosts } = fleet.snapshot();
+      if (localHostId === null) throw new Error("Expected a local host");
+      // Removal can be confirmed while the last complete list still includes it.
       fleet.publishSnapshot(0, localHostId, hosts, {
         complete: true,
-        hostIds: [],
+        hostIds: [localHostId],
         localContinuityBlocked: true,
       });
       return publish();
