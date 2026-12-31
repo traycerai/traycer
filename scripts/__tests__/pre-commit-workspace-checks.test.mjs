@@ -25,6 +25,7 @@ import { delimiter, join } from "node:path";
 import { devNull, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const REPO_ROOT = join(fileURLToPath(new URL("..", import.meta.url)), "..");
@@ -70,7 +71,7 @@ const BASH_PRELUDE = [
   "  fi",
   "  return 1",
   "}",
-  'source "$1"',
+  'source "$1" "${2-}"',
 ].join("\n");
 const FAIL_CLOSED_STUB = [
   "#!/bin/sh",
@@ -107,7 +108,7 @@ function fixtureGit(cwd, ...args) {
 
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
 // laptop shell may set CI alone. `byHand` unset is a commit's own hook run, for
-// which Git names the index. `a.ts` is the one file on disk before `prepare`.
+// which pre-commit sets PRE_COMMIT. `a.ts` is the one file on disk before `prepare`.
 function runHook({
   ci,
   githubActions,
@@ -117,6 +118,7 @@ function runHook({
   lane,
   dirty,
   byHand,
+  format,
   staged,
   prepare,
 }) {
@@ -147,8 +149,8 @@ function runHook({
   else env.NX_BASE = base;
   if (head === undefined) delete env.NX_HEAD;
   else env.NX_HEAD = head;
-  if (byHand) delete env.GIT_INDEX_FILE;
-  else env.GIT_INDEX_FILE = ".git/index";
+  if (byHand) delete env.PRE_COMMIT;
+  else env.PRE_COMMIT = "1";
   env.WORKSPACE_CHECK_STAGED = (staged ?? [])
     .map((name) => `${name}\n`)
     .join("");
@@ -158,7 +160,7 @@ function runHook({
     prepare?.(fixture);
     const result = spawnSync(
       "/bin/bash",
-      ["-c", BASH_PRELUDE, "hook", SCRIPT],
+      ["-c", BASH_PRELUDE, "hook", SCRIPT, format ? "--format" : ""],
       {
         cwd: fixture,
         encoding: "utf8",
@@ -246,9 +248,18 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
   });
 
+  it("leaves staged formatting to the earlier hook", () => {
+    const { calls } = runHook({ ci: false, staged: ["a.ts"] });
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+    expect(hasArgs(calls, "scripts/lint-changed-files.mjs")).toBe(true);
+    expect(hasArgs(calls, "nx", "affected", "--target=compile")).toBe(true);
+  });
+
   it("formats only the staged files, odd names and all", () => {
     const { calls } = runHook({
       ci: false,
+      format: true,
       prepare: (fixture) => {
         fixtureGit(fixture, "init", "-q");
         writeFileSync(join(fixture, "gone.ts"), "before\n");
@@ -290,7 +301,7 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
   });
 
   it("formats nothing for a commit that only deletes", () => {
-    const { calls } = runHook({ ci: false, staged: ["gone.ts"] });
+    const { calls } = runHook({ ci: false, format: true, staged: ["gone.ts"] });
 
     expect(anyArgvContains(calls, "oxfmt")).toBe(false);
     expect(hasArgs(calls, "run", "format")).toBe(false);
@@ -303,7 +314,7 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
       Array.from({ length: 501 }, () => "a.ts"),
     ],
   ])("formats the whole repository when %s", (_reason, staged) => {
-    const { calls } = runHook({ ci: false, staged });
+    const { calls } = runHook({ ci: false, format: true, staged });
 
     expect(hasArgs(calls, "run", "format")).toBe(true);
     expect(anyArgvContains(calls, "oxfmt")).toBe(false);
@@ -423,5 +434,93 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
       ),
     ).toBe(true);
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+  });
+});
+
+describe("format-staged", () => {
+  const config = parse(
+    readFileSync(join(REPO_ROOT, ".pre-commit-config.yaml"), "utf8"),
+  );
+  const hook = config.repos
+    .flatMap((repo) => repo.hooks)
+    .find((h) => h.id === "format-staged");
+
+  it("selects every tracked file that oxfmt checks", () => {
+    // Check the set difference. Only paths the hook skips need to be
+    // presented to oxfmt, including any new global exclusions.
+    const exclude = new RegExp(config.exclude ?? "(?!)");
+    const tracked = fixtureGit(REPO_ROOT, "ls-files", "-z")
+      .split("\0")
+      .filter(Boolean);
+    const skipped = tracked.filter((path) => exclude.test(path));
+    expect(hook.files).toBeUndefined();
+    expect(hook.exclude).toBeUndefined();
+    expect(hook.types).toBeUndefined();
+    expect(hook.types_or).toBeUndefined();
+    expect(hook.exclude_types).toBeUndefined();
+    if (skipped.length === 0) return;
+    const result = spawnSync(
+      "bun",
+      [
+        "x",
+        "--no-install",
+        "oxfmt",
+        "--check",
+        "--no-error-on-unmatched-pattern",
+        ...skipped.map((path) => "./" + path),
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr, skipped.join("\n")).toMatch(
+      /on 0 files/,
+    );
+  });
+
+  it("rewrites a staged root TOML file, leaving a diff for pre-commit to reject", () => {
+    const root = mkdtempSync(join(tmpdir(), "staged-format-"));
+    try {
+      fixtureGit(root, "init", "-q");
+      symlinkSync(
+        join(REPO_ROOT, "node_modules"),
+        join(root, "node_modules"),
+        "dir",
+      );
+      writeFileSync(join(root, ".gitignore"), "");
+      writeFileSync(join(root, ".prettierignore"), "");
+      const name = ".gitleaks.toml";
+      writeFileSync(join(root, name), 'title="test"\n');
+      fixtureGit(root, "add", name);
+      const result = spawnSync(join(REPO_ROOT, hook.entry), hook.args, {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, CI: "", PRE_COMMIT: "1" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(fixtureGit(root, "diff", "--name-only")).toBe(name);
+      expect(readFileSync(join(root, name), "utf8")).toBe('title = "test"\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("only runs the formatter, outside the machine slot", () => {
+    const { calls, slotLockFiles } = runHook({
+      ci: false,
+      format: true,
+      staged: ["a.ts"],
+    });
+    expect(calls).toHaveLength(1);
+    expect(hasArgs(calls, "oxfmt", "./a.ts")).toBe(true);
+    expect(slotLockFiles).toEqual([]);
+  });
+
+  it("checks the whole tree without rewriting on CI", () => {
+    const { calls, slotLockFiles } = runHook({ ci: true, format: true });
+    expect(calls).toEqual([["run", "format:check"]]);
+    expect(slotLockFiles).toEqual([]);
   });
 });
