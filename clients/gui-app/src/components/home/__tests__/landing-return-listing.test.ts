@@ -118,9 +118,10 @@ it("checks a fresh computer listing before its first desktop projection", async 
 const source = () =>
   useLandingDraftStore.getState().drafts.find((row) => row.id === "source");
 
-it("shows the peer edit that won the predicted revision when the pending save lost its digest", async ({
-  signal,
-}) => {
+function proposedReturn(
+  baseRevision: number | undefined,
+  outstandingDigest: string | undefined,
+) {
   const hostId = "host-owner";
   const raw = JSON.stringify({
     ...pendingSend({ userId: ACCOUNT, epicConfirmed: false, dispatch: null }),
@@ -136,7 +137,8 @@ it("shows the peer edit that won the predicted revision when the pending save lo
         hostId,
         landing: {
           storeId,
-          baseRevision: 7,
+          baseRevision,
+          outstandingDigest,
           expectedRevision: 8,
           operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
           contentFingerprint: "submitted",
@@ -148,8 +150,62 @@ it("shows the peer edit that won the predicted revision when the pending save lo
   if (!record) throw new Error("Invalid pending return");
   const proposal = pendingLandingReturnProposal(record, "returned", 1);
   if (!proposal) throw new Error("Missing returned draft");
-  await installReturn(signal, proposal.draft);
-  applyLandingHostDocuments([listed(8, "peer edit")]);
+  return proposal.draft;
+}
+
+// Each row fixes the expected revision at 8. Only a confirmed base can
+// suppress a peer by number. An attempted write must match in full.
+const valid = landingSaveDigest(attempt);
+const malformed = "z".repeat(64);
+for (const [base, absent, digested, invalid] of [
+  [undefined, "fallback", "digest", "fallback"],
+  [8, "cutoff", "fallback", "fallback"],
+  [7, "fallback", "digest", "fallback"],
+  [6, "fallback", "fallback", "fallback"],
+  [9, "fallback", "fallback", "fallback"],
+] as const) {
+  for (const [kind, digest, outcome] of [
+    ["absent", undefined, absent],
+    ["valid", valid, digested],
+    ["malformed", malformed, invalid],
+  ] as const) {
+    it(`return evidence with base ${base ?? "absent"} and ${kind} digest uses ${outcome}`, async ({
+      signal,
+    }) => {
+      const draft = proposedReturn(base, digest);
+      await installReturn(signal, draft);
+      if (outcome === "digest") {
+        expect(draft.returnedMirror).toMatchObject({
+          revision: base ?? 0,
+          attempt: { revision: 8, digest: valid },
+        });
+        if (base === 7) {
+          applyLandingHostDocuments([listed(7, "old base")]);
+          expect(source()).toBeUndefined();
+        }
+        applyLandingHostDocuments([attempt]);
+        expect(source()).toBeUndefined();
+      } else if (outcome === "cutoff") {
+        expect(draft.returnedMirror?.revision).toBe(8);
+      }
+      applyLandingHostDocuments([listed(8, "peer edit")]);
+      if (outcome === "cutoff") {
+        expect(source()).toBeUndefined();
+        applyLandingHostDocuments([listed(9, "later edit")]);
+        expect(source()?.content).toEqual(typed("later edit"));
+      } else {
+        expect(source()?.content).toEqual(typed("peer edit"));
+      }
+      if (outcome === "fallback") expect(draft.returnedMirror).toBeUndefined();
+    });
+  }
+}
+
+it("keeps an earlier row when the attempted write has no known base", async ({
+  signal,
+}) => {
+  await installReturn(signal, proposedReturn(undefined, valid));
+  applyLandingHostDocuments([listed(7, "peer edit")]);
   expect(source()?.content).toEqual(typed("peer edit"));
 });
 

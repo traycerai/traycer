@@ -189,6 +189,7 @@ describe("pending landing return proposal", () => {
     );
 
   for (const [reason, evidence, expected] of [
+    ["a bare expected revision", {}, undefined],
     [
       "a missing digest for a predicted revision",
       { baseRevision: 7 },

@@ -89,6 +89,7 @@ const sentLanding = {
   hostId: "mirror-1",
   landing: {
     storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    baseRevision: 7,
     expectedRevision: 7,
     operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
     contentFingerprint: "submitted",
